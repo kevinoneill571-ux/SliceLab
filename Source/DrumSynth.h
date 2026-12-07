@@ -24,8 +24,10 @@ public:
 
     /** Starts a hit. Accented hits are louder by the Accent level; `gain` scales it (flams). */
     void trigger (int voice, bool accent, float gain = 1.0f);
-    /** Adds the drums (mono, on both channels) into the buffer. */
-    void render (float* left, float* right, int numSamples);
+    /** Adds the drums (mono, on both channels) into the buffer. For stems, `voiceOut` (numVoices
+        mono buffers, null entries skipped) also gets each voice on its own, through its own copy
+        of the FX bus, so a voice sounds as it does in the mix. */
+    void render (float* left, float* right, int numSamples, float* const* voiceOut = nullptr);
 
     //==============================================================================
     /** Short id used in parameter names: "bd", "sd", "lt" ... */
@@ -95,8 +97,21 @@ private:
     uint32_t seed = 22222;
     std::array<double, 6> metalPh {};
 
-    // FX bus
-    float envFast = 0.0f, envSlow = 0.0f, envSusFast = 0.0f, envSusSlow = 0.0f;
-    float svfIc1 = 0.0f, svfIc2 = 0.0f;
-    float smoothedCut = 1000.0f;
+    // FX bus: Wave Designer then the filter. The mix has one; stems give each voice its own.
+    struct FxBus
+    {
+        float envFast = 0.0f, envSlow = 0.0f, envSusFast = 0.0f, envSusSlow = 0.0f;
+        float ic1 = 0.0f, ic2 = 0.0f;
+        float cut = 1000.0f;
+        bool settled() const noexcept { return std::abs (ic1) + std::abs (ic2) < 1.0e-6f && envSusSlow < 1.0e-6f; }
+    };
+    struct FxCoefs
+    {
+        bool wdOn = false, fltOn = false, fltHp = false;
+        float att = 0, sus = 0, cutTarget = 1000, reso = 0;
+        float cFastA = 0, cFastR = 0, cSlowA = 0, cSusFR = 0, cSusSR = 0, cAtt1 = 0;
+    };
+    float processFx (FxBus&, float x, const FxCoefs&) const noexcept;
+    FxBus bus;
+    std::array<FxBus, numVoices> voiceBus;
 };

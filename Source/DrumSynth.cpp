@@ -150,8 +150,8 @@ void DrumSynth::prepare (double sampleRate)
 void DrumSynth::reset()
 {
     for (auto& v : vs) v = VoiceState{};
-    envFast = envSlow = envSusFast = envSusSlow = 0.0f;
-    svfIc1 = svfIc2 = 0.0f;
+    bus = FxBus{};
+    for (auto& b : voiceBus) b = FxBus{};
     metalPh = {};
 }
 
@@ -361,30 +361,80 @@ float DrumSynth::renderVoice (int v, VoiceState& s) noexcept
 }
 
 //==============================================================================
-void DrumSynth::render (float* left, float* right, int numSamples)
+float DrumSynth::processFx (FxBus& b, float x, const FxCoefs& c) const noexcept
+{
+    // Wave Designer: transient (attack) and tail (sustain) shaping
+    if (c.wdOn)
+    {
+        const float a = std::abs (x);
+        b.envFast = a > b.envFast ? c.cFastA * b.envFast + (1 - c.cFastA) * a : c.cFastR * b.envFast + (1 - c.cFastR) * a;
+        b.envSlow = a > b.envSlow ? c.cSlowA * b.envSlow + (1 - c.cSlowA) * a : c.cFastR * b.envSlow + (1 - c.cFastR) * a;
+        b.envSusFast = a > b.envSusFast ? c.cAtt1 * b.envSusFast + (1 - c.cAtt1) * a : c.cSusFR * b.envSusFast + (1 - c.cSusFR) * a;
+        b.envSusSlow = a > b.envSusSlow ? c.cAtt1 * b.envSusSlow + (1 - c.cAtt1) * a : c.cSusSR * b.envSusSlow + (1 - c.cSusSR) * a;
+        const float db = 20.0f * std::log10 (b.envFast + 1.0e-6f);
+        const float dTrans = juce::jmax (0.0f, db - 20.0f * std::log10 (b.envSlow + 1.0e-6f));
+        const float dTail = b.envSusSlow > 1.0e-4f
+                              ? juce::jmax (0.0f, 20.0f * std::log10 (b.envSusSlow + 1.0e-6f) - 20.0f * std::log10 (b.envSusFast + 1.0e-6f))
+                              : 0.0f;
+        const float gDb = juce::jlimit (-24.0f, 18.0f, c.att * dTrans * 1.2f + c.sus * dTail * 0.9f);
+        x *= juce::Decibels::decibelsToGain (gDb);
+    }
+    else b.envFast = b.envSlow = b.envSusFast = b.envSusSlow = 0.0f;
+
+    // 12 dB filter (state variable)
+    if (c.fltOn)
+    {
+        b.cut += (c.cutTarget - b.cut) * 0.002f;
+        const float g = (float) std::tan (juce::MathConstants<double>::pi * juce::jlimit (20.0, sr * 0.45, (double) b.cut) / sr);
+        const float k = 2.0f - 1.9f * c.reso;
+        const float a1 = 1.0f / (1.0f + g * (g + k)), a2 = g * a1, a3 = g * a2;
+        const float v3 = x - b.ic2, v1 = a1 * b.ic1 + a2 * v3, v2 = b.ic2 + a2 * b.ic1 + a3 * v3;
+        b.ic1 = 2.0f * v1 - b.ic1;
+        b.ic2 = 2.0f * v2 - b.ic2;
+        x = c.fltHp ? x - k * v1 - v2 : v2;
+    }
+    else
+    {
+        b.ic1 = b.ic2 = 0.0f;
+        b.cut = c.cutTarget;
+    }
+    return x;
+}
+
+void DrumSynth::render (float* left, float* right, int numSamples, float* const* voiceOut)
 {
     bool any = false;
     for (const auto& s : vs) any = any || s.active;
     const float volDb = param (p.volume, 0.0f);
     const float vol = volDb <= -59.95f ? 0.0f : juce::Decibels::decibelsToGain (volDb);
-    const bool fltOn = param (p.fltOn, 0.0f) > 0.5f, fltHp = param (p.fltHp, 0.0f) > 0.5f;
-    const float cutTarget = param (p.fltCutoff, 2000.0f), reso = param (p.fltReso, 20.0f) / 100.0f;
-    const float att = param (p.wdAttack, 0.0f) / 100.0f, sus = param (p.wdSustain, 0.0f) / 100.0f;
-    const bool wdOn = std::abs (att) > 0.005f || std::abs (sus) > 0.005f;
 
-    // the bus keeps running a moment after the last hit so filter / envelopes settle
-    if (! any && std::abs (svfIc1) + std::abs (svfIc2) < 1.0e-6f && envSusSlow < 1.0e-6f) return;
+    FxCoefs c;
+    c.fltOn = param (p.fltOn, 0.0f) > 0.5f;
+    c.fltHp = param (p.fltHp, 0.0f) > 0.5f;
+    c.cutTarget = param (p.fltCutoff, 2000.0f);
+    c.reso = param (p.fltReso, 20.0f) / 100.0f;
+    c.att = param (p.wdAttack, 0.0f) / 100.0f;
+    c.sus = param (p.wdSustain, 0.0f) / 100.0f;
+    c.wdOn = std::abs (c.att) > 0.005f || std::abs (c.sus) > 0.005f;
 
     bool send[numVoices];
     for (int v = 0; v < numVoices; ++v) send[v] = param (p.send[v], 0.0f) > 0.5f;
 
+    // the bus keeps running a moment after the last hit so filter / envelopes settle
+    bool busy = any || ! bus.settled();
+    if (voiceOut != nullptr)
+        for (int v = 0; v < numVoices; ++v) busy = busy || (voiceOut[v] != nullptr && ! voiceBus[(size_t) v].settled());
+    if (! busy) return;
+
     static constexpr double metalFreqs[] { 205.3, 304.4, 369.6, 522.7, 540.0, 800.0 };
     const bool metalOn = vs[cymbal].active || vs[openHat].active || vs[closedHat].active;
 
-    const float cFastA = (float) std::exp (-1.0 / (0.0005 * sr)), cFastR = (float) std::exp (-1.0 / (0.02 * sr));
-    const float cSlowA = (float) std::exp (-1.0 / (0.02 * sr));
-    const float cSusFR = (float) std::exp (-1.0 / (0.03 * sr)), cSusSR = (float) std::exp (-1.0 / (0.3 * sr));
-    const float cAtt1 = (float) std::exp (-1.0 / (0.001 * sr));
+    c.cFastA = (float) std::exp (-1.0 / (0.0005 * sr));
+    c.cFastR = (float) std::exp (-1.0 / (0.02 * sr));
+    c.cSlowA = (float) std::exp (-1.0 / (0.02 * sr));
+    c.cSusFR = (float) std::exp (-1.0 / (0.03 * sr));
+    c.cSusSR = (float) std::exp (-1.0 / (0.3 * sr));
+    c.cAtt1 = (float) std::exp (-1.0 / (0.001 * sr));
 
     for (int i = 0; i < numSamples; ++i)
     {
@@ -395,51 +445,18 @@ void DrumSynth::render (float* left, float* right, int numSamples)
                 if (metalPh[k] >= 1.0) metalPh[k] -= 1.0;
             }
 
-        float dry = 0.0f, bus = 0.0f;
+        float dry = 0.0f, sent = 0.0f;
         for (int v = 0; v < numVoices; ++v)
         {
             auto& s = vs[(size_t) v];
-            if (! s.active) continue;
-            const float x = renderVoice (v, s);
-            if (send[v]) bus += x; else dry += x;
+            const bool stem = voiceOut != nullptr && voiceOut[v] != nullptr;
+            if (! s.active && ! (stem && send[v] && ! voiceBus[(size_t) v].settled())) continue;
+            const float x = s.active ? renderVoice (v, s) : 0.0f;
+            if (send[v]) sent += x; else dry += x;
+            if (stem) voiceOut[v][i] += (send[v] ? processFx (voiceBus[(size_t) v], x, c) : x) * vol;
         }
 
-        // Wave Designer: transient (attack) and tail (sustain) shaping
-        if (wdOn)
-        {
-            const float a = std::abs (bus);
-            envFast = a > envFast ? cFastA * envFast + (1 - cFastA) * a : cFastR * envFast + (1 - cFastR) * a;
-            envSlow = a > envSlow ? cSlowA * envSlow + (1 - cSlowA) * a : cFastR * envSlow + (1 - cFastR) * a;
-            envSusFast = a > envSusFast ? cAtt1 * envSusFast + (1 - cAtt1) * a : cSusFR * envSusFast + (1 - cSusFR) * a;
-            envSusSlow = a > envSusSlow ? cAtt1 * envSusSlow + (1 - cAtt1) * a : cSusSR * envSusSlow + (1 - cSusSR) * a;
-            const float db = [] (float e) { return 20.0f * std::log10 (e + 1.0e-6f); } (envFast);
-            const float dTrans = juce::jmax (0.0f, db - 20.0f * std::log10 (envSlow + 1.0e-6f));
-            const float dTail = envSusSlow > 1.0e-4f
-                                  ? juce::jmax (0.0f, 20.0f * std::log10 (envSusSlow + 1.0e-6f) - 20.0f * std::log10 (envSusFast + 1.0e-6f))
-                                  : 0.0f;
-            const float gDb = juce::jlimit (-24.0f, 18.0f, att * dTrans * 1.2f + sus * dTail * 0.9f);
-            bus *= juce::Decibels::decibelsToGain (gDb);
-        }
-
-        // 12 dB filter (state variable)
-        if (fltOn)
-        {
-            smoothedCut += (cutTarget - smoothedCut) * 0.002f;
-            const float g = (float) std::tan (juce::MathConstants<double>::pi * juce::jlimit (20.0, sr * 0.45, (double) smoothedCut) / sr);
-            const float k = 2.0f - 1.9f * reso;
-            const float a1 = 1.0f / (1.0f + g * (g + k)), a2 = g * a1, a3 = g * a2;
-            const float v3 = bus - svfIc2, v1 = a1 * svfIc1 + a2 * v3, v2 = svfIc2 + a2 * svfIc1 + a3 * v3;
-            svfIc1 = 2.0f * v1 - svfIc1;
-            svfIc2 = 2.0f * v2 - svfIc2;
-            bus = fltHp ? bus - k * v1 - v2 : v2;
-        }
-        else
-        {
-            svfIc1 = svfIc2 = 0.0f;
-            smoothedCut = cutTarget;
-        }
-
-        const float out = (dry + bus) * vol;
+        const float out = (dry + processFx (bus, sent, c)) * vol;
         left[i] += out;
         right[i] += out;
     }

@@ -61,6 +61,10 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
     };
     masterAttachment->sendInitialUpdate();
     addAndMakeVisible (master);
+    exportButton.setTooltip ("Export stems: every sound as its own WAV file, for audio tracks in Live");
+    exportButton.onClick = [this] { exportPanel.open(); };
+    exportButton.getProperties().set ("redToggle", true);   // red while recording stems
+    addAndMakeVisible (exportButton);
 
     // ---- screen
     addAndMakeVisible (wave);
@@ -188,6 +192,8 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
     };
 
     showTab (Tab::chop);
+    addChildComponent (exportPanel);   // last, so it covers everything
+    exportPanel.onClose = [this] { grabKeyboardFocus(); };
     setResizable (true, true);
     setResizeLimits (1000, 800, 2200, 1500);
     setSize (1100, 880);
@@ -287,10 +293,14 @@ void SliceLabEditor::resized()
     tuneStrip.setBounds (s.removeFromBottom (76));
     wave.setBounds (s);
 
+    exportPanel.setBounds (getLocalBounds());
+
     // header
     auto h = headerArea.reduced (10, 7);
     viewSwitch.setBounds (h.removeFromLeft (440).reduced (0, 4));
     h.removeFromLeft (10);
+    exportButton.setBounds (h.removeFromRight (76).reduced (0, 7));
+    h.removeFromRight (10);
     if (drumMode() || seqMode())
     {
         master.setBounds (h.removeFromRight (104));
@@ -317,7 +327,7 @@ void SliceLabEditor::resized()
     prevArrow.setBounds (h.removeFromLeft (34).reduced (0, 6));
     h.removeFromLeft (4);
     // leave the status text at least ~220 px next to the undo / master controls
-    const int rightSide = 104 + 10 + (editMode() ? 60 + 6 + 60 : 0) + 14 + 220;
+    const int rightSide = 104 + 10 + (editMode() ? 60 + 6 + 60 : 0) + 14 + 160;
     const int besideBox = 4 + 34 + (editMode() ? 10 + 90 : 0);
     sampleBox.setBounds (h.removeFromLeft (juce::jlimit (200, 400, h.getWidth() - rightSide - besideBox)));
     h.removeFromLeft (4);
@@ -666,6 +676,15 @@ void SliceLabEditor::refreshAll()
 
 void SliceLabEditor::timerCallback()
 {
+    {
+        // the Export button turns red while stems are being recorded from Live
+        const bool rec = proc.stemRecording != nullptr;
+        if (exportButton.getToggleState() != rec)
+        {
+            exportButton.setToggleState (rec, juce::dontSendNotification);
+            exportButton.setButtonText (rec ? "Rec..." : "Export");
+        }
+    }
     if (proc.getProgramSwitchCount() != lastProgramSwitch)
         programChanged();
 
@@ -699,6 +718,11 @@ void SliceLabEditor::timerCallback()
 
 bool SliceLabEditor::keyPressed (const juce::KeyPress& key)
 {
+    if (exportPanel.isVisible())
+    {
+        if (key == juce::KeyPress::escapeKey) { exportPanel.setVisible (false); return true; }
+        return false;
+    }
     if (tracksMode())
     {
         if (key == juce::KeyPress::leftKey)  { gotoTrack (proc.currentTrack - 1); return true; }

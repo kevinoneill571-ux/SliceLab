@@ -15,6 +15,8 @@
 #include <functional>
 #include <memory>
 
+namespace stems { class LiveRecording; struct Result; }
+
 class SliceLabProcessor : public juce::AudioProcessor,
                           private juce::Timer
 {
@@ -323,6 +325,65 @@ public:
     /** Track index for a uid, -1 = gone. */
     int trackIndexForUid (int uid) const noexcept;
 
+    //==============================================================================
+    // Stems (the Export panel). While the stem tap is on, each block also writes every sound on
+    // its own into a stem buffer (two channels per stem, after the master volume), so the stems
+    // add up to the mix. Stems 0..stemDrums sum to the mix; the drum voice stems are the drums
+    // again, split up.
+    enum Stem
+    {
+        stemSampler = 0,                                 // chops of the sample editor (any program)
+        stemTrack0 = 1,                                  // tracks 0..15
+        stemBass = stemTrack0 + kMaxTracks,
+        stemDrums,                                       // all the drums together
+        stemDrumVoice0,                                  // each drum voice on its own
+        numStems = stemDrumVoice0 + DrumSynth::numVoices
+    };
+    /** "Kick", "Bass", the track's or program's name ... (message thread). */
+    juce::String getStemName (int stem) const;
+
+    /** Turns the tap on (allocating room for blocks of up to `maxBlock`) or off (message thread). */
+    void setStemTap (bool on, int maxBlock = 0);
+    bool isStemTapOn() const noexcept { return stemTapOn.load(); }
+    /** The last block's stems (stem s is channels 2s and 2s+1). Read it on the thread that ran
+        processBlock, right after it. */
+    const juce::AudioBuffer<float>& getStemBlock() const noexcept { return stemBuf; }
+
+    /** Records stems while Live plays: armed, it starts when Live starts and stops when Live
+        stops. Writers for the stems wanted are set up on the message thread before attaching. */
+    struct StemCapture
+    {
+        static constexpr int mixIndex = numStems;   // the full mix
+        std::array<std::unique_ptr<juce::AudioFormatWriter::ThreadedWriter>, numStems + 1> writers;
+        std::array<float, numStems + 1> peak {};    // audio thread; read once detached
+        enum { armed = 0, recording, finished };
+        std::atomic<int> state { armed };
+        std::atomic<bool> overflow { false };       // the disk couldn't keep up (or a block was too long)
+        std::atomic<int64_t> samples { 0 };         // written so far (after the bar-start padding)
+        std::atomic<int> startBar { 0 };            // bar Live started at (1 = the first)
+        int padSamples = 0;                         // silence written first so files start on the bar line
+    };
+    /** Attaches a capture (it starts armed), or detaches with nullptr: after that the audio
+        thread no longer touches it. Message thread. */
+    void setStemCapture (StemCapture*);
+    StemCapture* getStemCapture() const noexcept { return capture.load(); }
+
+    /** Live's tempo and sample rate, as last seen. */
+    double getHostBpm() const noexcept { return lastHostBpm.load(); }
+    double getHostSampleRate() const noexcept { return hostRate; }
+
+    /** A second SliceLab with the same sounds (program on screen, tracks, bass, drums, sequencer)
+        to render stems offline with, away from the one playing in Live. Message thread. */
+    std::unique_ptr<SliceLabProcessor> createRenderCopy();
+
+    /** Record from Live, owned here so it keeps going with the window closed. When Live stops,
+        the processor's timer closes the files and leaves the result for the Export panel. */
+    std::unique_ptr<stems::LiveRecording> stemRecording;
+    std::unique_ptr<stems::Result> stemRecordingResult;
+    int stemRecordingResults = 0;   // bumped for each new result
+    /** The Export panel's choices (folder, sample rate ...), saved with the set. */
+    juce::ValueTree exportPrefs { "EXPORT" };
+
 private:
     struct Voice
     {
@@ -384,7 +445,9 @@ private:
     void handleUiEvents();
     void startVoice (int source, int index, int note, int channel, float velocity);
     void releaseVoices (int source, int note, int channel);
-    void renderVoices (juce::AudioBuffer<float>& out, int startSample, int numSamples);
+    void renderVoices (juce::AudioBuffer<float>& out, int startSample, int numSamples, juce::AudioBuffer<float>* stems = nullptr);
+    void captureBlock (StemCapture&, const juce::AudioBuffer<float>& mix, int numSamples, bool hostPlaying,
+                       double hostPpq, double barStartPpq, double beatsPerBar, double bpm);
     const slicelab::SampleData* sourceData (int source) const noexcept;
     const juce::AudioBuffer<float>* sourceAudio (int source) const noexcept;
     const juce::AudioBuffer<float>* voiceAudio (const Voice&) const noexcept;
@@ -449,6 +512,10 @@ private:
     struct PendingOff { int64_t due = 0; int source = 0, note = 0; bool used = false; };
     std::array<PendingOff, 128> pendingOffs;
     int64_t sampleClock = 0;
+    std::atomic<bool> stemTapOn { false };
+    juce::AudioBuffer<float> stemBuf;
+    std::atomic<StemCapture*> capture { nullptr };
+    std::atomic<double> lastHostBpm { 120.0 };
     void fireSequencerEvent (const seq::Event&);
     std::array<std::array<uint8_t, 128>, 17> bassMap {};   // per channel and key: bass note + 1 it started (0 = none)
     std::atomic<int> bassNoteShown { -1 }, bassUiEvent { 0 };

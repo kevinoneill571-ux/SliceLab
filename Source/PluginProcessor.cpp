@@ -1,4 +1,5 @@
 #include "PluginProcessor.h"
+#include "StemExport.h"
 #include "PluginEditor.h"
 #include "SampleOps.h"
 #include <cstring>
@@ -69,6 +70,7 @@ SliceLabProcessor::SliceLabProcessor()
 SliceLabProcessor::~SliceLabProcessor()
 {
     stopTimer();
+    stemRecording.reset();   // closes the files with what was recorded
     ++renderGen;                              // tells a running render to drop its result
     renderPool.removeAllJobs (true, 60000);
 }
@@ -146,7 +148,7 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
 
     handleUiEvents();
 
-    double hostBpm = 120.0, hostPpq = 0.0;
+    double hostBpm = 120.0, hostPpq = 0.0, barStartPpq = -1.0, beatsPerBar = 4.0;
     bool hostPlaying = false;
     if (auto* ph = getPlayHead())
         if (const auto info = ph->getPosition())
@@ -155,12 +157,16 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             {
                 bass.setTempo (*bpm);
                 hostBpm = *bpm;
+                lastHostBpm.store (*bpm, std::memory_order_relaxed);
             }
             if (const auto ppq = info->getPpqPosition(); ppq && info->getIsPlaying())
             {
                 hostPlaying = true;
                 hostPpq = *ppq;
             }
+            if (const auto bar = info->getPpqPositionOfLastBarStart()) barStartPpq = *bar;
+            if (const auto sig = info->getTimeSignature(); sig && sig->numerator > 0 && sig->denominator > 0)
+                beatsPerBar = sig->numerator * 4.0 / sig->denominator;
         }
     if (const int e = bassUiEvent.exchange (0); e != 0)
     {
@@ -171,9 +177,40 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     float* outL = buffer.getWritePointer (0);
     float* outR = buffer.getWritePointer (juce::jmin (1, buffer.getNumChannels() - 1));
     const bool monoOut = buffer.getNumChannels() < 2;
+    // stems: each sound also goes to its own pair of channels
+    auto* capturing = capture.load (std::memory_order_acquire);
+    juce::AudioBuffer<float>* stems = nullptr;
+    if (stemTapOn.load (std::memory_order_acquire))
+    {
+        if (numSamples <= stemBuf.getNumSamples())
+        {
+            stems = &stemBuf;
+            stemBuf.clear (0, numSamples);
+        }
+        else if (capturing != nullptr) capturing->overflow = true;
+    }
     auto renderAll = [&] (int start, int n)
     {
-        renderVoices (buffer, start, n);
+        renderVoices (buffer, start, n, stems);
+        if (stems != nullptr)
+        {
+            float* bl = stems->getWritePointer (2 * stemBass, start);
+            float* br = stems->getWritePointer (2 * stemBass + 1, start);
+            bass.render (bl, br, n);
+            float* dl = stems->getWritePointer (2 * stemDrums, start);
+            float* dr = stems->getWritePointer (2 * stemDrums + 1, start);
+            float* voiceOut[DrumSynth::numVoices];
+            for (int v = 0; v < DrumSynth::numVoices; ++v) voiceOut[v] = stems->getWritePointer (2 * (stemDrumVoice0 + v), start);
+            drums.render (dl, dr, n, voiceOut);
+            juce::FloatVectorOperations::add (outL + start, bl, n);
+            juce::FloatVectorOperations::add (outL + start, dl, n);
+            if (! monoOut)
+            {
+                juce::FloatVectorOperations::add (outR + start, br, n);
+                juce::FloatVectorOperations::add (outR + start, dr, n);
+            }
+            return;
+        }
         if (monoOut)
         {
             float scratch[512];
@@ -245,7 +282,16 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     sampleClock += numSamples;
     bassNoteShown.store (bass.getCurrentNote(), std::memory_order_relaxed);
 
-    buffer.applyGain (juce::Decibels::decibelsToGain (masterParam->load()));
+    const float masterGain = juce::Decibels::decibelsToGain (masterParam->load());
+    buffer.applyGain (masterGain);
+    if (stems != nullptr)
+    {
+        for (int v = 0; v < DrumSynth::numVoices; ++v)   // drum voices are mono
+            stems->copyFrom (2 * (stemDrumVoice0 + v) + 1, 0, *stems, 2 * (stemDrumVoice0 + v), 0, numSamples);
+        stems->applyGain (0, numSamples, masterGain);
+        if (capturing != nullptr)
+            captureBlock (*capturing, buffer, numSamples, hostPlaying, hostPpq, barStartPpq, beatsPerBar, hostBpm);
+    }
 
     if (sampler.source == RecSource::resample)
         recordBlock (buffer.getReadPointer (0), buffer.getReadPointer (juce::jmin (1, buffer.getNumChannels() - 1)), numSamples);
@@ -411,6 +457,147 @@ void SliceLabProcessor::editSequencer (const std::function<void (seq::Sequencer&
     ++seqVersion;
 }
 
+//==============================================================================
+juce::String SliceLabProcessor::getStemName (int stem) const
+{
+    if (stem == stemSampler)
+    {
+        const auto name = currentProgram >= 0 && currentProgram < (int) library.size() ? library[(size_t) currentProgram]->name : juce::String();
+        return name.isNotEmpty() ? name : juce::String ("Sampler");
+    }
+    if (stem >= stemTrack0 && stem < stemTrack0 + kMaxTracks)
+    {
+        const int t = stem - stemTrack0;
+        return t < (int) tracks.size() && tracks[(size_t) t]->name.isNotEmpty() ? tracks[(size_t) t]->name
+                                                                               : "Track " + juce::String (t + 1);
+    }
+    if (stem == stemBass) return "Bass";
+    if (stem == stemDrums) return "Drums";
+    if (stem >= stemDrumVoice0 && stem < numStems)
+        return DrumSynth::voiceName (stem - stemDrumVoice0, drums.isAlt (stem - stemDrumVoice0));
+    if (stem == StemCapture::mixIndex) return "Full mix";
+    return {};
+}
+
+void SliceLabProcessor::setStemTap (bool on, int maxBlock)
+{
+    if (on)
+    {
+        if (! stemTapOn.load())
+        {
+            stemBuf.setSize (2 * numStems, juce::jmax (maxBlock, 8192));
+            stemBuf.clear();
+        }
+        stemTapOn.store (true, std::memory_order_release);
+        return;
+    }
+    stemTapOn.store (false, std::memory_order_release);
+    {
+        const juce::SpinLock::ScopedLockType lock (dataLock);   // waits out a block that's still using it
+    }
+    stemBuf.setSize (0, 0);
+}
+
+void SliceLabProcessor::setStemCapture (StemCapture* c)
+{
+    capture.store (c, std::memory_order_release);
+    if (c == nullptr)
+    {
+        const juce::SpinLock::ScopedLockType lock (dataLock);   // the audio thread is done with the old one
+    }
+}
+
+void SliceLabProcessor::captureBlock (StemCapture& c, const juce::AudioBuffer<float>& mix, int numSamples, bool hostPlaying,
+                                      double hostPpq, double barStartPpq, double beatsPerBar, double bpm)
+{
+    auto writeAll = [&c] (auto&& channelsFor, int n)
+    {
+        for (int k = 0; k <= numStems; ++k)
+            if (auto* w = c.writers[(size_t) k].get())
+            {
+                const float* ch[2];
+                channelsFor (k, ch);
+                if (! w->write (ch, n)) c.overflow = true;
+            }
+    };
+
+    int state = c.state.load (std::memory_order_relaxed);
+    if (state == StemCapture::armed && hostPlaying)
+    {
+        // pad with silence back to the bar line, so every file starts on a bar
+        int bar = 1;
+        if (bpm > 0.0 && beatsPerBar > 0.0)
+        {
+            const double barPpq = barStartPpq >= 0.0 && barStartPpq <= hostPpq + 1.0e-6 ? barStartPpq
+                                                                                       : std::floor (hostPpq / beatsPerBar) * beatsPerBar;
+            bar = (int) std::floor (barPpq / beatsPerBar + 1.0e-6) + 1;
+            c.padSamples = (int) std::lround ((hostPpq - barPpq) * 60.0 / bpm * hostRate);
+        }
+        c.startBar = bar;
+        static const float zeros[1024] {};
+        for (int left = c.padSamples; left > 0; left -= 1024)
+            writeAll ([] (int, const float** ch) { ch[0] = ch[1] = zeros; }, juce::jmin (1024, left));
+        c.state = state = StemCapture::recording;
+    }
+    if (state != StemCapture::recording) return;
+    if (! hostPlaying)
+    {
+        c.state = StemCapture::finished;
+        return;
+    }
+    const auto& st = stemBuf;
+    writeAll ([&] (int k, const float** ch)
+    {
+        if (k == StemCapture::mixIndex)
+        {
+            ch[0] = mix.getReadPointer (0);
+            ch[1] = mix.getReadPointer (juce::jmin (1, mix.getNumChannels() - 1));
+        }
+        else
+        {
+            ch[0] = st.getReadPointer (2 * k);
+            ch[1] = st.getReadPointer (2 * k + 1);
+        }
+    }, numSamples);
+    for (int k = 0; k <= numStems; ++k)
+        if (c.writers[(size_t) k] != nullptr)
+        {
+            float pk = 0.0f;
+            if (k == StemCapture::mixIndex)
+                for (int ch = 0; ch < mix.getNumChannels(); ++ch) pk = juce::jmax (pk, mix.getMagnitude (ch, 0, numSamples));
+            else
+                pk = juce::jmax (st.getMagnitude (2 * k, 0, numSamples), st.getMagnitude (2 * k + 1, 0, numSamples));
+            c.peak[(size_t) k] = juce::jmax (c.peak[(size_t) k], pk);
+        }
+    c.samples.fetch_add (numSamples, std::memory_order_relaxed);
+}
+
+std::unique_ptr<SliceLabProcessor> SliceLabProcessor::createRenderCopy()
+{
+    waitForRender (10000);   // the tempo / pitch render must not swap in while it's copied
+    auto c = std::make_unique<SliceLabProcessor>();
+    c->stopTimer();
+    c->apvts.replaceState (apvts.copyState());
+    c->data = data;
+    c->tune = tune;
+    if (rendered != nullptr) c->rendered = std::make_unique<juce::AudioBuffer<float>> (*rendered);
+    c->renderedRatio = renderedRatio;
+    c->library[0]->name = library[(size_t) currentProgram]->name;
+    for (const auto& t : tracks) c->tracks.push_back (std::make_unique<slicelab::Track> (*t));
+    c->nextTrackUid = nextTrackUid;
+    c->rootNote = getRootNote();
+    c->bassChannel = bassChannel.load();
+    c->drumChannel = drumChannel.load();
+    c->bassPresetName = bassPresetName;
+    c->sequencer.patterns = sequencer.patterns;   // only the message thread writes them
+    c->sequencer.current = sequencer.current.load();
+    c->sequencer.swing = sequencer.swing.load();
+    c->sequencer.probability = sequencer.probability.load();
+    c->sequencer.flam = sequencer.flam.load();
+    c->viewMode = 0;
+    return c;
+}
+
 void SliceLabProcessor::uiNoteOn (int source, int index, float velocity)
 {
     const juce::AbstractFifo::ScopedWrite w (uiFifo, 1);
@@ -572,7 +759,7 @@ void SliceLabProcessor::startVoice (int source, int idx, int note, int channel, 
     triggerCounts[(size_t) ((source + 1) * kMaxSlices + idx)].fetch_add (1, std::memory_order_relaxed);
 }
 
-void SliceLabProcessor::renderVoices (juce::AudioBuffer<float>& out, int startSample, int numSamples)
+void SliceLabProcessor::renderVoices (juce::AudioBuffer<float>& out, int startSample, int numSamples, juce::AudioBuffer<float>* stems)
 {
     float* outL = out.getWritePointer (0, startSample);
     float* outR = out.getNumChannels() > 1 ? out.getWritePointer (1, startSample) : nullptr;
@@ -581,6 +768,15 @@ void SliceLabProcessor::renderVoices (juce::AudioBuffer<float>& out, int startSa
     for (auto& v : voices)
     {
         if (! v.active) continue;
+
+        float* stemL = nullptr;
+        float* stemR = nullptr;
+        if (stems != nullptr)
+        {
+            const int st = v.source == kEditorSource ? stemSampler : stemTrack0 + juce::jlimit (0, kMaxTracks - 1, v.source);
+            stemL = stems->getWritePointer (2 * st, startSample);
+            stemR = stems->getWritePointer (2 * st + 1, startSample);
+        }
 
         const auto* src = voiceAudio (v);
         const int srcLen = src != nullptr ? src->getNumSamples() : 0;
@@ -691,6 +887,11 @@ void SliceLabProcessor::renderVoices (juce::AudioBuffer<float>& out, int startSa
             else
             {
                 outL[i] += 0.5f * (l * v.gainL + r * v.gainR) * g;
+            }
+            if (stemL != nullptr)
+            {
+                stemL[i] += l * v.gainL * g;
+                stemR[i] += r * v.gainR * g;
             }
 
             v.pos += v.dir > 0 ? v.inc : -v.inc;
@@ -1476,6 +1677,12 @@ SliceLabProcessor::ProgramInfo SliceLabProcessor::getProgramInfo (int index) con
 void SliceLabProcessor::timerCallback()
 {
     applyPendingProgramChange();
+    if (stemRecording != nullptr && stemRecording->getState() == StemCapture::finished)
+    {
+        stemRecordingResult = std::make_unique<stems::Result> (stemRecording->finish());
+        stemRecording.reset();
+        ++stemRecordingResults;
+    }
 }
 
 void SliceLabProcessor::applyPendingProgramChange()
@@ -1926,6 +2133,7 @@ void SliceLabProcessor::getStateInformation (juce::MemoryBlock& destData)
         }
     }
     root.appendChild (lib, nullptr);
+    root.appendChild (exportPrefs.createCopy(), nullptr);
 
     juce::MemoryOutputStream mos (destData, false);
     root.writeToStream (mos);
@@ -2024,6 +2232,7 @@ void SliceLabProcessor::setStateInformation (const void* bytes, int sizeInBytes)
     lib.clear();
     viewMode = juce::jlimit (0, kSeqPage, (int) root.getProperty ("viewMode", 0));
     drumChannel = juce::jlimit (0, 16, (int) root.getChildWithName ("DRUMS").getProperty ("channel", 10));
+    if (const auto ex = root.getChildWithName ("EXPORT"); ex.isValid()) exportPrefs = ex.createCopy();
     editSequencer ([this, &root] (seq::Sequencer& sq)
     {
         sq.fromTree (root.getChildWithName ("SEQUENCER"), [this] (int index)
