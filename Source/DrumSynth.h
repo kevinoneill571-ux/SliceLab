@@ -3,14 +3,20 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <array>
 
-/** The Drums page's analog-style drum machine, modelled on the RD-8 manual: 11 voices
-    (kick, snare, three toms / congas, rim shot / claves, clap / maracas, cowbell, cymbal,
-    open hat and closed hat) plus a global Accent, and an FX bus (Wave Designer, then a
-    12 dB low/high-pass filter) that each voice can be sent to.
+/** The Drums page's analog drum machine: 11 voices (kick, snare, three toms / congas, rim shot /
+    claves, clap / maracas, cowbell, cymbal, open hat and closed hat) plus a global Accent, and an
+    FX bus (Wave Designer, then a 12 dB low/high-pass filter) that each voice can be sent to.
 
-    The sounds are synthesised (oscillators, noise and filters), not samples. All controls
-    are "drum_*" parameters so the host can automate them. Audio thread only, except the
-    static helpers. */
+    The voices are models of the TR-808's voice circuits, built from the parts values in its
+    service manual (June 1981) and checked against the manual's tuning table: each drum's
+    resonant "bridged-T" filters, trigger pulse networks, envelopes and output filters. The kick
+    follows Werner, Abel & Smith, "A Physically-Informed, Circuit-Bendable, Digital Model of the
+    Roland TR-808 Bass Drum Circuit" (DAFx-14): its circuit is simulated, including the pitch
+    jump on the attack and the pitch "sigh" on loud hits. Accent makes the trigger pulse taller,
+    as on the hardware. See DrumSynth.cpp for the parts.
+
+    All controls are "drum_*" parameters so the host can automate them. Audio thread only, except
+    the static helpers. */
 class DrumSynth
 {
 public:
@@ -24,8 +30,10 @@ public:
 
     /** Starts a hit. Accented hits are louder by the Accent level; `gain` scales it (flams). */
     void trigger (int voice, bool accent, float gain = 1.0f);
-    /** Adds the drums (mono, on both channels) into the buffer. */
-    void render (float* left, float* right, int numSamples);
+    /** Adds the drums (mono, on both channels) into the buffer. For stems, `voiceOut` (numVoices
+        mono buffers, null entries skipped) also gets each voice on its own, through its own copy
+        of the FX bus, so a voice sounds as it does in the mix. */
+    void render (float* left, float* right, int numSamples, float* const* voiceOut = nullptr);
 
     //==============================================================================
     /** Short id used in parameter names: "bd", "sd", "lt" ... */
@@ -45,31 +53,52 @@ public:
     uint32_t getHitCount (int voice) const noexcept { return hits[(size_t) voice].load (std::memory_order_relaxed); }
 
 private:
-    struct Biquad
+    /** An analog filter given as H(s) = num(s) / den(s) (coefficients in rising powers of s, up
+        to s^4), turned into a digital one with the bilinear transform. Double precision. The
+        voices' filters are written straight from the circuit's parts values this way. */
+    struct Analog
     {
-        float b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0, z1 = 0, z2 = 0;
-        float process (float x) noexcept
+        int n = 0;
+        double b[5] {}, a[5] {}, z[5] {};
+        void design (const std::array<double, 5>& num, const std::array<double, 5>& den, int order,
+                     double fs, double warpHz = 0.0) noexcept;
+        double process (double x) noexcept
         {
-            const float y = b0 * x + z1;
-            z1 = b1 * x - a1 * y + z2;
-            z2 = b2 * x - a2 * y;
+            if (n == 0) return b[0] * x;
+            const double y = b[0] * x + z[0];
+            for (int i = 0; i < n - 1; ++i) z[i] = b[i + 1] * x - a[i + 1] * y + z[i + 1];
+            z[n - 1] = b[n] * x - a[n] * y;
             return y;
         }
-        void clear() noexcept { z1 = z2 = 0; }
-        void set (int type, double sr, double f, double q) noexcept;   // 0 LP, 1 HP, 2 BP
+        void clear() noexcept { for (auto& v : z) v = 0.0; }
+    };
+
+    /** The 1 ms trigger pulse through a voice's input network: a coupling capacitor (time
+        constant `tau`, 0 = none), a divider (`ratio`) and, where the circuit has one, a diode
+        that stops the far side of the capacitor swinging below -0.6 V. */
+    struct PulseIn
+    {
+        double tau = 0.0, ratio = 1.0, vc = 0.0, k = 0.0, mean = 1.0;
+        bool clamp = false;
+        void set (double tauSeconds, double divider, bool diode, double fs) noexcept;
+        double step (double vTrig) noexcept;
     };
 
     struct VoiceState
     {
         bool active = false;
         bool alt = false;
-        float gain = 1.0f;
+        float gain = 1.0f;                 // output scale: level, accent (for voices without a trigger circuit), flam
         double t = 0.0;                    // seconds since the hit
-        float amp = 0.0f, amp2 = 0.0f, pitchEnv = 0.0f;
-        float ampCoef = 0.0f, amp2Coef = 0.0f, pitchCoef = 0.0f;
-        double ph1 = 0.0, ph2 = 0.0;
-        float lp = 0.0f, hp = 0.0f;
-        Biquad f1, f2;
+        double vTrig = 4.0;                // trigger pulse height in volts (accent makes it taller)
+        double env1 = 0.0, env2 = 0.0, env3 = 0.0, c1 = 0.0, c2 = 0.0, c3 = 0.0;
+        PulseIn in1, in2;
+        Analog core1, core2, post1, post2, post3, post4;
+        double x[6] {};                    // kick: circuit state (capacitor voltages)
+        double lp = 0.0;                   // kick: tone filter
+        double lpA = 0.0, toneR = 0.0, decayR = 0.0, capScale = 1.0;
+        double metalOut = 0.0;             // cymbal / hats: worked out at the metal section's rate
+        Analog dec[2];                     //   and brought down to the host rate through these
     };
 
     struct P
@@ -85,18 +114,47 @@ private:
     } p;
 
     float renderVoice (int v, VoiceState&) noexcept;
+    double renderKick (VoiceState&) noexcept;
+    double renderMetal (int v, VoiceState&, double high, double low) noexcept;
     float noise() noexcept;
-    float metal (VoiceState&) noexcept;
     float param (std::atomic<float>* a, float def) const noexcept { return a != nullptr ? a->load() : def; }
+    void designMetal();
 
     double sr = 44100.0;
+    int kickSteps = 4;                     // kick circuit runs this many steps per sample
     std::array<VoiceState, numVoices> vs;
     std::array<std::atomic<uint32_t>, numVoices> hits {};
     uint32_t seed = 22222;
-    std::array<double, 6> metalPh {};
 
-    // FX bus
-    float envFast = 0.0f, envSlow = 0.0f, envSusFast = 0.0f, envSusSlow = 0.0f;
-    float svfIc1 = 0.0f, svfIc2 = 0.0f;
-    float smoothedCut = 1000.0f;
+    // The six square-wave oscillators shared by the cymbal, hi-hats and (two of them) cowbell,
+    // free-running as on the hardware, and the two band-pass filters the metal voices share.
+    std::array<double, 6> metalPh {};
+    Analog bandHigh, bandLow;
+    // One white noise source, shared by the voices that use it (as on the hardware). Above 48 kHz
+    // the noise and the oscillators are kept to the audible band, so the voices match at any rate.
+    double noiseNow = 0.0;
+    Analog noiseLp[2];
+    bool bandLimit = false;
+    // The oscillators, band filters and the cymbal and hats run at ~192 kHz (this many steps per
+    // sample), then come down through a 22 kHz low-pass: their top octave is the same at any rate.
+    int metalOver = 1;
+    Analog decimate[2];
+
+    // FX bus: Wave Designer then the filter. The mix has one; stems give each voice its own.
+    struct FxBus
+    {
+        float envFast = 0.0f, envSlow = 0.0f, envSusFast = 0.0f, envSusSlow = 0.0f;
+        float ic1 = 0.0f, ic2 = 0.0f;
+        float cut = 1000.0f;
+        bool settled() const noexcept { return std::abs (ic1) + std::abs (ic2) < 1.0e-6f && envSusSlow < 1.0e-6f; }
+    };
+    struct FxCoefs
+    {
+        bool wdOn = false, fltOn = false, fltHp = false;
+        float att = 0, sus = 0, cutTarget = 1000, reso = 0;
+        float cFastA = 0, cFastR = 0, cSlowA = 0, cSusFR = 0, cSusSR = 0, cAtt1 = 0;
+    };
+    float processFx (FxBus&, float x, const FxCoefs&) const noexcept;
+    FxBus bus;
+    std::array<FxBus, numVoices> voiceBus;
 };

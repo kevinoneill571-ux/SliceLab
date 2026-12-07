@@ -132,11 +132,22 @@ no pads on screen, but your controller's pads play it.
 The **DRUMS** page is a drum machine in the style of the classic analog drum machines. Its sounds are
 synthesised, not samples. It fills the whole window, like the Bass page.
 
+Each voice is a model of the original analog circuit, built from its service manual's parts values (the
+resonant filters each drum rings in, the trigger pulse networks, envelopes and output filters) and checked
+against the manual's tuning table for pitch, decay and level. The kick's circuit is simulated in full: its
+pitch jumps up for the first few milliseconds of a hit and, on loud hits, sighs down as it rings. The filters
+keep ringing between hits, as the circuit does, so fast repeats don't restart from silence.
+
 - **Voices**: Kick, Snare, Low / Mid / Hi tom, Rim shot, Clap, Cowbell, Cymbal, Open hat and Closed hat.
   Each has its own knobs (Level, Tune, Tone, Decay, Snappy or Length, as the voice has them). The toms switch to
   **congas**, the rim shot to **claves** and the clap to **maracas**. The closed hat cuts off the open hat.
+  The original's own knobs work as they did: the kick's Tone and Decay, the snare's Tone (how much of its upper
+  drum) and Snappy, the toms' tuning, the cymbal's Tone and Decay, the open hat's Decay. The extras are tuned to
+  leave the original sound at 12 o'clock: Tune on the kick and snare, Tone on the hats.
 - **Click a voice's name** to hear it and to show its steps in the step row at the bottom.
-- **Accent** makes hits louder by its Level: steps on the Accent lane, and notes played with velocity 110 or more.
+- **Accent** makes the trigger pulse taller, as on the original (a normal hit is 4 V, Accent at full makes it
+  14 V): steps on the Accent lane, and notes played with velocity 110 or more. Accented hits are louder, and the
+  kick's attack and pitch sigh get stronger.
   **Volume** is the level of all the drums.
 - **Send** puts a voice through the **FX bus**: the **Wave Designer** (Attack adds or takes away punch, Sustain
   makes the ring longer or shorter; 12 o'clock leaves it alone), then a **Filter** (low-pass or high-pass, with
@@ -169,6 +180,33 @@ A step sequencer runs across the whole plugin: it plays the drums, and also **ch
 - Chops and pads play like a pad hit and are let go near the end of the step (Note on slices stop there;
   One shot slices play out).
 - Not in this version: chaining patterns into songs, fills, live note repeat and recording knob moves.
+
+## Export stems (audio files for Live)
+**EXPORT** (top right, on every page) writes every sound as its own **WAV** file, to drop onto audio tracks in
+Live. MIDI works as before; this is extra.
+
+- **Render pattern** renders a sequencer pattern offline in a few seconds, on a copy of SliceLab, so Live doesn't
+  play and nothing you hear changes. Choose the **Pattern**, **Bars** (1-64; a shorter pattern repeats to fill
+  them) and **Tempo** (starts at Live's).
+- **Record from Live** records each sound while Live plays: click **Arm**, press play in Live, and it stops when
+  Live stops (or click **Stop**). This catches everything Live's MIDI plays too, like the **bass**. The files are
+  padded back to the bar line, so they start on a bar; the folder says which one ("Recording from bar 9").
+  It keeps going with SliceLab's window closed, and the Export button shows **REC...** while it runs.
+- **Stems**: each drum voice on its own (Kick, Snare ...) or **one Drums stem**; the chops of the program on
+  screen; each track; the bass. Untick any you don't want. Stems that make no sound aren't written. **Also export
+  the full mix** adds "00 Full mix.wav".
+- **Ends** (Render pattern): **Loop-ready** files are exactly the bars long, and what rings past the end (a hat,
+  a long chop) is mixed back onto the start, so they loop in Live without a gap or a click. **With tail** lets the
+  sounds ring out past the last bar instead.
+- **Quality**: stems come from the same engine you hear, after the Master volume, so they add up to the mix
+  sample for sample. **32-bit float** (the default) keeps exactly what SliceLab makes and can't clip; **24-bit**
+  files are smaller (it warns if anything went over 0 dB). **Sample rate** defaults to **Same as Live**, so Live
+  plays the files with no conversion; 44.1, 48, 88.2 and 96 kHz are there too. Record from Live always uses
+  Live's rate. Drum voice stems each get their own copy of the drum FX bus, so a voice sounds as in the mix.
+- Each export makes its own folder (in Music/SliceLab Stems unless you pick another with **Folder**), with the
+  files numbered in list order. When it's done, drag **Drag stems into Live** onto Live and **hold ⌘ as you
+  drop** so each file gets its own audio track (without ⌘, Live stacks them on one track), or click
+  **Show in Finder**.
 
 ## Sample library (programs)
 Like programs on the MPC: keep many chopped samples in one SliceLab and flip between them.
@@ -254,8 +292,9 @@ ditto "$A/AU/SliceLab.component" ~/Library/Audio/Plug-Ins/Components/SliceLab.co
 - `Source/SampleOps.*`: destructive edits, WSOLA time-stretch, pitch shift
 - `Source/SampleModel.*`: slice and track data, slice remapping after edits, zero-crossing snap
 - `Source/BassSynth.*`: the Bass page's mono synth and its effects; `BassPresets.*`: factory and user presets
-- `Source/DrumSynth.*`: the Drums page's 11 synthesised voices, accent and FX bus (Wave Designer, filter)
+- `Source/DrumSynth.*`: the Drums page's 11 voices (circuit models; the parts are listed in the code), accent and FX bus (Wave Designer, filter)
 - `Source/Sequencer.*`: patterns, lanes and steps, and the engine that plays them in time with Live
+- `Source/StemExport.*`: stem export (offline pattern render, recording from Live, WAV files); `ExportPanel.*`: its panel
 - `Source/PluginProcessor.*`: 32-voice slice sampler, MIDI-channel routing to tracks, undo, state save/load, `.slicetrack` files
 - `Source/WaveformView.*`, `PadGrid.*`, `Panels.*` (CHOP / TRIM / PAD / PROCESS tabs), `SamplerView.*` (Sampler page), `BassView.*` (Bass page), `DrumView.*` (Drums and Sequencer pages), `TrackView.*` (tracks view waveform and panel), `TuneStrip.*` (key / tempo / pitch strip), `LibraryPanel.*` (sample library list), `Widgets.*` (MPC-style fields and buttons), `Theme.h`, `PluginEditor.*`: UI
 

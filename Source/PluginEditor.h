@@ -10,6 +10,7 @@
 #include "SamplerView.h"
 #include "BassView.h"
 #include "DrumView.h"
+#include "ExportPanel.h"
 #include "Widgets.h"
 #include "Theme.h"
 
@@ -82,6 +83,8 @@ private:
     juce::Label statusLabel;
     juce::TextButton undoButton { "Undo" }, redoButton { "Redo" };
     DataField master { "Master" };
+    juce::TextButton exportButton { "Export" };
+    ExportPanel exportPanel { proc };
     std::unique_ptr<juce::ParameterAttachment> masterAttachment;
 
     // screen
