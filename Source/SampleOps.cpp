@@ -87,7 +87,22 @@ void silence (SampleData& d, int a, int b)
     d.audio.clear (a, b - a);
 }
 
-void fadeIn (SampleData& d, int a, int b)
+float fadeShape (FadeCurve c, float x)
+{
+    x = juce::jlimit (0.0f, 1.0f, x);
+    switch (c)
+    {
+        case FadeCurve::linear: return x;
+        case FadeCurve::log:    return std::log10 (1.0f + 9.0f * x);
+        case FadeCurve::exp:    return (std::pow (10.0f, x) - 1.0f) / 9.0f;
+        case FadeCurve::sqrt:   return std::sqrt (x);
+        case FadeCurve::square: return x * x;
+        case FadeCurve::sine:   break;
+    }
+    return std::sin (juce::MathConstants<float>::halfPi * x);
+}
+
+void fadeIn (SampleData& d, int a, int b, FadeCurve curve)
 {
     if (! clampRange (d, a, b)) return;
     const int len = b - a;
@@ -95,11 +110,11 @@ void fadeIn (SampleData& d, int a, int b)
     {
         float* p = d.audio.getWritePointer (c);
         for (int i = 0; i < len; ++i)
-            p[a + i] *= std::sin (juce::MathConstants<float>::halfPi * (float) i / (float) len);
+            p[a + i] *= fadeShape (curve, (float) i / (float) len);
     }
 }
 
-void fadeOut (SampleData& d, int a, int b)
+void fadeOut (SampleData& d, int a, int b, FadeCurve curve)
 {
     if (! clampRange (d, a, b)) return;
     const int len = b - a;
@@ -107,7 +122,31 @@ void fadeOut (SampleData& d, int a, int b)
     {
         float* p = d.audio.getWritePointer (c);
         for (int i = 0; i < len; ++i)
-            p[a + i] *= std::cos (juce::MathConstants<float>::halfPi * (float) (i + 1) / (float) len);
+            p[a + i] *= fadeShape (curve, 1.0f - (float) (i + 1) / (float) len);
+    }
+}
+
+void bitReduce (SampleData& d, int a, int b, int bits)
+{
+    if (! clampRange (d, a, b)) return;
+    const float q = std::pow (2.0f, (float) (juce::jlimit (1, 16, bits) - 1));
+    for (int c = 0; c < d.audio.getNumChannels(); ++c)
+    {
+        float* p = d.audio.getWritePointer (c);
+        for (int i = a; i < b; ++i)
+            p[i] = juce::jlimit (-1.0f, 1.0f, std::round (p[i] * q) / q);
+    }
+}
+
+void toMono (SampleData& d, int a, int b, int source)
+{
+    if (! clampRange (d, a, b) || d.audio.getNumChannels() < 2) return;
+    float* l = d.audio.getWritePointer (0);
+    float* r = d.audio.getWritePointer (1);
+    for (int i = a; i < b; ++i)
+    {
+        const float m = source == 0 ? l[i] : source == 1 ? r[i] : 0.5f * (l[i] + r[i]);
+        l[i] = r[i] = m;
     }
 }
 

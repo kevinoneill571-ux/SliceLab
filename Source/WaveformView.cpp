@@ -347,7 +347,32 @@ void WaveformView::paint (juce::Graphics& g)
         }
     }
 
-    if (manualMode)
+    // Trim mode: dim everything but the selected slice, and show its loop
+    if (trimMode && selected >= 0 && selected < (int) d.slices.size())
+    {
+        const auto& s = d.slices[(size_t) selected];
+        const float x0 = sampleToX (s.start), x1 = sampleToX (s.end);
+        g.setColour (juce::Colours::black.withAlpha (0.5f));
+        g.fillRect (juce::Rectangle<float> ((float) waveArea.getX(), (float) waveArea.getY(), juce::jmax (0.0f, x0 - waveArea.getX()), (float) waveArea.getHeight()));
+        g.fillRect (juce::Rectangle<float> (x1, (float) waveArea.getY(), juce::jmax (0.0f, waveArea.getRight() - x1), (float) waveArea.getHeight()));
+
+        const float xl = loopMarkerX();
+        if (xl >= 0.0f)
+        {
+            const juce::Colour loopCol (0xfff5c400);
+            g.setColour (loopCol.withAlpha (0.12f));
+            g.fillRect (juce::Rectangle<float> (xl, (float) waveArea.getY(), juce::jmax (0.0f, x1 - xl), (float) waveArea.getHeight()));
+            g.setColour (loopCol);
+            g.fillRect (xl - 1.0f, (float) waveArea.getY(), 2.0f, (float) waveArea.getHeight());
+            const juce::Rectangle<float> tag (xl + 1.0f, (float) waveArea.getBottom() - 24.0f, 18.0f, 20.0f);
+            g.fillRect (tag);
+            g.setColour (juce::Colours::black);
+            g.setFont (theme::font (13.0f, true));
+            g.drawText ("L", tag, juce::Justification::centred);
+        }
+    }
+
+    if (manualMode && ! trimMode)
     {
         g.setColour (juce::Colours::white.withAlpha (0.85f));
         g.setFont (theme::font (14.0f, true));
@@ -369,8 +394,22 @@ void WaveformView::paint (juce::Graphics& g)
 }
 
 //==============================================================================
+float WaveformView::loopMarkerX() const
+{
+    const auto& d = proc.getData();
+    const int sel = proc.getSelectedSlice();
+    if (! trimMode || sel < 0 || sel >= (int) d.slices.size() || ! d.slices[(size_t) sel].loops()) return -1.0f;
+    const auto& s = d.slices[(size_t) sel];
+    return sampleToX (s.start + juce::jlimit (0, s.length(), s.loopOffset));
+}
+
 void WaveformView::mouseMove (const juce::MouseEvent& e)
 {
+    if (const float xl = loopMarkerX(); xl >= 0.0f && waveArea.contains (e.getPosition()) && std::abs (e.x - xl) < 7.0f)
+    {
+        setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
+        return;
+    }
     const bool overHandle = waveArea.contains (e.getPosition()) && hitTestHandle ((float) e.x).slice >= 0;
     setMouseCursor (overHandle ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::NormalCursor);
 }
@@ -430,6 +469,12 @@ void WaveformView::mouseDown (const juce::MouseEvent& e)
         return;
     }
 
+    if (const float xl = loopMarkerX(); xl >= 0.0f && std::abs (e.x - xl) < 7.0f)
+    {
+        drag = Drag::loop;
+        return;
+    }
+
     const auto handle = hitTestHandle ((float) e.x);
     if (handle.slice >= 0)
     {
@@ -447,7 +492,7 @@ void WaveformView::mouseDown (const juce::MouseEvent& e)
     setCue (pos);
     if (onCueChanged) onCueChanged();
 
-    if (manualMode)
+    if (manualMode && ! trimMode)
     {
         splitAt (pos);
         return;
@@ -513,6 +558,19 @@ void WaveformView::mouseDrag (const juce::MouseEvent& e)
             break;
         }
 
+        case Drag::loop:
+        {
+            const int sel = proc.getSelectedSlice();
+            if (sel < 0 || sel >= (int) d.slices.size()) break;
+            const auto& sl = d.slices[(size_t) sel];
+            int p = clampedSampleAt ((float) e.x);
+            if (snapEnabled && ! e.mods.isCommandDown()) p = nearestZeroCrossing (d.audio, p, 256);
+            const int off = juce::jlimit (0, juce::jmax (0, sl.length() - 32), p - sl.start);
+            proc.setSliceParams (sel, [off] (slicelab::Slice& s) { s.loopOffset = off; });
+            repaint();
+            break;
+        }
+
         case Drag::none:
             break;
     }
@@ -535,7 +593,7 @@ void WaveformView::stopAudition()
 
 void WaveformView::mouseDoubleClick (const juce::MouseEvent& e)
 {
-    if (! manualMode && waveArea.contains (e.getPosition()) && ! e.mods.isShiftDown())
+    if ((! manualMode || trimMode) && waveArea.contains (e.getPosition()) && ! e.mods.isShiftDown())
         splitAt (clampedSampleAt ((float) e.x));
 }
 

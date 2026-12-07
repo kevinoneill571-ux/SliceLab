@@ -7,6 +7,7 @@
 #include "TrackView.h"
 #include "TuneStrip.h"
 #include "LibraryPanel.h"
+#include "SamplerView.h"
 #include "Widgets.h"
 #include "Theme.h"
 
@@ -38,7 +39,7 @@ public:
     void textDragExit (const juce::String&) override { setDragHover (false); }
 
 private:
-    enum class Tab { chop = 0, pad = 1, process = 2 };
+    enum class Tab { chop = 0, pad = 1, process = 2, trim = 3 };
 
     void timerCallback() override;
     void loadFile (const juce::File&, int attempt = 0);
@@ -51,6 +52,8 @@ private:
     void refreshAll();
     void setViewMode (int mode);
     bool tracksMode() const noexcept { return proc.viewMode == 1; }
+    bool samplerMode() const noexcept { return proc.viewMode == 2; }
+    bool editMode() const noexcept { return proc.viewMode == 0; }
     void gotoTrack (int index);
     void gotoProgram (int index);
     void programChanged();
@@ -66,7 +69,7 @@ private:
     juce::TooltipWindow tooltips { this, 700 };
 
     // header
-    SegmentedControl viewSwitch { { "Sample edit", "Tracks" } };
+    SegmentedControl viewSwitch { { "Sample edit", "Tracks", "Sampler" } };
     SampleBox sampleBox;
     juce::TextButton prevArrow { juce::String::fromUTF8 ("\xe2\x97\x80") }, nextArrow { juce::String::fromUTF8 ("\xe2\x96\xb6") };
     juce::Label statusLabel;
@@ -78,15 +81,18 @@ private:
     WaveformView wave;
     TuneStrip tuneStrip;
     ChopPanel chopPanel;
+    TrimPanel trimPanel;
     SlicePanel slicePanel;
     ProcessPanel processPanel;
     TrackWaveView trackWave;
     TrackPanel trackPanel;
     LibraryPanel library;
+    SamplerScreen samplerScreen;
+    SamplerPanel samplerPanel;
     juce::TextButton libraryButton { "Library" };
 
     // bottom bar
-    ModeTab chopTab { "Chop" }, padTab { "Pad" }, processTab { "Process" };
+    ModeTab chopTab { "Chop" }, trimTab { "Trim" }, padTab { "Pad" }, processTab { "Process" };
     juce::TextButton zoomOut { "-" }, zoomIn { "+" }, playButton { "Play" }, slicePlus { "Slice+" },
                      sliceToTrack { "Slice to new track" },
                      prevTrack { "Prev track" }, nextTrack { "Next track" }, resetPads { "Reset pads" };
@@ -102,6 +108,7 @@ private:
     bool dragHover = false;
     int lastVersion = -1, lastAudioRevision = -1, lastProgramSwitch = -1;
     int statusTicks = 0;
+    int lastTrimSlice = -1, lastRecState = -1;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SliceLabEditor)
 };

@@ -105,6 +105,20 @@ juce::ValueTree sliceToTree (const Slice& s)
     t.setProperty ("reverse", s.reverse, nullptr);
     t.setProperty ("mode", (int) s.mode, nullptr);
     t.setProperty ("muteGroup", s.muteGroup, nullptr);
+    // newer settings are only written when they differ from the defaults (older versions ignore them anyway)
+    const Slice def;
+    auto put = [&t] (const char* id, const juce::var& v, bool isDefault) { if (! isDefault) t.setProperty (id, v, nullptr); };
+    put ("hold", s.holdMs, juce::exactlyEqual (s.holdMs, def.holdMs));
+    put ("envDecay", s.envDecayMs, juce::exactlyEqual (s.envDecayMs, def.envDecayMs));
+    put ("sustain", s.sustain, juce::exactlyEqual (s.sustain, def.sustain));
+    put ("velLevel", s.velToLevel, juce::exactlyEqual (s.velToLevel, def.velToLevel));
+    put ("filter", (int) s.filter, juce::exactlyEqual (s.filter, def.filter));
+    put ("cutoff", s.cutoffHz, juce::exactlyEqual (s.cutoffHz, def.cutoffHz));
+    put ("reso", s.resonance, juce::exactlyEqual (s.resonance, def.resonance));
+    put ("loopMode", (int) s.loopMode, juce::exactlyEqual (s.loopMode, def.loopMode));
+    put ("loopOffset", s.loopOffset, juce::exactlyEqual (s.loopOffset, def.loopOffset));
+    put ("xfade", s.xfadeMs, juce::exactlyEqual (s.xfadeMs, def.xfadeMs));
+    put ("xfadeEqPow", s.xfadeEqualPower, juce::exactlyEqual (s.xfadeEqualPower, def.xfadeEqualPower));
     return t;
 }
 
@@ -122,6 +136,17 @@ Slice sliceFromTree (const juce::ValueTree& t)
     s.reverse   = t.getProperty ("reverse", false);
     s.mode      = (int) t.getProperty ("mode", 0) == 1 ? TriggerMode::noteOn : TriggerMode::oneShot;
     s.muteGroup = t.getProperty ("muteGroup", 0);
+    s.holdMs     = t.getProperty ("hold", s.holdMs);
+    s.envDecayMs = t.getProperty ("envDecay", s.envDecayMs);
+    s.sustain    = juce::jlimit (0.0f, 1.0f, (float) t.getProperty ("sustain", s.sustain));
+    s.velToLevel = juce::jlimit (0.0f, 1.0f, (float) t.getProperty ("velLevel", s.velToLevel));
+    s.filter     = (FilterType) juce::jlimit (0, 3, (int) t.getProperty ("filter", 0));
+    s.cutoffHz   = juce::jlimit (20.0f, 20000.0f, (float) t.getProperty ("cutoff", s.cutoffHz));
+    s.resonance  = juce::jlimit (0.0f, 1.0f, (float) t.getProperty ("reso", s.resonance));
+    s.loopMode   = (LoopMode) juce::jlimit (0, 3, (int) t.getProperty ("loopMode", 0));
+    s.loopOffset = juce::jmax (0, (int) t.getProperty ("loopOffset", 0));
+    s.xfadeMs    = juce::jlimit (0.0f, 500.0f, (float) t.getProperty ("xfade", s.xfadeMs));
+    s.xfadeEqualPower = t.getProperty ("xfadeEqPow", true);
     return s;
 }
 

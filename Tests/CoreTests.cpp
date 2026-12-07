@@ -976,6 +976,307 @@ int main()
         dir.deleteRecursively();
     }
 
+    std::cout << "MPC sampling: envelope, filter, loop, processes, new programs, recording\n";
+    {
+        // slice settings survive saving
+        {
+            Slice a;
+            a.holdMs = 120.0f; a.envDecayMs = 800.0f; a.sustain = 0.4f; a.velToLevel = 0.25f;
+            a.filter = FilterType::bandPass; a.cutoffHz = 1234.0f; a.resonance = 0.6f;
+            a.loopMode = LoopMode::alternating; a.loopOffset = 777; a.xfadeMs = 40.0f; a.xfadeEqualPower = false;
+            const auto b = sliceFromTree (sliceToTree (a));
+            CHECK (b.holdMs == 120.0f && b.envDecayMs == 800.0f && b.sustain == 0.4f && b.velToLevel == 0.25f
+                   && b.filter == FilterType::bandPass && b.cutoffHz == 1234.0f && b.resonance == 0.6f
+                   && b.loopMode == LoopMode::alternating && b.loopOffset == 777 && b.xfadeMs == 40.0f && ! b.xfadeEqualPower,
+                   "new pad and loop settings save and load");
+            const auto c = sliceFromTree (sliceToTree (Slice{}));
+            CHECK (c.sustain == 1.0f && c.filter == FilterType::off && c.loopMode == LoopMode::off && c.velToLevel == 1.0f,
+                   "older slices load with the original behaviour");
+        }
+
+        // a processor with a 2 s 440 Hz tone, one slice
+        auto makeToneProcessor = [] (SliceLabProcessor& p, double seconds, double freq)
+        {
+            p.setPlayConfigDetails (2, 2, SR, 512);
+            p.prepareToPlay (SR, 512);
+            SampleData d;
+            d.sampleRate = SR;
+            d.audio = makeSine (freq, (int) (seconds * SR));
+            return p.addProgramFromAudio (d, "tone");
+        };
+        auto rms = [] (const juce::AudioBuffer<float>& b) { return b.getRMSLevel (0, 0, b.getNumSamples()); };
+        auto play = [] (SliceLabProcessor& p, int blocks, std::function<void (int, juce::MidiBuffer&)> events)
+        {
+            juce::AudioBuffer<float> out (2, 512), all (2, 512 * blocks);
+            for (int k = 0; k < blocks; ++k)
+            {
+                juce::MidiBuffer m;
+                if (events) events (k, m);
+                out.clear();
+                p.processBlock (out, m);
+                for (int c = 0; c < 2; ++c) all.copyFrom (c, k * 512, out, c, 0, 512);
+            }
+            return all;
+        };
+        auto blockRms = [] (const juce::AudioBuffer<float>& b, int block) { return b.getRMSLevel (0, block * 512, 512); };
+
+        {
+            SliceLabProcessor p;
+            CHECK (makeToneProcessor (p, 2.0, 440.0) == 0, "a program can be made from audio");
+            CHECK (p.getData().slices.size() == 1 && p.getData().numSamples() == (int) (2.0 * SR), "it holds the whole tone as one slice");
+
+            // sustain: falls to 25 % and stays there while held
+            p.setSliceParams (0, [] (Slice& s) { s.mode = TriggerMode::noteOn; s.envDecayMs = 20.0f; s.sustain = 0.25f; });
+            auto out = play (p, 60, [] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOn (1, 36, 1.0f), 0); });
+            const float early = blockRms (out, 0), later = blockRms (out, 40);
+            CHECK (later > 0.2f * early && later < 0.32f * early, "decay falls to the sustain level (" + std::to_string (later / early) + ")");
+            play (p, 30, [] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOff (1, 36), 0); });
+
+            // hold keeps full level before the decay
+            p.setSliceParams (0, [] (Slice& s) { s.holdMs = 300.0f; s.sustain = 0.0f; s.envDecayMs = 10.0f; s.decayMs = 5.0f; });
+            out = play (p, 60, [] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOn (1, 36, 1.0f), 0); });
+            CHECK (blockRms (out, 20) > 0.3f && blockRms (out, 40) < 0.001f, "hold keeps full level, then it decays to 0");
+            play (p, 10, [] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOff (1, 36), 0); });
+
+            // velocity sensitivity off: soft and hard hits are equally loud
+            p.setSliceParams (0, [] (Slice& s) { s = Slice { s.start, s.end }; s.velToLevel = 0.0f; });
+            const auto soft = play (p, 4, [] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOn (1, 36, 0.2f), 0); });
+            play (p, 200, nullptr);
+            const auto hard = play (p, 4, [] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOn (1, 36, 1.0f), 0); });
+            CHECK (std::abs (rms (soft) - rms (hard)) < 0.01f, "Velocity 0 %: every hit plays at full level");
+            play (p, 200, nullptr);
+
+            // filter: a 200 Hz low pass mutes a 5 kHz tone, a high pass lets it through
+            SliceLabProcessor f;
+            makeToneProcessor (f, 1.0, 5000.0);
+            f.setSliceParams (0, [] (Slice& s) { s.filter = FilterType::lowPass; s.cutoffHz = 200.0f; });
+            const auto lp = play (f, 8, [] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOn (1, 36, 1.0f), 0); });
+            play (f, 100, nullptr);
+            f.setSliceParams (0, [] (Slice& s) { s.filter = FilterType::highPass; s.cutoffHz = 200.0f; });
+            const auto hp = play (f, 8, [] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOn (1, 36, 1.0f), 0); });
+            CHECK (rms (lp) < 0.1f * rms (hp) && rms (hp) > 0.2f, "low pass at 200 Hz cuts a 5 kHz tone, high pass keeps it");
+        }
+
+        // loops: a 0.1 s slice keeps sounding while the key is held, in every loop mode
+        for (auto mode : { LoopMode::forward, LoopMode::reverse, LoopMode::alternating })
+        {
+            SliceLabProcessor p;
+            makeToneProcessor (p, 2.0, 440.0);
+            const int len = (int) (0.1 * SR);
+            p.applyEdit ([len] (SampleData& d) { d.slices = slicesFromBoundaries ({ len }, d.numSamples()); });
+            p.setSliceParams (0, [mode] (Slice& s)
+            {
+                s.mode = TriggerMode::noteOn; s.loopMode = mode; s.loopOffset = 1000; s.xfadeMs = 10.0f; s.decayMs = 5.0f;
+            });
+            const auto held = play (p, 100, [] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOn (1, 36, 1.0f), 0); });
+            const auto after = play (p, 10, [] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOff (1, 36), 0); });
+            const char* names[] = { "", "Forward", "Reverse", "Alternating" };
+            CHECK (blockRms (held, 95) > 0.2f && blockRms (after, 9) < 0.0001f,
+                   std::string (names[(int) mode]) + " loop sustains a 0.1 s slice for 1 s, then stops on release");
+        }
+        {
+            // a One shot slice ignores the loop (it can't be let go)
+            SliceLabProcessor p;
+            makeToneProcessor (p, 2.0, 440.0);
+            p.applyEdit ([] (SampleData& d) { d.slices = slicesFromBoundaries ({ (int) (0.1 * SR) }, d.numSamples()); });
+            p.setSliceParams (0, [] (Slice& s) { s.loopMode = LoopMode::forward; });
+            const auto out = play (p, 40, [] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOn (1, 36, 1.0f), 0); });
+            CHECK (blockRms (out, 30) == 0.0f, "One shot slices play once even with a loop set");
+        }
+
+        // processes
+        {
+            SampleData d;
+            d.sampleRate = SR;
+            d.audio.setSize (2, 1000);
+            for (int i = 0; i < 1000; ++i) { d.audio.setSample (0, i, 0.8f); d.audio.setSample (1, i, -0.2f); }
+            d.slices = slicesFromBoundaries ({}, 1000);
+            auto e = d;
+            ops::toMono (e, 0, 1000, 2);
+            CHECK (std::abs (e.audio.getSample (0, 10) - 0.3f) < 1e-6f && std::abs (e.audio.getSample (1, 10) - 0.3f) < 1e-6f, "Stereo to mono (sum)");
+            e = d;
+            ops::toMono (e, 0, 1000, 1);
+            CHECK (e.audio.getSample (0, 10) == -0.2f, "Stereo to mono (right)");
+            e = d;
+            for (int i = 0; i < 1000; ++i) e.audio.setSample (0, i, (float) i / 1000.0f - 0.5f);
+            ops::bitReduce (e, 0, 1000, 2);
+            bool steps = true;
+            for (int i = 0; i < 1000; ++i)
+            {
+                const float v = e.audio.getSample (0, i);
+                steps = steps && (v == -0.5f || v == 0.0f || v == 0.5f || v == -1.0f || v == 1.0f);
+            }
+            CHECK (steps, "Bit reduce to 2 bits leaves only a few levels");
+            e = d;
+            ops::fadeIn (e, 0, 1000, ops::FadeCurve::linear);
+            CHECK (std::abs (e.audio.getSample (0, 500) - 0.4f) < 0.01f && e.audio.getSample (0, 0) == 0.0f, "linear fade in is half way at the middle");
+            e = d;
+            ops::fadeOut (e, 0, 1000, ops::FadeCurve::exp);
+            CHECK (e.audio.getSample (0, 500) < 0.4f * 0.8f && std::abs (e.audio.getSample (0, 999)) < 1e-6f, "exp fade out drops faster than linear");
+            CHECK (std::abs (ops::fadeShape (ops::FadeCurve::log, 1.0f) - 1.0f) < 1e-6f && ops::fadeShape (ops::FadeCurve::square, 0.5f) == 0.25f,
+                   "fade curves go from 0 to 1");
+        }
+
+        // new programs from a range and from slices
+        {
+            SliceLabProcessor p;
+            makeToneProcessor (p, 1.0, 440.0);
+            const int n = p.getData().numSamples();
+            p.applyEdit ([n] (SampleData& d) { d.slices = slicesFromBoundaries ({ n / 4, n / 2, 3 * n / 4 }, n); });
+            p.setSliceParams (2, [] (Slice& s) { s.tuneSemis = 5.0f; });
+            const int idx = p.extractToNewProgram (n / 4 - 100, n / 2);
+            CHECK (idx == 1 && p.getCurrentProgramIndex() == 1 && p.getData().numSamples() == n / 4 + 100,
+                   "Copy to new program makes a program from the range");
+            CHECK (p.getData().slices.size() == 2 && p.getData().slices[1].start == 100,
+                   "it keeps the chops inside the range (" + std::to_string (p.getData().slices.size()) + ")");
+            p.selectProgram (0);
+            CHECK (p.getData().numSamples() == n && p.getData().slices.size() == 4, "the original program is unchanged");
+            const int made = p.slicesToPrograms();
+            CHECK (made == 4 && p.getNumLibraryPrograms() == 6, "Slices to programs makes one program per slice");
+            CHECK (p.getCurrentProgramIndex() == 2 && p.getData().numSamples() == n / 4, "and shows the first one");
+            p.selectProgram (4);
+            CHECK (p.getData().slices[0].tuneSemis == 5.0f && p.getProgramInfo (4).name.endsWith ("3"), "each keeps its slice's pad settings and number");
+        }
+
+        // recording from the sidechain input
+        {
+            SliceLabProcessor p;
+            p.sampler.thresholdDb = -20.0f;
+            p.sampler.maxSeconds = 5;
+            {
+                // as Live sets it up: main input off, stereo sidechain on
+                auto layout = p.getBusesLayout();
+                layout.inputBuses.getReference (0) = juce::AudioChannelSet::disabled();
+                layout.inputBuses.getReference (1) = juce::AudioChannelSet::stereo();
+                CHECK (p.setBusesLayout (layout) && p.getTotalNumInputChannels() == 2, "a stereo sidechain input is accepted");
+                p.prepareToPlay (SR, 512);
+            }
+            CHECK (p.getRecState() == SliceLabProcessor::RecState::idle, "Sampler starts idle");
+            p.armRecording();
+            auto feed = [&p] (float level, int blocks)
+            {
+                for (int k = 0; k < blocks; ++k)
+                {
+                    juce::AudioBuffer<float> io (2, 512);
+                    for (int i = 0; i < 512; ++i)
+                        for (int c = 0; c < 2; ++c) io.setSample (c, i, level * (float) std::sin (0.05 * (k * 512 + i)));
+                    juce::MidiBuffer none;
+                    p.processBlock (io, none);
+                }
+            };
+            feed (0.01f, 20);
+            CHECK (p.getRecState() == SliceLabProcessor::RecState::armed && p.getRecLength() == 0, "armed: quiet input doesn't start it");
+            CHECK (p.takeInputPeak() > 0.005f, "the meter sees the input");
+            feed (0.5f, 40);
+            CHECK (p.getRecState() == SliceLabProcessor::RecState::recording && p.getRecLength() > 0, "loud input starts the recording");
+            p.addRecordingMark();
+            feed (0.5f, 40);
+            {
+                // Slice method: a key drops a mark instead of playing
+                juce::AudioBuffer<float> io (2, 512);
+                io.clear();
+                juce::MidiBuffer m;
+                m.addEvent (juce::MidiMessage::noteOn (1, 40, 1.0f), 0);
+                p.processBlock (io, m);
+            }
+            feed (0.5f, 40);
+            p.stopRecording();
+            feed (0.5f, 2);
+            CHECK (p.getRecState() == SliceLabProcessor::RecState::done, "Stop ends the take");
+            const int len = p.getRecLength();
+            CHECK (std::abs (len - 121 * 512) < 1024, "take length matches what came in (" + std::to_string (len) + ")");
+            CHECK (p.getRecMarks().size() == 2, "Add slice and a key both dropped a slice mark");
+            const int idx = p.keepRecording ("Take");
+            CHECK (idx == 0 && p.getData().numSamples() == len && p.getData().slices.size() == 3,
+                   "Keep fills the empty program with the take, in 3 slices");
+            CHECK (p.chopSettings.mode == ChopMode::manual && p.getRecState() == SliceLabProcessor::RecState::idle,
+                   "its slice marks are kept (Manual chop mode) and the Sampler is ready again");
+
+            // a second take goes into a new program; Discard throws one away
+            p.startRecording();
+            feed (0.0f, 10);
+            p.stopRecording();
+            feed (0.0f, 1);
+            CHECK (p.getRecState() == SliceLabProcessor::RecState::done && p.getRecLength() >= 9 * 512, "Record starts at once, even in silence");
+            p.discardRecording();
+            CHECK (p.getRecState() == SliceLabProcessor::RecState::idle && p.getNumLibraryPrograms() == 1, "Discard throws the take away");
+            p.startRecording();
+            feed (0.3f, 10);
+            p.stopRecording();
+            feed (0.3f, 1);
+            CHECK (p.keepRecording ("Take 2") == 1 && p.getNumLibraryPrograms() == 2, "the next take becomes a new program");
+
+            // max length stops it by itself
+            p.sampler.maxSeconds = 5;
+            p.startRecording();
+            feed (0.3f, (int) (6 * SR / 512));
+            CHECK (p.getRecState() == SliceLabProcessor::RecState::done && p.getRecLength() == (int) (5 * SR), "recording stops at the max length");
+            p.discardRecording();
+
+            // settings are saved
+            p.sampler.source = SliceLabProcessor::RecSource::resample;
+            p.sampler.mono = true;
+            p.sampler.thresholdDb = -42.0f;
+            juce::MemoryBlock st;
+            p.getStateInformation (st);
+            SliceLabProcessor q;
+            q.setStateInformation (st.getData(), (int) st.getSize());
+            CHECK (q.sampler.source == SliceLabProcessor::RecSource::resample && q.sampler.mono && q.sampler.thresholdDb == -42.0f,
+                   "Sampler settings are saved with the set");
+        }
+
+        // resampling SliceLab's own output
+        {
+            SliceLabProcessor p;
+            makeToneProcessor (p, 1.0, 440.0);
+            p.sampler.source = SliceLabProcessor::RecSource::resample;
+            p.sampler.sliceMethod = false;
+            p.startRecording();
+            play (p, 20, [] (int k, juce::MidiBuffer& m) { if (k == 2) m.addEvent (juce::MidiMessage::noteOn (1, 36, 1.0f), 0); });
+            p.stopRecording();
+            play (p, 1, nullptr);
+            const auto& b = p.getRecBuffer();
+            CHECK (p.getRecLength() > 18 * 512 && b.getMagnitude (0, 0, 512) == 0.0f && b.getMagnitude (0, 3 * 512, 2048) > 0.2f,
+                   "Resample records what SliceLab plays (keys play normally in Sample method)");
+        }
+
+        if (auto snapshotPath = juce::SystemStats::getEnvironmentVariable ("SLICELAB_SNAPSHOT", {}); snapshotPath.isNotEmpty())
+        {
+            SliceLabProcessor sp;
+            makeToneProcessor (sp, 2.0, 220.0);
+            const int n = sp.getData().numSamples();
+            sp.applyEdit ([n] (SampleData& d) { d.slices = slicesFromBoundaries ({ n / 4, n / 2, 3 * n / 4 }, n); });
+            sp.setSelectedSlice (1);
+            sp.setSliceParams (1, [] (Slice& s) { s.loopMode = LoopMode::forward; s.loopOffset = 9000; s.mode = TriggerMode::noteOn; s.xfadeMs = 20.0f; });
+            std::unique_ptr<juce::AudioProcessorEditor> ed (sp.createEditor());
+            ed->setSize (1100, 880);
+            auto snap = [&] (const juce::String& suffix)
+            {
+                const auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+                juce::File f (snapshotPath + suffix + ".png");
+                f.deleteFile();
+                juce::FileOutputStream fos (f);
+                juce::PNGImageFormat().writeImageToStream (img, fos);
+                std::cout << "  wrote snapshot " << f.getFullPathName() << "\n";
+            };
+            auto click = [&] (const juce::String& text)
+            {
+                for (auto* c : ed->getChildren())
+                    if (auto* b = dynamic_cast<juce::Button*> (c); b != nullptr && b->getButtonText() == text && b->onClick) { b->onClick(); return; }
+            };
+            click ("Trim");
+            snap ("_trim");
+            click ("Pad");
+            snap ("_pad");
+            click ("Process");
+            snap ("_process");
+            sp.viewMode = 2;
+            ed.reset (sp.createEditor());
+            ed->setSize (1100, 880);
+            snap ("_sampler");
+        }
+    }
+
     std::cout << (failures == 0 ? "\nALL PASSED\n" : "\nFAILURES: " + std::to_string (failures) + "\n");
     return failures == 0 ? 0 : 1;
 }

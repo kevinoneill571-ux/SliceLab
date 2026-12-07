@@ -37,6 +37,9 @@ public:
     void zoomBy (double factor);   // < 1 zooms in
 
     void setManualMode (bool m) { manualMode = m; repaint(); }
+    /** Trim mode: the selected slice stands out and its loop point can be dragged (yellow "L"). */
+    void setTrimMode (bool t) { trimMode = t; repaint(); }
+    bool isTrimMode() const noexcept { return trimMode; }
     bool snapEnabled = true;
     bool linkSlices = true;
 
@@ -77,7 +80,8 @@ private:
     double viewStart = 0.0, viewLen = 1.0;
     juce::Rectangle<int> rulerArea, waveArea, overviewArea;
 
-    enum class Drag { none, handle, range, overview };
+    enum class Drag { none, handle, range, overview, loop };
+    float loopMarkerX() const;   // -1 when the selected slice doesn't loop
     Drag drag = Drag::none;
     Handle dragHandle;
     bool dragLinked = false;
@@ -87,4 +91,5 @@ private:
     int rangeStart = 0, rangeEnd = 0, rangeAnchor = 0;
     int auditionNote = -1;   // slice being auditioned
     bool manualMode = false;
+    bool trimMode = false;
 };

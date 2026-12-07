@@ -346,6 +346,12 @@ void PadGrid::mouseDown (const juce::MouseEvent& e)
     const int pad = padAt (e.getPosition());
     if (pad < 0) return;
     const int index = proc.padBank * 16 + pad;
+    if (onPadPress && onPadPress (index))
+    {
+        flash[(size_t) pad] = 1.0f;
+        repaint();
+        return;
+    }
 
     if (isTrack())
     {

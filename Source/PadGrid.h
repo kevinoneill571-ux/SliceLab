@@ -36,6 +36,10 @@ public:
     /** Called when a track pad is clicked (tracks view). */
     std::function<void()> onTrackPadSelected;
 
+    /** Called first when a pad is clicked; return true to use the click for something else
+        (the Sampler uses it to drop slice marks while recording). */
+    std::function<bool (int index)> onPadPress;
+
     /** Re-reads the low key (call when the processor's data changes). */
     void refresh();
 

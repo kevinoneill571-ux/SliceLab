@@ -7,7 +7,8 @@
     Click to select it (orange outline), drag up/down or scroll to change it
     (hold Shift for fine steps), double-click to type a value. Fields with
     choices open a menu on click, like the MPC's dropdown fields. */
-class DataField : public juce::Component
+class DataField : public juce::Component,
+                  public juce::SettableTooltipClient
 {
 public:
     explicit DataField (const juce::String& label = {});

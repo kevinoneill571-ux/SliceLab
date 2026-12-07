@@ -1,0 +1,56 @@
+#pragma once
+
+#include "PluginProcessor.h"
+#include "Widgets.h"
+
+/** The Sampler page's screen (like the MPC's Sampler): the take as it records, its slice marks,
+    the length counter and an input meter with the threshold (drag it on the meter). */
+class SamplerScreen : public juce::Component
+{
+public:
+    explicit SamplerScreen (SliceLabProcessor&);
+
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+
+    /** Call from the editor's timer: reads the meter and the new audio. */
+    void tick();
+
+    std::function<void()> onThresholdChanged;
+
+private:
+    void updatePeaks();
+    float levelToY (float db) const;
+    void setThresholdFromY (int y);
+
+    SliceLabProcessor& proc;
+    juce::Rectangle<int> waveArea, meterArea, infoArea;
+    static constexpr int peakBlock = 256;
+    std::vector<float> peakMin, peakMax;
+    int peaksBuiltTo = 0;
+    float meterDb = -100.0f, holdDb = -100.0f;
+    int holdTicks = 0, silentTicks = 0;
+};
+
+/** The Sampler page's controls: Input, Channels, Threshold, Max length and Method,
+    then Arm / Record / Stop / Add slice, and Discard / Keep for a finished take. */
+class SamplerPanel : public juce::Component
+{
+public:
+    explicit SamplerPanel (SliceLabProcessor&);
+    void resized() override;
+    void refresh();
+
+    std::function<void (const juce::String&, bool)> onStatus;
+    /** A take was kept as a new program (index). */
+    std::function<void (int)> onKept;
+
+private:
+    SliceLabProcessor& proc;
+    DataField input { "Input" }, channels { "Channels" }, threshold { "Threshold" }, maxLength { "Max length" },
+              method { "Method" };
+    juce::TextButton arm { "Arm" }, record { "Record" }, stop { "Stop" }, addSlice { "Add slice" },
+                     discard { "Discard" }, keep { "Keep as new program" };
+};

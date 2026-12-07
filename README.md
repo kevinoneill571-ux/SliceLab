@@ -43,15 +43,46 @@ This doesn't change your sample: you still edit the original, and SliceLab plays
 longer or shorter with the tempo. SLICE TO NEW TRACK copies what you hear, at the new pitch and tempo.
 Extreme settings (several octaves down, for example) sound grainy, as they do in other samplers.
 
+### TRIM tab (one slice, with a loop)
+Like the MPC's Trim mode. The waveform zooms to the selected slice and dims the rest.
+- **Slice / Start / End**: pick a slice and fine-tune its edges.
+- **Loop**: Off, Forward, Reverse (plays to the end, then loops backwards) or Alternating (back and forth).
+  A loop runs between the **loop point** (the yellow **L** on the waveform, drag it) and the slice end,
+  and plays while the key is held, so turning a loop on sets the slice to Note on.
+- **X-fade** blends the loop seam (up to 500 ms), with a **Linear** or **Equal power** curve.
+
 ### PAD tab (per slice)
-Tune, Fine, Level, Pan, Attack, Decay (Release in Note On mode), Reverse, One shot / Note on,
-Mute group (slices in the same group cut each other off), and Snap 0X (move the slice ends to zero crossings).
+Three small pages, so only a few fields show at once:
+- **Sound**: Tune, Fine, Level, Pan, Velocity (how much key velocity changes the level) and Mute group
+  (slices in the same group cut each other off).
+- **Envelope**: Attack, Hold, Decay, Sustain and Release (Fade out for One shot slices).
+  With Sustain at 100 % (the default) there's no decay stage, as before.
+- **Filter**: Off, Low pass, High pass or Band pass, with Cutoff and Resonance.
+
+Always on the tab: Reverse, One shot / Note on, and Snap 0X (move the slice ends to zero crossings).
 
 ### PROCESS tab (destructive, undoable)
-Target is **Range**, the selected **Slice**, or the **Whole** sample. Tools: Normalize, Reverse,
-Fade in/out, Silence, Crop, Discard, Stretch (time-stretch keeping pitch, 25-400%), and Pitch
-(+-24 st, with or without keeping the length). Slice points follow every edit.
-Undo/Redo: buttons or Cmd+Z / Cmd+Shift+Z (16 levels).
+Target is **Range**, the selected **Slice**, or the **Whole** sample.
+- Top row, one click: Normalize, Reverse, Fade in/out, Silence, Crop, Discard.
+- **Tool** list, set its values, then **Apply**: Time stretch (25-400 %, keeping pitch), Pitch shift
+  (+-24 st, with or without keeping the length), Gain change (+-18 dB), Bit reduce (1-16 bits),
+  Stereo to mono (left, right or sum), Fade shape (Linear, Log, Exp, Sqrt, Square, Sine),
+  **Copy to new program** (the target becomes a new program, this one isn't changed) and
+  **Slices to programs** (every slice becomes its own program, keeping its pad settings).
+
+Slice points follow every edit. Undo/Redo: buttons or Cmd+Z / Cmd+Shift+Z (16 levels).
+
+## Sampler (recording)
+The **SAMPLER** page (top left) records audio into SliceLab, like the MPC's Sampler.
+- **Input**: *Sidechain* records what Live sends to SliceLab's sidechain input: on SliceLab's device in Live's
+  device view, use the **Sidechain** menu (it says *No Input* at first) to pick a track, or Ext. In for your audio interface.
+  *SliceLab output* resamples what you play on the pads.
+- **Channels** Stereo or Mono, **Max length** (up to 5 minutes), **Threshold** (or drag the orange marker on the meter).
+- **ARM** waits for sound over the threshold, then records. **RECORD** starts straight away. **STOP** ends the take.
+- **Method**: *Sample*: drop slice marks with **ADD SLICE**. *Slice*: pads and keys drop slice marks too
+  (they don't play while recording).
+- **KEEP AS NEW PROGRAM** adds the take to your library, chopped at your slice marks, and opens it in Sample edit.
+  **DISCARD** throws it away.
 
 ### Pads
 Banks A-H hold 16 slices each (128 total). Pad lights: yellow = has a slice, green = selected,
@@ -154,7 +185,7 @@ ditto "$A/AU/SliceLab.component" ~/Library/Audio/Plug-Ins/Components/SliceLab.co
 - `Source/SampleOps.*`: destructive edits, WSOLA time-stretch, pitch shift
 - `Source/SampleModel.*`: slice and track data, slice remapping after edits, zero-crossing snap
 - `Source/PluginProcessor.*`: 32-voice slice sampler, MIDI-channel routing to tracks, undo, state save/load, `.slicetrack` files
-- `Source/WaveformView.*`, `PadGrid.*`, `Panels.*` (CHOP / PAD / PROCESS tabs), `TrackView.*` (tracks view waveform and panel), `TuneStrip.*` (key / tempo / pitch strip), `LibraryPanel.*` (sample library list), `Widgets.*` (MPC-style fields and buttons), `Theme.h`, `PluginEditor.*`: UI
+- `Source/WaveformView.*`, `PadGrid.*`, `Panels.*` (CHOP / TRIM / PAD / PROCESS tabs), `SamplerView.*` (Sampler page), `TrackView.*` (tracks view waveform and panel), `TuneStrip.*` (key / tempo / pitch strip), `LibraryPanel.*` (sample library list), `Widgets.*` (MPC-style fields and buttons), `Theme.h`, `PluginEditor.*`: UI
 
 ## Licence
 SliceLab is free software under the GNU Affero General Public License v3 (see [LICENSE](LICENSE)). It is built with [JUCE](https://juce.com), used here under JUCE's AGPLv3 option.

@@ -10,6 +10,12 @@ namespace slicelab
 /** Playback behaviour of a slice, like the MPC's pad "One Shot" / "Note On" setting. */
 enum class TriggerMode { oneShot = 0, noteOn = 1 };
 
+/** Pad filter (MPC "Filter" on the pad), a 12 dB/oct state-variable filter. */
+enum class FilterType { off = 0, lowPass = 1, highPass = 2, bandPass = 3 };
+
+/** MPC Trim mode loop: plays from the start, then repeats from the loop point while the key is held. */
+enum class LoopMode { off = 0, forward = 1, reverse = 2, alternating = 3 };
+
 /** One chop of the sample, with its own playback settings (MPC "Program" pad params). */
 struct Slice
 {
@@ -26,11 +32,28 @@ struct Slice
     TriggerMode mode = TriggerMode::oneShot;
     int   muteGroup  = 0;      // 0 = off, 1..16
 
+    // envelope: attack -> hold -> decay down to sustain; decayMs above is the release
+    float holdMs     = 0.0f;   // 0 .. 2000
+    float envDecayMs = 300.0f; // 0 .. 5000, time to fall from full to the sustain level
+    float sustain    = 1.0f;   // 0 .. 1 (1 = no decay stage, the original behaviour)
+    float velToLevel = 1.0f;   // 0 .. 1: how much key velocity changes the level
+
+    FilterType filter = FilterType::off;
+    float cutoffHz    = 20000.0f;  // 20 .. 20000
+    float resonance   = 0.0f;      // 0 .. 1
+
+    LoopMode loopMode   = LoopMode::off;
+    int   loopOffset    = 0;       // loop point, in samples from the slice start (loops between it and the end)
+    float xfadeMs       = 0.0f;    // 0 .. 500, crossfade across the loop seam
+    bool  xfadeEqualPower = true;  // else linear
+
     int length() const noexcept { return end - start; }
+    bool loops() const noexcept { return loopMode != LoopMode::off; }
     void copyPlaybackSettingsFrom (const Slice& o) noexcept
     {
-        tuneSemis = o.tuneSemis; fineCents = o.fineCents; gainDb = o.gainDb; pan = o.pan;
-        attackMs = o.attackMs; decayMs = o.decayMs; reverse = o.reverse; mode = o.mode; muteGroup = o.muteGroup;
+        const int s0 = start, e0 = end;
+        *this = o;
+        start = s0; end = e0;
     }
 };
 

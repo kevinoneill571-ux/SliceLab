@@ -204,6 +204,56 @@ public:
     bool saveLibraryToFile (const juce::File& file, juce::String& error);
     int  loadLibraryFromFile (const juce::File& file, juce::String& error);
 
+    /** Adds a program made from audio you already have (a recording, a range, a slice) and shows it.
+        If `d` has slices they're kept, otherwise it starts as one slice. Fills the current program
+        instead when it's empty. Returns its index, or -1 when the library is full. */
+    int addProgramFromAudio (slicelab::SampleData d, const juce::String& name);
+    /** Copies [a, b) of the program on screen into a new program (the original isn't changed). */
+    int extractToNewProgram (int a, int b);
+    /** Every slice of the program on screen becomes its own program, keeping its pad settings.
+        Returns how many were made. */
+    int slicesToPrograms();
+
+    //==============================================================================
+    // Sampler (MPC "Sampler" mode): records Live's sidechain input, or SliceLab's own output
+    // ("resample"), into a new program. Armed, it starts by itself when the level goes over the
+    // threshold. Slice marks can be dropped while it records.
+
+    enum class RecState { idle = 0, armed = 1, recording = 2, done = 3 };
+    enum class RecSource { sidechain = 0, resample = 1 };
+
+    struct SamplerSettings
+    {
+        RecSource source = RecSource::sidechain;
+        bool mono = false;
+        float thresholdDb = -30.0f;   // -60 .. 0
+        int maxSeconds = 60;          // 5 .. 300
+        bool sliceMethod = true;      // pads and MIDI keys drop slice marks while recording
+    };
+    SamplerSettings sampler;
+
+    RecState getRecState() const noexcept { return (RecState) recState.load(); }
+    /** Allocates the take and waits for sound over the threshold. */
+    void armRecording();
+    /** Starts recording straight away (armed or not). */
+    void startRecording();
+    void stopRecording();
+    void addRecordingMark() noexcept { if (recState.load() == (int) RecState::recording) ++markRequests; }
+    void discardRecording();
+    /** Keeps the take as a new program (with its slice marks). Returns the program index or -1. */
+    int  keepRecording (const juce::String& name);
+
+    int getRecLength() const noexcept { return recLength.load(); }
+    int getRecCapacity() const noexcept { return recBuffer.getNumSamples(); }
+    double getRecSampleRate() const noexcept { return recRate; }
+    std::vector<int> getRecMarks() const;
+    /** Peak input level since the last call (linear), for the meter. */
+    float takeInputPeak() noexcept { return inputPeak.exchange (0.0f); }
+    /** The take so far (the audio thread writes past getRecLength(); read only below it). */
+    const juce::AudioBuffer<float>& getRecBuffer() const noexcept { return recBuffer; }
+    bool hasSidechainInput() const;
+    int getRecordingCount() const noexcept { return recordingCount; }
+
     //==============================================================================
     // On-screen pads and buttons trigger sounds through this queue (not MIDI), so they always
     // play exactly the source they show, whatever the MIDI channel routing is.
@@ -247,6 +297,20 @@ private:
         int muteGroup = 0;
         float gainL = 1.0f, gainR = 1.0f;
         float env = 0.0f, attackStep = 1.0f, releaseStep = 1.0f;
+        int envStage = 0;              // 0 attack, 1 hold, 2 decay, 3 sustain
+        int holdLeft = 0;              // hold stage, in output samples
+        float decayStep = 0.0f, sustainLevel = 1.0f;
+        // pad filter (state-variable, per channel)
+        int filterType = 0;
+        float fA1 = 0.0f, fA2 = 0.0f, fA3 = 0.0f, fK = 1.0f;
+        float ic1[2] {}, ic2[2] {};
+        // loop (Trim mode), in played-buffer samples
+        bool loopOn = false;
+        int loopMode = 0;
+        double loopStart = 0.0, loopEnd = 0.0;
+        double xfade = 0.0;            // crossfade length at the loop seam
+        bool equalPower = true;
+        int dir = 1, playDir = 1;      // current direction / the slice's own direction
         float tailSamples = 0.0f;      // one-shot end fade length (in output samples)
         float choke = 1.0f;            // fast fade when choked / stolen
         bool choking = false;
@@ -293,6 +357,8 @@ private:
     static juce::ValueTree chopToTree (const slicelab::ChopSettings&);
     static slicelab::ChopSettings chopFromTree (const juce::ValueTree&);
     void requestRender (bool audioChanged);
+    void installSample (slicelab::SampleData&& d, const juce::String& programName);
+    void recordBlock (const float* l, const float* r, int n);
     void analyseSample (const juce::String& fileName);
     void publish (slicelab::SampleData&& newData, bool killVoices);
     void addTrack (std::unique_ptr<slicelab::Track>);
@@ -331,6 +397,15 @@ private:
 
     std::atomic<float>* masterParam = nullptr;
     juce::AudioFormatManager formatManager;
+
+    // sampler (written by the audio thread while recording; the take buffer is only resized when idle)
+    juce::AudioBuffer<float> recBuffer;
+    std::atomic<int> recState { 0 }, recLength { 0 }, markRequests { 0 }, numMarks { 0 };
+    std::atomic<bool> startRequested { false }, stopRequested { false };
+    std::array<std::atomic<int>, 128> recMarks {};
+    std::atomic<float> inputPeak { 0.0f };
+    double recRate = 44100.0;
+    int recordingCount = 0;
 
     Tune tune;
     std::unique_ptr<juce::AudioBuffer<float>> rendered;   // guarded by dataLock; null = play `data` as is

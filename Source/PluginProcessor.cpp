@@ -48,7 +48,9 @@ namespace
 
 //==============================================================================
 SliceLabProcessor::SliceLabProcessor()
-    : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+    : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)
+                                       .withInput ("Input", juce::AudioChannelSet::stereo(), false)
+                                       .withInput ("Sidechain", juce::AudioChannelSet::stereo(), true)),
       apvts (*this, nullptr, "PARAMS", createLayout())
 {
     formatManager.registerBasicFormats();
@@ -82,12 +84,18 @@ juce::AudioProcessorValueTreeState::ParameterLayout SliceLabProcessor::createLay
 bool SliceLabProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
     const auto out = layouts.getMainOutputChannelSet();
-    return out == juce::AudioChannelSet::stereo() || out == juce::AudioChannelSet::mono();
+    if (out != juce::AudioChannelSet::stereo() && out != juce::AudioChannelSet::mono()) return false;
+    // the audio inputs (only used by the Sampler) may be off, mono or stereo
+    for (const auto& in : layouts.inputBuses)
+        if (! in.isDisabled() && in != juce::AudioChannelSet::stereo() && in != juce::AudioChannelSet::mono())
+            return false;
+    return true;
 }
 
 void SliceLabProcessor::prepareToPlay (double sampleRate, int)
 {
     hostRate = sampleRate;
+    if (recState.load() == (int) RecState::idle) recRate = sampleRate;
     for (auto& v : voices) v.active = false;
 }
 
@@ -96,6 +104,25 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
 {
     juce::ScopedNoDenormals noDenormals;
     const int numSamples = buffer.getNumSamples();
+
+    // Sampler: record the audio coming in (sidechain first, else the main input) before it's cleared
+    const int rs = recState.load (std::memory_order_relaxed);
+    const bool wantsInput = sampler.source == RecSource::sidechain;
+    if (wantsInput)
+    {
+        const juce::AudioBuffer<float>* inBuf = nullptr;
+        juce::AudioBuffer<float> bus;
+        for (int b = getBusCount (true) - 1; b >= 0; --b)
+            if (getBus (true, b) != nullptr && getBus (true, b)->isEnabled() && getBus (true, b)->getNumberOfChannels() > 0)
+            {
+                bus = getBusBuffer (buffer, true, b);
+                inBuf = &bus;
+                break;
+            }
+        if (inBuf != nullptr && inBuf->getNumChannels() > 0)
+            recordBlock (inBuf->getReadPointer (0), inBuf->getReadPointer (juce::jmin (1, inBuf->getNumChannels() - 1)), numSamples);
+    }
+    juce::ignoreUnused (rs);
     buffer.clear();
 
     if (killAllVoices.exchange (false))
@@ -122,6 +149,9 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
 
     buffer.applyGain (juce::Decibels::decibelsToGain (masterParam->load()));
 
+    if (sampler.source == RecSource::resample)
+        recordBlock (buffer.getReadPointer (0), buffer.getReadPointer (juce::jmin (1, buffer.getNumChannels() - 1)), numSamples);
+
     for (size_t i = 0; i < voices.size(); ++i)
     {
         voicePlayheads[i].store (voices[i].active ? (int) (voices[i].pos / voices[i].posScale) : -1, std::memory_order_relaxed);
@@ -143,6 +173,11 @@ void SliceLabProcessor::handleMidi (const juce::MidiMessage& m)
     }
 
     const int rootNote = getRootNote();
+    if (m.isNoteOn() && sampler.sliceMethod && recState.load (std::memory_order_relaxed) == (int) RecState::recording)
+    {
+        ++markRequests;   // Sampler, Slice method: keys drop slice marks instead of playing
+        return;
+    }
     if (m.isNoteOn())
     {
         // Every track listening on this channel plays; channels no track uses play the sample editor.
@@ -284,17 +319,52 @@ void SliceLabProcessor::startVoice (int source, int idx, int note, int channel, 
     v.muteGroup = s.muteGroup;
     v.inc = std::pow (2.0, (s.tuneSemis + s.fineCents / 100.0) / 12.0) * src->sampleRate / hostRate;
     v.pos = v.reverse ? (double) (v.end - 1) : (double) v.start;
+    v.playDir = v.dir = v.reverse ? -1 : 1;
 
-    const float g = juce::Decibels::decibelsToGain (s.gainDb) * velocity;
+    const float velGain = 1.0f - s.velToLevel + s.velToLevel * velocity;
+    const float g = juce::Decibels::decibelsToGain (s.gainDb) * velGain;
     const float angle = (s.pan + 1.0f) * juce::MathConstants<float>::pi * 0.25f;
     v.gainL = g * std::cos (angle) * juce::MathConstants<float>::sqrt2;
     v.gainR = g * std::sin (angle) * juce::MathConstants<float>::sqrt2;
 
     const double msToSamples = hostRate * 0.001;
     v.env = s.attackMs > 0.0f ? 0.0f : 1.0f;
+    v.envStage = s.attackMs > 0.0f ? 0 : 1;
     v.attackStep = s.attackMs > 0.0f ? (float) (1.0 / (s.attackMs * msToSamples)) : 1.0f;
+    v.holdLeft = (int) (s.holdMs * msToSamples);
+    v.sustainLevel = juce::jlimit (0.0f, 1.0f, s.sustain);
+    v.decayStep = (float) ((1.0 - v.sustainLevel) / (juce::jmax (1.0f, s.envDecayMs) * msToSamples));
     v.releaseStep = (float) (1.0 / (juce::jmax (1.0f, s.decayMs) * msToSamples));
     v.tailSamples = (float) ((v.oneShot ? s.decayMs : 2.0f) * msToSamples);
+
+    // filter coefficients (topology-preserving SVF)
+    v.filterType = (int) s.filter;
+    if (v.filterType != 0)
+    {
+        const double fc = juce::jlimit (20.0, hostRate * 0.45, (double) s.cutoffHz);
+        const double gg = std::tan (juce::MathConstants<double>::pi * fc / hostRate);
+        v.fK = juce::jmap (juce::jlimit (0.0f, 1.0f, s.resonance), 1.414f, 0.06f);
+        v.fA1 = (float) (1.0 / (1.0 + gg * (gg + v.fK)));
+        v.fA2 = (float) (gg * v.fA1);
+        v.fA3 = (float) (gg * v.fA2);
+    }
+
+    // loop: only for Note on slices, so it stops when the key is let go
+    if (s.loops() && ! v.oneShot)
+    {
+        const double off = juce::jlimit (0.0, (double) s.length(), (double) s.loopOffset) * scale;
+        v.loopStart = v.start + off;   // the loop runs between the loop point and the slice end
+        v.loopEnd   = (double) v.end;
+        if (v.loopEnd - v.loopStart >= 32.0)
+        {
+            v.loopOn = true;
+            v.loopMode = (int) s.loopMode;
+            v.equalPower = s.xfadeEqualPower;
+            const double span = v.loopEnd - v.loopStart;
+            v.xfade = juce::jmin (span * 0.5, s.xfadeMs * 0.001 * src->sampleRate * scale);
+            v.tailSamples = 0.0f;
+        }
+    }
     v.age = ++voiceCounter;
 
     triggerCounts[(size_t) ((source + 1) * kMaxSlices + idx)].fetch_add (1, std::memory_order_relaxed);
@@ -322,10 +392,36 @@ void SliceLabProcessor::renderVoices (juce::AudioBuffer<float>& out, int startSa
 
         for (int i = 0; i < numSamples; ++i)
         {
+            if (v.loopOn)
+            {
+                const double span = v.loopEnd - v.loopStart;
+                const bool bounceAtEnd   = v.loopMode == (int) LoopMode::alternating || (v.loopMode == (int) LoopMode::reverse && v.playDir > 0);
+                const bool bounceAtStart = v.loopMode == (int) LoopMode::alternating || (v.loopMode == (int) LoopMode::reverse && v.playDir < 0);
+                if (v.dir > 0 && v.pos >= v.loopEnd)
+                {
+                    if (bounceAtEnd) { v.pos = juce::jmax (v.loopStart, 2.0 * v.loopEnd - v.pos - 1.0); v.dir = -1; }
+                    else v.pos -= span;
+                }
+                else if (v.dir < 0 && v.pos < v.loopStart)
+                {
+                    if (bounceAtStart) { v.pos = juce::jmin (v.loopEnd - 1.0, 2.0 * v.loopStart - v.pos); v.dir = 1; }
+                    else v.pos += span;
+                }
+            }
+
             if (v.pos < lo || v.pos >= hi) { v.active = false; break; }
 
-            // envelope
-            if (! v.released) v.env = juce::jmin (1.0f, v.env + v.attackStep);
+            // envelope: attack, hold, decay to sustain; release when the key goes up
+            if (! v.released)
+            {
+                switch (v.envStage)
+                {
+                    case 0: v.env += v.attackStep; if (v.env >= 1.0f) { v.env = 1.0f; v.envStage = 1; } break;
+                    case 1: if (--v.holdLeft <= 0) v.envStage = 2; break;
+                    case 2: v.env -= v.decayStep; if (v.env <= v.sustainLevel) { v.env = v.sustainLevel; v.envStage = 3; } break;
+                    default: break;
+                }
+            }
             else
             {
                 v.env -= v.releaseStep;
@@ -346,8 +442,44 @@ void SliceLabProcessor::renderVoices (juce::AudioBuffer<float>& out, int startSa
             }
 
             const float g = v.env * tail * v.choke;
-            const float l = readHermite (srcL, srcLen, v.pos);
-            const float r = srcCh > 1 ? readHermite (srcR, srcLen, v.pos) : l;
+            float l = readHermite (srcL, srcLen, v.pos);
+            float r = srcCh > 1 ? readHermite (srcR, srcLen, v.pos) : l;
+
+            // crossfade across the loop seam: blend in the audio from the other side of the loop
+            if (v.loopOn && v.xfade > 1.0)
+            {
+                const double span = v.loopEnd - v.loopStart;
+                double t = -1.0, other = 0.0;
+                const bool wrapsAtEnd = v.dir > 0 && ! (v.loopMode == (int) LoopMode::alternating || (v.loopMode == (int) LoopMode::reverse && v.playDir > 0));
+                const bool wrapsAtStart = v.dir < 0 && ! (v.loopMode == (int) LoopMode::alternating || (v.loopMode == (int) LoopMode::reverse && v.playDir < 0));
+                if (wrapsAtEnd && v.pos >= v.loopEnd - v.xfade)        { t = (v.pos - (v.loopEnd - v.xfade)) / v.xfade; other = v.pos - span; }
+                else if (wrapsAtStart && v.pos < v.loopStart + v.xfade) { t = (v.loopStart + v.xfade - v.pos) / v.xfade; other = v.pos + span; }
+                if (t >= 0.0 && other >= 0.0 && other < srcLen - 1)
+                {
+                    const float tf = (float) juce::jlimit (0.0, 1.0, t);
+                    const float a = v.equalPower ? std::cos (tf * juce::MathConstants<float>::halfPi) : 1.0f - tf;
+                    const float b = v.equalPower ? std::sin (tf * juce::MathConstants<float>::halfPi) : tf;
+                    const float ol = readHermite (srcL, srcLen, other);
+                    const float orr = srcCh > 1 ? readHermite (srcR, srcLen, other) : ol;
+                    l = a * l + b * ol;
+                    r = a * r + b * orr;
+                }
+            }
+
+            if (v.filterType != 0)
+            {
+                float* io[2] = { &l, &r };
+                for (int c = 0; c < 2; ++c)
+                {
+                    const float v0 = *io[c];
+                    const float v3 = v0 - v.ic2[c];
+                    const float v1 = v.fA1 * v.ic1[c] + v.fA2 * v3;
+                    const float v2 = v.ic2[c] + v.fA2 * v.ic1[c] + v.fA3 * v3;
+                    v.ic1[c] = 2.0f * v1 - v.ic1[c];
+                    v.ic2[c] = 2.0f * v2 - v.ic2[c];
+                    *io[c] = v.filterType == 1 ? v2 : v.filterType == 2 ? v0 - v.fK * v1 - v2 : v1;
+                }
+            }
 
             if (outR != nullptr)
             {
@@ -359,7 +491,7 @@ void SliceLabProcessor::renderVoices (juce::AudioBuffer<float>& out, int startSa
                 outL[i] += 0.5f * (l * v.gainL + r * v.gainR) * g;
             }
 
-            v.pos += v.reverse ? -v.inc : v.inc;
+            v.pos += v.dir > 0 ? v.inc : -v.inc;
         }
     }
 }
@@ -482,6 +614,13 @@ bool SliceLabProcessor::loadFile (const juce::File& file, juce::String& error)
     d.name = file.getFileName();
     d.slices = slicesFromBoundaries ({}, len);
 
+    installSample (std::move (d), file.getFileNameWithoutExtension());
+    return true;
+}
+
+void SliceLabProcessor::installSample (SampleData&& d, const juce::String& programName)
+{
+    if (d.slices.empty()) d.slices = slicesFromBoundaries ({}, d.numSamples());
     if (data.hasAudio())
     {
         undoStack.push_back (data);
@@ -501,9 +640,205 @@ bool SliceLabProcessor::loadFile (const juce::File& file, juce::String& error)
         tune.originalKey = hints.key >= 0 ? hints.key : detectKey (saved, sr);
         tune.targetBpm = tune.originalBpm;
     }
-    library[(size_t) currentProgram]->name = file.getFileNameWithoutExtension();
+    library[(size_t) currentProgram]->name = programName;
     publish (std::move (d), true);
-    return true;
+}
+
+int SliceLabProcessor::addProgramFromAudio (SampleData d, const juce::String& name)
+{
+    if (! d.hasAudio()) return -1;
+    if (data.hasAudio() && addEmptyProgram() < 0) return -1;
+    if (d.name.isEmpty()) d.name = name + ".wav";
+    installSample (std::move (d), name);
+    return currentProgram;
+}
+
+int SliceLabProcessor::extractToNewProgram (int a, int b)
+{
+    a = juce::jlimit (0, data.numSamples(), a);
+    b = juce::jlimit (0, data.numSamples(), b);
+    if (b - a < 16) return -1;
+    SampleData d;
+    d.sampleRate = data.sampleRate;
+    d.audio.setSize (data.audio.getNumChannels(), b - a);
+    for (int c = 0; c < data.audio.getNumChannels(); ++c) d.audio.copyFrom (c, 0, data.audio, c, a, b - a);
+    // keep the chops that fall inside
+    for (const auto& s : data.slices)
+    {
+        const int s0 = juce::jmax (a, s.start), s1 = juce::jmin (b, s.end);
+        if (s1 - s0 < 16) continue;
+        Slice n = s;
+        n.start = s0 - a;
+        n.end = s1 - a;
+        d.slices.push_back (n);
+    }
+    sanitiseSlices (d.slices, d.numSamples());
+    const auto base = library[(size_t) currentProgram]->name;
+    return addProgramFromAudio (std::move (d), base + " extract");
+}
+
+int SliceLabProcessor::slicesToPrograms()
+{
+    if (! data.hasAudio()) return 0;
+    const SampleData src = data;   // copy: adding programs switches what's on screen
+    const auto base = library[(size_t) currentProgram]->name;
+    const int startProgram = currentProgram;
+    int made = 0, first = -1;
+    for (int i = 0; i < (int) src.slices.size(); ++i)
+    {
+        const auto& s = src.slices[(size_t) i];
+        if (s.length() < 16) continue;
+        if ((int) library.size() >= kMaxLibraryPrograms) break;
+        SampleData d;
+        d.sampleRate = src.sampleRate;
+        d.audio.setSize (src.audio.getNumChannels(), s.length());
+        for (int c = 0; c < src.audio.getNumChannels(); ++c) d.audio.copyFrom (c, 0, src.audio, c, s.start, s.length());
+        Slice whole = s;
+        whole.start = 0;
+        whole.end = s.length();
+        whole.loopOffset = juce::jmin (whole.loopOffset, whole.end);
+        d.slices.push_back (whole);
+        // always a new program (never overwrite the source, even if it were empty)
+        if (addEmptyProgram() < 0) break;
+        d.name = base + " " + juce::String (i + 1) + ".wav";
+        installSample (std::move (d), base + " " + juce::String (i + 1));
+        if (first < 0) first = currentProgram;
+        ++made;
+    }
+    if (first >= 0) selectProgram (first);
+    else selectProgram (startProgram);
+    return made;
+}
+
+//==============================================================================
+bool SliceLabProcessor::hasSidechainInput() const
+{
+    for (int b = 0; b < getBusCount (true); ++b)
+        if (auto* bus = getBus (true, b); bus != nullptr && bus->isEnabled() && bus->getNumberOfChannels() > 0) return true;
+    return false;
+}
+
+void SliceLabProcessor::armRecording()
+{
+    const int st = recState.load();
+    if (st == (int) RecState::armed || st == (int) RecState::recording) return;
+    recState.store ((int) RecState::idle);   // the audio thread leaves the buffer alone while idle
+    recRate = hostRate;
+    const int cap = (int) (juce::jlimit (5, 300, sampler.maxSeconds) * recRate);
+    if (recBuffer.getNumSamples() != cap || recBuffer.getNumChannels() != 2) recBuffer.setSize (2, cap, false, false, false);
+    recLength.store (0);
+    numMarks.store (0);
+    markRequests.store (0);
+    stopRequested.store (false);
+    startRequested.store (false);
+    recState.store ((int) RecState::armed);
+}
+
+void SliceLabProcessor::startRecording()
+{
+    if (recState.load() != (int) RecState::armed) armRecording();
+    startRequested.store (true);
+}
+
+void SliceLabProcessor::stopRecording()
+{
+    const int st = recState.load();
+    if (st == (int) RecState::recording) stopRequested.store (true);
+    else if (st == (int) RecState::armed) recState.store ((int) RecState::idle);   // nothing recorded yet
+}
+
+void SliceLabProcessor::discardRecording()
+{
+    recState.store ((int) RecState::idle);
+    recLength.store (0);
+    numMarks.store (0);
+}
+
+std::vector<int> SliceLabProcessor::getRecMarks() const
+{
+    std::vector<int> marks;
+    const int n = juce::jmin ((int) recMarks.size(), numMarks.load());
+    for (int i = 0; i < n; ++i) marks.push_back (recMarks[(size_t) i].load());
+    return marks;
+}
+
+int SliceLabProcessor::keepRecording (const juce::String& name)
+{
+    if (recState.load() != (int) RecState::done) return -1;
+    const int len = recLength.load();
+    if (len < 16) { discardRecording(); return -1; }
+
+    SampleData d;
+    d.sampleRate = recRate;
+    const int nCh = sampler.mono ? 1 : 2;
+    d.audio.setSize (nCh, len);
+    for (int c = 0; c < nCh; ++c) d.audio.copyFrom (c, 0, recBuffer, c, 0, len);
+    d.slices = slicesFromBoundaries (getRecMarks(), len);
+    const int idx = addProgramFromAudio (std::move (d), name);
+    if (idx >= 0)
+    {
+        if (getRecMarks().size() > 0) chopSettings.mode = ChopMode::manual;   // keep the marks you dropped
+        ++recordingCount;
+        recState.store ((int) RecState::idle);
+        recLength.store (0);
+        numMarks.store (0);
+        ++dataVersion;
+    }
+    return idx;
+}
+
+void SliceLabProcessor::recordBlock (const float* l, const float* r, int n)
+{
+    float peak = 0.0f;
+    for (int i = 0; i < n; ++i) peak = juce::jmax (peak, std::abs (l[i]), std::abs (r[i]));
+    if (peak > inputPeak.load (std::memory_order_relaxed)) inputPeak.store (peak, std::memory_order_relaxed);
+
+    int st = recState.load (std::memory_order_acquire);
+    int from = 0;
+    if (st == (int) RecState::armed)
+    {
+        if (startRequested.exchange (false)) from = 0;
+        else
+        {
+            const float thr = juce::Decibels::decibelsToGain (sampler.thresholdDb);
+            from = -1;
+            for (int i = 0; i < n; ++i)
+                if (std::abs (l[i]) >= thr || std::abs (r[i]) >= thr) { from = i; break; }
+            if (from < 0) return;
+        }
+        recState.store ((int) RecState::recording, std::memory_order_release);
+        st = (int) RecState::recording;
+    }
+    if (st != (int) RecState::recording) return;
+
+    int len = recLength.load (std::memory_order_relaxed);
+    for (int m = markRequests.exchange (0); m > 0; --m)
+    {
+        const int k = numMarks.load (std::memory_order_relaxed);
+        if (k < (int) recMarks.size() && len > 0 && (k == 0 || recMarks[(size_t) k - 1].load() < len))
+        {
+            recMarks[(size_t) k].store (len);
+            numMarks.store (k + 1, std::memory_order_release);
+        }
+    }
+
+    const int cap = recBuffer.getNumSamples();
+    const int count = juce::jmin (n - from, cap - len);
+    if (count > 0)
+    {
+        float* dl = recBuffer.getWritePointer (0, len);
+        float* dr = recBuffer.getWritePointer (1, len);
+        for (int i = 0; i < count; ++i)
+        {
+            const float a = l[from + i], b = r[from + i];
+            if (sampler.mono) dl[i] = dr[i] = 0.5f * (a + b);
+            else { dl[i] = a; dr[i] = b; }
+        }
+        len += count;
+        recLength.store (len, std::memory_order_release);
+    }
+    if (len >= cap || stopRequested.exchange (false))
+        recState.store ((int) RecState::done, std::memory_order_release);
 }
 
 //==============================================================================
@@ -1330,6 +1665,15 @@ void SliceLabProcessor::getStateInformation (juce::MemoryBlock& destData)
     root.setProperty ("rootNote", getRootNote(), nullptr);
     root.appendChild (tuneToTree (tune), nullptr);
     root.setProperty ("viewMode", viewMode, nullptr);
+    {
+        juce::ValueTree sm ("SAMPLER");
+        sm.setProperty ("source", (int) sampler.source, nullptr);
+        sm.setProperty ("mono", sampler.mono, nullptr);
+        sm.setProperty ("threshold", sampler.thresholdDb, nullptr);
+        sm.setProperty ("maxSeconds", sampler.maxSeconds, nullptr);
+        sm.setProperty ("slice", sampler.sliceMethod, nullptr);
+        root.appendChild (sm, nullptr);
+    }
     root.setProperty ("currentTrack", currentTrack, nullptr);
     root.setProperty ("selectedTrackPad", selectedTrackPad, nullptr);
 
@@ -1450,7 +1794,15 @@ void SliceLabProcessor::setStateInformation (const void* bytes, int sizeInBytes)
     ++programSwitches;
     loaded.clear();
     lib.clear();
-    viewMode = juce::jlimit (0, 1, (int) root.getProperty ("viewMode", 0));
+    viewMode = juce::jlimit (0, 2, (int) root.getProperty ("viewMode", 0));
+    if (auto sm = root.getChildWithName ("SAMPLER"); sm.isValid())
+    {
+        sampler.source = (int) sm.getProperty ("source", 0) == 1 ? RecSource::resample : RecSource::sidechain;
+        sampler.mono = sm.getProperty ("mono", false);
+        sampler.thresholdDb = juce::jlimit (-60.0f, 0.0f, (float) sm.getProperty ("threshold", -30.0f));
+        sampler.maxSeconds = juce::jlimit (5, 300, (int) sm.getProperty ("maxSeconds", 60));
+        sampler.sliceMethod = sm.getProperty ("slice", true);
+    }
     currentTrack = juce::jlimit (0, juce::jmax (0, (int) tracks.size() - 1), (int) root.getProperty ("currentTrack", 0));
     selectedTrackPad = juce::jlimit (0, Track::numPads - 1, (int) root.getProperty ("selectedTrackPad", 0));
 

@@ -40,7 +40,36 @@ private:
     int lastSliceCount = -1;
 };
 
-/** PAD tab: playback settings of the selected slice. */
+/** TRIM tab (MPC Trim mode): one slice at a time. Fine-tune its start and end, and set a loop:
+    the loop point (yellow "L" on the waveform, drag it), Off / Forward / Reverse / Alternating,
+    and a crossfade over the loop seam. */
+class TrimPanel : public juce::Component
+{
+public:
+    TrimPanel (SliceLabProcessor&, WaveformView&);
+    void resized() override;
+    void paint (juce::Graphics&) override;
+    void refresh();
+    StatusFn onStatus;
+
+private:
+    void setBoundary (bool isStart, int value);
+    void edit (const std::function<void (slicelab::Slice&)>&);
+
+    SliceLabProcessor& proc;
+    WaveformView& wave;
+    DataField slice { "Slice" }, start { "Start" }, end { "End" }, loopPoint { "Loop point" }, xfade { "X-fade" };
+    SegmentedControl loop { { "Loop off", "Forward", "Reverse", "Alternating" } };
+    SegmentedControl curve { { "Linear", "Equal power" } };
+    juce::Rectangle<int> hintArea;
+    juce::String hint;
+    std::vector<slicelab::Slice> gestureOriginal;
+    bool inGesture = false;
+    int lastSliceCount = -1;
+};
+
+/** PAD tab: playback settings of the selected slice, on three small pages
+    (Sound / Envelope / Filter) so only a handful of fields show at once. */
 class SlicePanel : public juce::Component
 {
 public:
@@ -49,21 +78,31 @@ public:
     void paint (juce::Graphics&) override;
     void refresh();
 
+    /** Cutoff field position (0..100) <-> Hz, on a log scale from 20 Hz to 20 kHz. */
+    static double cutoffToPosition (double hz);
+    static double positionToCutoff (double pos);
+
 private:
     void setup (DataField&, double min, double max, double step, double def,
                 std::function<juce::String (double)> text, std::function<void (slicelab::Slice&, float)> apply);
     void snapSelected();
+    void showPage (int);
 
     SliceLabProcessor& proc;
-    DataField tune { "Tune" }, fine { "Fine" }, level { "Level" }, pan { "Pan" }, attack { "Attack" },
-              decay { "Decay" }, mute { "Mute group" };
+    DataField tune { "Tune" }, fine { "Fine" }, level { "Level" }, pan { "Pan" }, velocity { "Velocity" },
+              mute { "Mute group" },
+              attack { "Attack" }, hold { "Hold" }, envDecay { "Decay" }, sustain { "Sustain" }, decay { "Release" },
+              filter { "Filter" }, cutoff { "Cutoff" }, resonance { "Resonance" };
+    SegmentedControl page { { "Sound", "Envelope", "Filter" } };
     juce::TextButton reverse { "Reverse" }, snap { "Snap 0X" };
     SegmentedControl trigger { { "One shot", "Note on" } };
     juce::String info;
     juce::Rectangle<int> infoArea;
 };
 
-/** PROCESS tab: destructive edits on the range, the selected slice or the whole sample. */
+/** PROCESS tab: destructive edits on the range, the selected slice or the whole sample.
+    Row 1: one-click tools. Row 2: pick a tool from the list (like the MPC's process menu),
+    set its values, then Apply. */
 class ProcessPanel : public juce::Component
 {
 public:
@@ -72,16 +111,21 @@ public:
     void paint (juce::Graphics&) override;
     StatusFn onStatus;
 
+    enum Tool { stretchTool = 0, pitchTool, gainTool, bitsTool, monoTool, fadeTool, copyTool, slicesTool, numTools };
+
 private:
     bool getTarget (int& a, int& b);
     void run (const juce::String& name, std::function<void (slicelab::SampleData&, int, int)> op, bool clearsRange);
+    void toolChanged();
+    void apply();
 
     SliceLabProcessor& proc;
     WaveformView& wave;
     SegmentedControl target { { "Range", "Slice", "Whole" } };
     juce::TextButton normalise { "Normalize" }, reverse { "Reverse" }, fadeIn { "Fade in" }, fadeOut { "Fade out" },
-                     silence { "Silence" }, crop { "Crop" }, discard { "Discard" }, stretch { "Stretch" },
-                     pitch { "Pitch" }, keepLength { "Keep length" };
-    DataField length { "Length" }, semitones { "Pitch" };
-    juce::Rectangle<int> hintArea;
+                     silence { "Silence" }, crop { "Crop" }, discard { "Discard" },
+                     keepLength { "Keep length" }, applyButton { "Apply" };
+    DataField tool { "Tool" }, length { "Length" }, semitones { "Pitch" }, gainDb { "Gain" }, bits { "Bits" },
+              monoSource { "Keep" }, fadeDir { "Fade" }, fadeCurve { "Curve" };
+    juce::String hint;    juce::Rectangle<int> hintArea;
 };

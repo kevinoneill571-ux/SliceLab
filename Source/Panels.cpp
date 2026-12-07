@@ -33,6 +33,33 @@ namespace
     }
 }
 
+namespace
+{
+    /** Moves the start or end of slice i (shared points with the neighbour move too when linked). */
+    std::vector<Slice> movedBoundary (const SampleData& d, std::vector<Slice> sl, int i, bool isStart, int v, bool linkSlices, bool snapZero)
+    {
+        auto& s = sl[(size_t) i];
+        const int n = d.numSamples();
+        if (snapZero) v = nearestZeroCrossing (d.audio, v, 256);
+
+        if (isStart)
+        {
+            const bool linked = linkSlices && i > 0 && sl[(size_t) i - 1].end == s.start;
+            const int lower = i > 0 ? sl[(size_t) i - 1].start + kMinSliceLen : 0;
+            s.start = juce::jlimit (lower, juce::jmax (lower, s.end - kMinSliceLen), v);
+            if (linked) sl[(size_t) i - 1].end = s.start;
+        }
+        else
+        {
+            const bool linked = linkSlices && i + 1 < (int) sl.size() && sl[(size_t) i + 1].start == s.end;
+            const int upper = linked ? sl[(size_t) i + 1].end - kMinSliceLen : n;
+            s.end = juce::jlimit (s.start + kMinSliceLen, juce::jmax (s.start + kMinSliceLen, upper), v);
+            if (linked) sl[(size_t) i + 1].start = s.end;
+        }
+        return sl;
+    }
+}
+
 //==============================================================================
 // CHOP
 //==============================================================================
@@ -183,26 +210,7 @@ void ChopPanel::setBoundary (bool isStart, int v)
     const int i = proc.getSelectedSlice();
     if (i < 0 || i >= (int) d.slices.size()) return;
 
-    auto sl = inGesture ? gestureOriginal : d.slices;
-    auto& s = sl[(size_t) i];
-    const int n = d.numSamples();
-    if (wave.snapEnabled) v = nearestZeroCrossing (d.audio, v, 256);
-
-    if (isStart)
-    {
-        const bool linked = wave.linkSlices && i > 0 && sl[(size_t) i - 1].end == s.start;
-        const int lower = i > 0 ? sl[(size_t) i - 1].start + kMinSliceLen : 0;
-        s.start = juce::jlimit (lower, juce::jmax (lower, s.end - kMinSliceLen), v);
-        if (linked) sl[(size_t) i - 1].end = s.start;
-    }
-    else
-    {
-        const bool linked = wave.linkSlices && i + 1 < (int) sl.size() && sl[(size_t) i + 1].start == s.end;
-        const int upper = linked ? sl[(size_t) i + 1].end - kMinSliceLen : n;
-        s.end = juce::jlimit (s.start + kMinSliceLen, juce::jmax (s.start + kMinSliceLen, upper), v);
-        if (linked) sl[(size_t) i + 1].start = s.end;
-    }
-
+    const auto sl = movedBoundary (d, inGesture ? gestureOriginal : d.slices, i, isStart, v, wave.linkSlices, wave.snapEnabled);
     if (inGesture) proc.setSlicesLive (sl);
     else proc.applyEdit ([sl] (SampleData& dd) { dd.slices = sl; });
 }
@@ -260,6 +268,146 @@ void ChopPanel::resized()
 }
 
 //==============================================================================
+// TRIM
+//==============================================================================
+TrimPanel::TrimPanel (SliceLabProcessor& p, WaveformView& w) : proc (p), wave (w)
+{
+    for (auto* f : { &start, &end, &loopPoint })
+    {
+        f->setRange (0, 1, 1);
+        f->textFromValue = [] (double v) { return juce::String ((juce::int64) v); };
+        addAndMakeVisible (f);
+    }
+    start.onGestureStart = end.onGestureStart = [this]
+    {
+        proc.pushUndoSnapshot();
+        gestureOriginal = proc.getData().slices;
+        inGesture = true;
+    };
+    start.onGestureEnd = end.onGestureEnd = [this] { inGesture = false; };
+    start.onChange = [this] { setBoundary (true, (int) start.getValue()); };
+    end.onChange   = [this] { setBoundary (false, (int) end.getValue()); };
+
+    slice.onChange = [this]
+    {
+        proc.setSelectedSlice ((int) slice.getValue());
+        wave.zoomToSlice (proc.getSelectedSlice());
+    };
+    addAndMakeVisible (slice);
+
+    loopPoint.onChange = [this]
+    {
+        const int v = (int) loopPoint.getValue();
+        edit ([v] (Slice& s) { s.loopOffset = juce::jlimit (0, juce::jmax (0, s.length() - 32), v - s.start); });
+    };
+
+    xfade.setRange (0, 500, 1);
+    xfade.setDragScale (2.0);
+    xfade.textFromValue = [] (double v) { return v <= 0.0 ? juce::String ("Off") : juce::String ((int) v) + " ms"; };
+    xfade.onChange = [this] { const float v = (float) xfade.getValue(); edit ([v] (Slice& s) { s.xfadeMs = v; }); };
+    addAndMakeVisible (xfade);
+
+    loop.onChange = [this] (int m)
+    {
+        const auto& d = proc.getData();
+        const int i = proc.getSelectedSlice();
+        if (i < 0 || i >= (int) d.slices.size()) return;
+        const bool wasOneShot = d.slices[(size_t) i].mode == TriggerMode::oneShot;
+        edit ([m] (Slice& s)
+        {
+            s.loopMode = (LoopMode) m;
+            if (m != 0) s.mode = TriggerMode::noteOn;   // a loop plays while the key is held
+        });
+        if (m != 0 && wasOneShot && onStatus)
+            onStatus ("Slice set to Note on: the loop plays while you hold the key", false);
+    };
+    addAndMakeVisible (loop);
+
+    curve.onChange = [this] (int c) { edit ([c] (Slice& s) { s.xfadeEqualPower = c == 1; }); };
+    addAndMakeVisible (curve);
+
+    refresh();
+}
+
+void TrimPanel::edit (const std::function<void (Slice&)>& fn)
+{
+    proc.setSliceParams (proc.getSelectedSlice(), fn);
+}
+
+void TrimPanel::setBoundary (bool isStart, int v)
+{
+    const auto& d = proc.getData();
+    const int i = proc.getSelectedSlice();
+    if (i < 0 || i >= (int) d.slices.size()) return;
+    const auto sl = movedBoundary (d, inGesture ? gestureOriginal : d.slices, i, isStart, v, wave.linkSlices, wave.snapEnabled);
+    if (inGesture) proc.setSlicesLive (sl);
+    else proc.applyEdit ([sl] (SampleData& dd) { dd.slices = sl; });
+}
+
+void TrimPanel::refresh()
+{
+    const auto& d = proc.getData();
+    const int i = proc.getSelectedSlice();
+    const bool valid = d.hasAudio() && i >= 0 && i < (int) d.slices.size();
+    for (auto* c : getChildren()) c->setEnabled (valid);
+
+    if ((int) d.slices.size() != lastSliceCount)
+    {
+        lastSliceCount = (int) d.slices.size();
+        juce::StringArray names;
+        for (int k = 1; k <= juce::jmax (1, lastSliceCount); ++k) names.add (juce::String (k));
+        slice.setChoices (names);
+    }
+    if (! valid) { hint = "Load a sample to trim its slices"; repaint(); return; }
+
+    const auto& s = d.slices[(size_t) i];
+    slice.setValue (i);
+    for (auto* f : { &start, &end })
+    {
+        f->setRange (0, juce::jmax (1, d.numSamples()), 1);
+        f->setDragScale (juce::jmax (1.0, s.length() / 1500.0));
+    }
+    loopPoint.setRange (s.start, juce::jmax (s.start + 1, s.end - 1), 1);
+    loopPoint.setDragScale (juce::jmax (1.0, s.length() / 1500.0));
+    if (! start.isDragging()) start.setValue (s.start);
+    if (! end.isDragging())   end.setValue (s.end);
+    if (! loopPoint.isDragging()) loopPoint.setValue (s.start + juce::jlimit (0, s.length(), s.loopOffset));
+    if (! xfade.isDragging()) xfade.setValue (s.xfadeMs);
+    loop.setSelected ((int) s.loopMode);
+    curve.setSelected (s.xfadeEqualPower ? 1 : 0);
+
+    const bool loops = s.loops();
+    loopPoint.setEnabled (loops);
+    xfade.setEnabled (loops);
+    curve.setEnabled (loops && s.xfadeMs > 0.0f);
+    hint = loops ? "Drag the yellow L on the waveform to move the loop. It plays while the key is held."
+                 : "Pick a loop mode to make this slice sustain while the key is held.";
+    repaint();
+}
+
+void TrimPanel::paint (juce::Graphics& g)
+{
+    g.setFont (theme::font (13.0f));
+    g.setColour (theme::textDim);
+    g.drawFittedText (hint, hintArea, juce::Justification::centredRight, 2);
+}
+
+void TrimPanel::resized()
+{
+    auto r = getLocalBounds().reduced (10, 6);
+    auto row1 = r.removeFromTop (r.getHeight() / 2).reduced (0, 2);
+    auto row2 = r.reduced (0, 4);
+
+    layoutRow (row1, { { &slice, 0.7f }, { &start, 1.0f }, { &end, 1.0f }, { &loopPoint, 1.0f }, { &xfade, 0.8f } }, 10);
+
+    loop.setBounds (row2.removeFromLeft (juce::jmin (420, row2.getWidth() / 2)).reduced (0, 6));
+    row2.removeFromLeft (14);
+    curve.setBounds (row2.removeFromLeft (juce::jmin (230, row2.getWidth() / 2)).reduced (0, 6));
+    row2.removeFromLeft (14);
+    hintArea = row2;
+}
+
+//==============================================================================
 // PAD
 //==============================================================================
 SlicePanel::SlicePanel (SliceLabProcessor& p) : proc (p)
@@ -279,13 +427,52 @@ SlicePanel::SlicePanel (SliceLabProcessor& p) : proc (p)
                return pct == 0 ? juce::String ("C") : juce::String (pct) + (v < 0 ? " L" : " R");
            },
            [] (Slice& s, float v) { s.pan = v; });
-    setup (attack, 0, 2000, 1, 0, [] (double v) { return juce::String ((int) v) + " ms"; },
-           [] (Slice& s, float v) { s.attackMs = v; });
-    setup (decay, 0, 5000, 1, 30, [] (double v) { return juce::String ((int) v) + " ms"; },
-           [] (Slice& s, float v) { s.decayMs = v; });
+    auto msText = [] (double v) { return v >= 1000.0 ? juce::String (v / 1000.0, 2) + " s" : juce::String ((int) v) + " ms"; };
+    auto pctText = [] (double v) { return juce::String ((int) std::round (v * 100.0)) + " %"; };
+    setup (velocity, 0, 1, 0.01, 1, pctText, [] (Slice& s, float v) { s.velToLevel = v; });
+    setup (attack, 0, 2000, 1, 0, msText, [] (Slice& s, float v) { s.attackMs = v; });
+    setup (hold, 0, 2000, 1, 0, msText, [] (Slice& s, float v) { s.holdMs = v; });
+    setup (envDecay, 0, 5000, 1, 300, msText, [] (Slice& s, float v) { s.envDecayMs = v; });
+    setup (sustain, 0, 1, 0.01, 1, pctText, [] (Slice& s, float v) { s.sustain = v; });
+    setup (decay, 0, 5000, 1, 30, msText, [] (Slice& s, float v) { s.decayMs = v; });
+    setup (cutoff, 0, 100, 0.1, 100,
+           [] (double v)
+           {
+               const double hz = positionToCutoff (v);
+               return hz >= 1000.0 ? juce::String (hz / 1000.0, hz >= 10000.0 ? 1 : 2) + " kHz" : juce::String ((int) hz) + " Hz";
+           },
+           [] (Slice& s, float v) { s.cutoffHz = (float) positionToCutoff (v); });
+    setup (resonance, 0, 1, 0.01, 0, pctText, [] (Slice& s, float v) { s.resonance = v; });
+    velocity.setDragScale (0.005);
+    sustain.setDragScale (0.005);
+    resonance.setDragScale (0.005);
     attack.setDragScale (4.0);
+    hold.setDragScale (4.0);
+    envDecay.setDragScale (8.0);
     decay.setDragScale (8.0);
     pan.setDragScale (0.01);
+    cutoff.setDragScale (0.25);
+
+    filter.setChoices ({ "Off", "Low pass", "High pass", "Band pass" });
+    filter.onChange = [this]
+    {
+        const auto t = (FilterType) (int) filter.getValue();
+        proc.setSliceParams (proc.getSelectedSlice(), [t] (Slice& s) { s.filter = t; });
+        refresh();
+    };
+    addAndMakeVisible (filter);
+
+    page.onChange = [this] (int p) { showPage (p); };
+    addAndMakeVisible (page);
+
+    velocity.valueFromText = sustain.valueFromText = resonance.valueFromText
+        = [] (const juce::String& t) { return t.getDoubleValue() / 100.0; };
+    cutoff.valueFromText = [] (const juce::String& t)
+    {
+        double hz = t.getDoubleValue();
+        if (t.containsIgnoreCase ("k")) hz *= 1000.0;
+        return cutoffToPosition (hz);
+    };
 
     juce::StringArray groups { "Off" };
     for (int i = 1; i <= 16; ++i) groups.add (juce::String (i));
@@ -316,7 +503,27 @@ SlicePanel::SlicePanel (SliceLabProcessor& p) : proc (p)
     snap.onClick = [this] { snapSelected(); };
     addAndMakeVisible (snap);
 
+    showPage (0);
     refresh();
+}
+
+double SlicePanel::positionToCutoff (double pos)
+{
+    return 20.0 * std::pow (1000.0, juce::jlimit (0.0, 100.0, pos) / 100.0);
+}
+
+double SlicePanel::cutoffToPosition (double hz)
+{
+    return juce::jlimit (0.0, 100.0, 100.0 * std::log (juce::jmax (20.0, hz) / 20.0) / std::log (1000.0));
+}
+
+void SlicePanel::showPage (int p)
+{
+    page.setSelected (p);
+    for (auto* f : { &tune, &fine, &level, &pan, &velocity, &mute }) f->setVisible (p == 0);
+    for (auto* f : { &attack, &hold, &envDecay, &sustain, &decay })  f->setVisible (p == 1);
+    for (auto* f : { &filter, &cutoff, &resonance })                 f->setVisible (p == 2);
+    resized();
 }
 
 void SlicePanel::setup (DataField& f, double min, double max, double step, double def,
@@ -344,7 +551,7 @@ void SlicePanel::refresh()
 
     const auto& s = d.slices[(size_t) idx];
     const int note = proc.getRootNote() + idx;
-    info = juce::String::formatted ("SLICE %d  -  PAD %c%02d  -  ", idx + 1, 'A' + idx / 16, idx % 16 + 1)
+    info = juce::String::formatted ("PAD %c%02d  -  ", 'A' + idx / 16, idx % 16 + 1)
            + (note <= 127 ? juce::MidiMessage::getMidiNoteName (note, true, true, 3) : juce::String ("-"))
            + "  -  " + juce::String (s.length() / d.sampleRate * 1000.0, 1) + " ms";
 
@@ -353,12 +560,21 @@ void SlicePanel::refresh()
     set (fine, s.fineCents);
     set (level, s.gainDb);
     set (pan, s.pan);
+    set (velocity, s.velToLevel);
     set (attack, s.attackMs);
+    set (hold, s.holdMs);
+    set (envDecay, s.envDecayMs);
+    set (sustain, s.sustain);
     set (decay, s.decayMs);
+    set (cutoff, cutoffToPosition (s.cutoffHz));
+    set (resonance, s.resonance);
+    filter.setValue ((int) s.filter);
+    cutoff.setEnabled (s.filter != FilterType::off);
+    resonance.setEnabled (s.filter != FilterType::off);
     mute.setValue (s.muteGroup);
     reverse.setToggleState (s.reverse, juce::dontSendNotification);
     trigger.setSelected (s.mode == TriggerMode::noteOn ? 1 : 0);
-    decay.setLabel (s.mode == TriggerMode::noteOn ? "Release" : "Decay");
+    decay.setLabel (s.mode == TriggerMode::noteOn ? "Release" : "Fade out");
     repaint();
 }
 
@@ -384,7 +600,7 @@ void SlicePanel::paint (juce::Graphics& g)
 {
     g.setFont (theme::font (14.0f, true));
     g.setColour (theme::textSoft);
-    g.drawText (info, infoArea, juce::Justification::centredLeft, true);
+    g.drawText (info, infoArea, juce::Justification::centredRight, true);
 }
 
 void SlicePanel::resized()
@@ -393,15 +609,24 @@ void SlicePanel::resized()
     auto row1 = r.removeFromTop (r.getHeight() / 2).reduced (0, 2);
     auto row2 = r.reduced (0, 4);
 
-    layoutRow (row1, { { &tune, 1.0f }, { &fine, 1.0f }, { &level, 1.0f }, { &pan, 1.0f },
-                       { &attack, 1.0f }, { &decay, 1.0f } }, 10);
+    // the fields of the page on show (6 slots, so every page lines up the same way)
+    layoutRow (row1, { { &tune, 1.0f }, { &fine, 1.0f }, { &level, 1.0f }, { &pan, 1.0f }, { &velocity, 1.0f }, { &mute, 1.0f },
+                       { &attack, 1.0f }, { &hold, 1.0f }, { &envDecay, 1.0f }, { &sustain, 1.0f }, { &decay, 1.0f },
+                       { &filter, 1.0f }, { &cutoff, 1.0f }, { &resonance, 1.0f } }, 10);
+    if (page.getSelected() != 0)
+    {
+        // keep the same field width as the Sound page
+        const int w = (row1.getWidth() - 50) / 6;
+        int x = row1.getX();
+        for (auto* f : { &attack, &hold, &envDecay, &sustain, &decay, &filter, &cutoff, &resonance })
+            if (f->isVisible()) { f->setBounds (x, row1.getY(), w, row1.getHeight()); x += w + 10; }
+    }
 
-    infoArea = row2.removeFromLeft (juce::jmin (300, row2.getWidth() / 3)).withTrimmedLeft (8);
-    row2.removeFromLeft (8);
+    page.setBounds (row2.removeFromLeft (juce::jmin (300, row2.getWidth() / 3)).reduced (0, 6));
+    row2.removeFromLeft (14);
     snap.setBounds (row2.removeFromRight (84).reduced (0, 6));
     row2.removeFromRight (12);
-    mute.setBounds (row2.removeFromRight (120));
-    row2.removeFromRight (12);
+    infoArea = row2.removeFromRight (juce::jmin (280, juce::jmax (0, row2.getWidth() - 340))).withTrimmedRight (4);
     reverse.setBounds (row2.removeFromLeft (84).reduced (0, 6));
     row2.removeFromLeft (12);
     trigger.setBounds (row2.removeFromLeft (juce::jmin (240, row2.getWidth())).reduced (0, 6));
@@ -425,33 +650,148 @@ ProcessPanel::ProcessPanel (SliceLabProcessor& p, WaveformView& w) : proc (p), w
     crop.setTooltip ("Keep only the target and throw away the rest");
     discard.setTooltip ("Delete the target from the sample");
 
+    tool.setChoices ({ "Time stretch", "Pitch shift", "Gain change", "Bit reduce", "Stereo to mono",
+                       "Fade shape", "Copy to new program", "Slices to programs" });
+    tool.onChange = [this] { toolChanged(); };
+
     length.setRange (25, 400, 1);
     length.setValue (100);
     length.textFromValue = [] (double v) { return juce::String ((int) v) + " %"; };
-    stretch.setTooltip ("Time-stretch the target to this length, keeping its pitch");
-    stretch.onClick = [this]
-    {
-        const double ratio = length.getValue() / 100.0;
-        run ("Stretched", [ratio] (SampleData& d, int a, int b) { ops::timeStretch (d, a, b, ratio); }, true);
-    };
 
     semitones.setRange (-24, 24, 0.1);
     semitones.setWheelStep (1.0);
     semitones.textFromValue = [] (double v) { return (v > 0 ? "+" : "") + juce::String (v, 1) + " st"; };
     makePill (keepLength, "On: shift pitch and keep the length. Off: repitch like changing tape speed.");
     keepLength.setToggleState (true, juce::dontSendNotification);
-    pitch.onClick = [this]
-    {
-        const double st = semitones.getValue();
-        const bool keep = keepLength.getToggleState();
-        run ("Pitched", [st, keep] (SampleData& d, int a, int b) { ops::pitchShift (d, a, b, st, keep); }, ! keep);
-    };
+
+    gainDb.setRange (-18, 18, 0.1);
+    gainDb.setWheelStep (0.5);
+    gainDb.textFromValue = [] (double v) { return (v > 0 ? "+" : "") + juce::String (v, 1) + " dB"; };
+
+    bits.setRange (1, 16, 1);
+    bits.setValue (8);
+    bits.setDragScale (0.1);
+    bits.textFromValue = [] (double v) { return juce::String ((int) v) + " bit"; };
+
+    monoSource.setChoices ({ "Left", "Right", "Sum L+R" });
+    monoSource.setValue (2);
+    fadeDir.setChoices ({ "Fade in", "Fade out" });
+    fadeCurve.setChoices ({ "Linear", "Log", "Exp", "Sqrt", "Square", "Sine" });
+    fadeCurve.setValue (5);
+
+    applyButton.getProperties().set ("primary", true);
+    applyButton.onClick = [this] { apply(); };
 
     for (juce::Component* c : { (juce::Component*) &normalise, (juce::Component*) &reverse, (juce::Component*) &fadeIn,
                                 (juce::Component*) &fadeOut, (juce::Component*) &silence, (juce::Component*) &crop,
-                                (juce::Component*) &discard, (juce::Component*) &length, (juce::Component*) &stretch,
-                                (juce::Component*) &semitones, (juce::Component*) &keepLength, (juce::Component*) &pitch })
+                                (juce::Component*) &discard, (juce::Component*) &tool, (juce::Component*) &applyButton })
         addAndMakeVisible (c);
+    for (juce::Component* c : { (juce::Component*) &length, (juce::Component*) &semitones, (juce::Component*) &keepLength,
+                                (juce::Component*) &gainDb, (juce::Component*) &bits, (juce::Component*) &monoSource,
+                                (juce::Component*) &fadeDir, (juce::Component*) &fadeCurve })
+        addChildComponent (c);
+    toolChanged();
+}
+
+void ProcessPanel::toolChanged()
+{
+    const int t = (int) tool.getValue();
+    length.setVisible (t == stretchTool);
+    semitones.setVisible (t == pitchTool);
+    keepLength.setVisible (t == pitchTool);
+    gainDb.setVisible (t == gainTool);
+    bits.setVisible (t == bitsTool);
+    monoSource.setVisible (t == monoTool);
+    fadeDir.setVisible (t == fadeTool);
+    fadeCurve.setVisible (t == fadeTool);
+
+    static const char* hints[] = {
+        "Change the length, keeping the pitch",
+        "Change the pitch",
+        "Turn the level up or down",
+        "Lo-fi: fewer bits, more grit",
+        "Make the target mono",
+        "Fade with the curve you pick",
+        "The target becomes a new program (this one stays as it is)",
+        "Every slice becomes its own program",
+    };
+    hint = hints[juce::jlimit (0, (int) numTools - 1, t)];
+    resized();
+    repaint();
+}
+
+void ProcessPanel::apply()
+{
+    switch ((int) tool.getValue())
+    {
+        case stretchTool:
+        {
+            const double ratio = length.getValue() / 100.0;
+            run ("Stretched", [ratio] (SampleData& d, int a, int b) { ops::timeStretch (d, a, b, ratio); }, true);
+            break;
+        }
+        case pitchTool:
+        {
+            const double st = semitones.getValue();
+            const bool keep = keepLength.getToggleState();
+            run ("Pitched", [st, keep] (SampleData& d, int a, int b) { ops::pitchShift (d, a, b, st, keep); }, ! keep);
+            break;
+        }
+        case gainTool:
+        {
+            const float db = (float) gainDb.getValue();
+            run ("Gain changed", [db] (SampleData& d, int a, int b) { ops::gain (d, a, b, db); }, false);
+            break;
+        }
+        case bitsTool:
+        {
+            const int nb = (int) bits.getValue();
+            run ("Bit reduced", [nb] (SampleData& d, int a, int b) { ops::bitReduce (d, a, b, nb); }, false);
+            break;
+        }
+        case monoTool:
+        {
+            if (proc.getData().audio.getNumChannels() < 2) { if (onStatus) onStatus ("The sample is already mono", true); return; }
+            const int src = (int) monoSource.getValue();
+            run ("Made mono", [src] (SampleData& d, int a, int b) { ops::toMono (d, a, b, src); }, false);
+            break;
+        }
+        case fadeTool:
+        {
+            const auto c = (ops::FadeCurve) (int) fadeCurve.getValue();
+            if ((int) fadeDir.getValue() == 0)
+                run ("Faded in", [c] (SampleData& d, int a, int b) { ops::fadeIn (d, a, b, c); }, false);
+            else
+                run ("Faded out", [c] (SampleData& d, int a, int b) { ops::fadeOut (d, a, b, c); }, false);
+            break;
+        }
+        case copyTool:
+        {
+            int a = 0, b = 0;
+            if (! getTarget (a, b)) return;
+            const int idx = proc.extractToNewProgram (a, b);
+            if (onStatus)
+            {
+                if (idx < 0) onStatus ("Couldn't make a new program (is the library full?)", true);
+                else onStatus ("Copied to program " + juce::String (idx + 1), false);
+            }
+            break;
+        }
+        case slicesTool:
+        {
+            if (! proc.getData().hasAudio()) { if (onStatus) onStatus ("Load a sample first", true); return; }
+            juce::MouseCursor::showWaitCursor();
+            const int n = proc.slicesToPrograms();
+            juce::MouseCursor::hideWaitCursor();
+            if (onStatus)
+            {
+                if (n == 0) onStatus ("Couldn't make new programs (is the library full?)", true);
+                else onStatus (juce::String (n) + (n == 1 ? " new program" : " new programs") + ", one per slice", false);
+            }
+            break;
+        }
+        default: break;
+    }
 }
 
 bool ProcessPanel::getTarget (int& a, int& b)
@@ -500,7 +840,7 @@ void ProcessPanel::paint (juce::Graphics& g)
 {
     g.setFont (theme::font (13.0f));
     g.setColour (theme::textDim);
-    g.drawFittedText ("Shift-drag the waveform to select a range", hintArea, juce::Justification::centredRight, 2);
+    g.drawFittedText (hint + ".  Range: shift-drag the waveform.", hintArea, juce::Justification::centredRight, 2);
 }
 
 void ProcessPanel::resized()
@@ -514,13 +854,14 @@ void ProcessPanel::resized()
     layoutRow (row1, { { &normalise, 1.2f }, { &reverse, 1.0f }, { &fadeIn, 1.0f }, { &fadeOut, 1.0f },
                        { &silence, 1.0f }, { &crop, 0.8f }, { &discard, 1.0f } }, 6);
 
-    length.setBounds (row2.removeFromLeft (130));
-    stretch.setBounds (row2.removeFromLeft (80).reduced (0, 6));
-    row2.removeFromLeft (24);
-    semitones.setBounds (row2.removeFromLeft (130));
-    keepLength.setBounds (row2.removeFromLeft (96).reduced (0, 6));
-    row2.removeFromLeft (6);
-    pitch.setBounds (row2.removeFromLeft (70).reduced (0, 6));
+    tool.setBounds (row2.removeFromLeft (220));
+    row2.removeFromLeft (10);
+    for (juce::Component* c : { (juce::Component*) &length, (juce::Component*) &semitones, (juce::Component*) &gainDb,
+                                (juce::Component*) &bits, (juce::Component*) &monoSource, (juce::Component*) &fadeDir,
+                                (juce::Component*) &fadeCurve })
+        if (c->isVisible()) { c->setBounds (row2.removeFromLeft (130)); row2.removeFromLeft (10); }
+    if (keepLength.isVisible()) { keepLength.setBounds (row2.removeFromLeft (100).reduced (0, 6)); row2.removeFromLeft (10); }
+    applyButton.setBounds (row2.removeFromLeft (90).reduced (0, 6));
     row2.removeFromLeft (12);
     hintArea = row2;
 }
