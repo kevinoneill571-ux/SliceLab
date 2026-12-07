@@ -72,6 +72,22 @@ also applies to tracks. In Live, the plugin hears your keyboard when its track i
 
 The edited audio and all slices are saved inside the Live set, so the original file isn't needed.
 
+## Sample library (programs)
+Like programs on the MPC: keep many chopped samples in one SliceLab and flip between them.
+Each program is one sample with its own chops, pad settings, key / tempo / pitch, chop settings and undo history.
+
+- **◀ ▶** beside the program name (or the Left / Right arrow keys) step through the programs. The pads always show the program on screen, and your MIDI keyboard plays it.
+- **LIBRARY** lists every program with its key, BPM, number of chops and length. Click one to show it; double-click to rename.
+- **+ ADD SAMPLES** opens your Mac's file browser: pick one or more audio files from any folder or drive. Each becomes a new program (the first fills the current program if it's empty). You can also drag several files onto the plugin at once, or drop files onto the open library.
+- **DUPLICATE**, **RENAME** and **DELETE** work on the program on screen.
+- **SAVE LIBRARY** writes every program to one `.slicelib` file; **OPEN LIBRARY** (or dropping a `.slicelib`) adds its programs, so you can reuse a set of chopped samples in other Live sets.
+- MIDI **Program Change** messages switch programs too (program change 1 = program 1), on channels no track uses, so you can switch from a controller or a Live clip.
+- Switching is instant: a program's pitch / tempo version is kept, and notes still sounding from the old program ring out.
+- The whole library is saved in your Live set.
+
+Loading a single sample (clicking the program name or dropping one file) replaces the sample in the program on screen.
+Tracks are separate: use **Slice to new track** to play a program alongside others, each on its own MIDI channel.
+
 ## Tracks (Slice to New Track)
 
 Once a sample is chopped, press the red **SLICE TO NEW TRACK** button. SliceLab copies the sample
@@ -138,7 +154,7 @@ ditto "$A/AU/SliceLab.component" ~/Library/Audio/Plug-Ins/Components/SliceLab.co
 - `Source/SampleOps.*`: destructive edits, WSOLA time-stretch, pitch shift
 - `Source/SampleModel.*`: slice and track data, slice remapping after edits, zero-crossing snap
 - `Source/PluginProcessor.*`: 32-voice slice sampler, MIDI-channel routing to tracks, undo, state save/load, `.slicetrack` files
-- `Source/WaveformView.*`, `PadGrid.*`, `Panels.*` (CHOP / PAD / PROCESS tabs), `TrackView.*` (tracks view waveform and panel), `TuneStrip.*` (key / tempo / pitch strip), `Widgets.*` (MPC-style fields and buttons), `Theme.h`, `PluginEditor.*`: UI
+- `Source/WaveformView.*`, `PadGrid.*`, `Panels.*` (CHOP / PAD / PROCESS tabs), `TrackView.*` (tracks view waveform and panel), `TuneStrip.*` (key / tempo / pitch strip), `LibraryPanel.*` (sample library list), `Widgets.*` (MPC-style fields and buttons), `Theme.h`, `PluginEditor.*`: UI
 
 ## Licence
 SliceLab is free software under the GNU Affero General Public License v3 (see [LICENSE](LICENSE)). It is built with [JUCE](https://juce.com), used here under JUCE's AGPLv3 option.

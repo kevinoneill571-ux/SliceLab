@@ -6,6 +6,7 @@
 #include "Panels.h"
 #include "TrackView.h"
 #include "TuneStrip.h"
+#include "LibraryPanel.h"
 #include "Widgets.h"
 #include "Theme.h"
 
@@ -51,6 +52,11 @@ private:
     void setViewMode (int mode);
     bool tracksMode() const noexcept { return proc.viewMode == 1; }
     void gotoTrack (int index);
+    void gotoProgram (int index);
+    void programChanged();
+    void showLibrary (bool show);
+    bool libraryShown() const noexcept { return library.isVisible(); }
+    void handleDroppedPaths (const juce::StringArray& paths);
     void showTrackMenu();
     void doSliceToNewTrack();
     void stopPlayButton();
@@ -76,6 +82,8 @@ private:
     ProcessPanel processPanel;
     TrackWaveView trackWave;
     TrackPanel trackPanel;
+    LibraryPanel library;
+    juce::TextButton libraryButton { "Library" };
 
     // bottom bar
     ModeTab chopTab { "Chop" }, padTab { "Pad" }, processTab { "Process" };
@@ -92,7 +100,7 @@ private:
     std::unique_ptr<juce::FileChooser> chooser;
     juce::File lastFolder;
     bool dragHover = false;
-    int lastVersion = -1, lastAudioRevision = -1;
+    int lastVersion = -1, lastAudioRevision = -1, lastProgramSwitch = -1;
     int statusTicks = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SliceLabEditor)

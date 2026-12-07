@@ -4,7 +4,7 @@ using namespace slicelab;
 
 SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
     : AudioProcessorEditor (p), proc (p),
-      wave (p), tuneStrip (p), chopPanel (p, wave), slicePanel (p), processPanel (p, wave), trackWave (p), trackPanel (p), pads (p)
+      wave (p), tuneStrip (p), chopPanel (p, wave), slicePanel (p), processPanel (p, wave), trackWave (p), trackPanel (p), library (p), pads (p)
 {
     setLookAndFeel (&lnf);
 
@@ -15,12 +15,23 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
     sampleBox.onClick = [this] { if (tracksMode()) showTrackMenu(); else openFileChooser(); };
     addAndMakeVisible (sampleBox);
 
-    prevArrow.setTooltip ("Previous track");
-    nextArrow.setTooltip ("Next track");
-    prevArrow.onClick = [this] { gotoTrack (proc.currentTrack - 1); };
-    nextArrow.onClick = [this] { gotoTrack (proc.currentTrack + 1); };
-    addChildComponent (prevArrow);
-    addChildComponent (nextArrow);
+    prevArrow.onClick = [this]
+    {
+        if (tracksMode()) gotoTrack (proc.currentTrack - 1);
+        else              gotoProgram (proc.getCurrentProgramIndex() - 1);
+    };
+    nextArrow.onClick = [this]
+    {
+        if (tracksMode()) gotoTrack (proc.currentTrack + 1);
+        else              gotoProgram (proc.getCurrentProgramIndex() + 1);
+    };
+    addAndMakeVisible (prevArrow);
+    addAndMakeVisible (nextArrow);
+
+    libraryButton.setClickingTogglesState (true);
+    libraryButton.setTooltip ("Show every program in the sample library");
+    libraryButton.onClick = [this] { showLibrary (libraryButton.getToggleState()); };
+    addAndMakeVisible (libraryButton);
 
     statusLabel.setFont (theme::font (14.0f));
     statusLabel.setJustificationType (juce::Justification::centredRight);
@@ -59,6 +70,9 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
     addChildComponent (trackWave);
     addChildComponent (trackPanel);
     trackWave.onStatus = trackPanel.onStatus = [this] (const juce::String& s, bool err) { setStatus (s, err); };
+    library.onStatus = [this] (const juce::String& s, bool err) { setStatus (s, err); };
+    library.onClose = [this] { showLibrary (false); };
+    addChildComponent (library);
 
     // ---- bottom bar
     chopTab.onClick    = [this] { showTab (Tab::chop); };
@@ -138,6 +152,7 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
     setWantsKeyboardFocus (true);
 
     lastAudioRevision = proc.getAudioRevision();
+    lastProgramSwitch = proc.getProgramSwitchCount();
     wave.audioChanged();
     wave.zoomToFit();
     setViewMode (proc.viewMode);
@@ -200,6 +215,7 @@ void SliceLabEditor::resized()
     barArea = s.removeFromBottom (46);
     panelArea = s.removeFromBottom (132);
     trackWave.setBounds (s);
+    library.setBounds (s);
     tuneStrip.setBounds (s.removeFromBottom (76));
     wave.setBounds (s);
 
@@ -207,16 +223,18 @@ void SliceLabEditor::resized()
     auto h = headerArea.reduced (10, 7);
     viewSwitch.setBounds (h.removeFromLeft (220).reduced (0, 4));
     h.removeFromLeft (10);
-    if (tracksMode())
+    prevArrow.setBounds (h.removeFromLeft (34).reduced (0, 6));
+    h.removeFromLeft (4);
+    // leave the status text at least ~220 px next to the undo / master controls
+    const int rightSide = 104 + 10 + (tracksMode() ? 0 : 60 + 6 + 60) + 14 + 220;
+    const int besideBox = 4 + 34 + (tracksMode() ? 0 : 10 + 90);
+    sampleBox.setBounds (h.removeFromLeft (juce::jlimit (200, 400, h.getWidth() - rightSide - besideBox)));
+    h.removeFromLeft (4);
+    nextArrow.setBounds (h.removeFromLeft (34).reduced (0, 6));
+    if (! tracksMode())
     {
-        prevArrow.setBounds (h.removeFromLeft (34).reduced (0, 6));
-        h.removeFromLeft (4);
-    }
-    sampleBox.setBounds (h.removeFromLeft (juce::jmin (440, (int) (h.getWidth() * 0.45f))));
-    if (tracksMode())
-    {
-        h.removeFromLeft (4);
-        nextArrow.setBounds (h.removeFromLeft (34).reduced (0, 6));
+        h.removeFromLeft (10);
+        libraryButton.setBounds (h.removeFromLeft (90).reduced (0, 6));
     }
     master.setBounds (h.removeFromRight (104));
     h.removeFromRight (10);
@@ -276,11 +294,13 @@ void SliceLabEditor::setViewMode (int mode)
     for (juce::Component* c : { (juce::Component*) &wave, (juce::Component*) &tuneStrip, (juce::Component*) &chopTab, (juce::Component*) &padTab,
                                 (juce::Component*) &processTab, (juce::Component*) &zoomOut, (juce::Component*) &zoomIn,
                                 (juce::Component*) &slicePlus, (juce::Component*) &sliceToTrack,
-                                (juce::Component*) &undoButton, (juce::Component*) &redoButton })
+                                (juce::Component*) &undoButton, (juce::Component*) &redoButton,
+                                (juce::Component*) &libraryButton })
         c->setVisible (! tr);
+    library.setVisible (! tr && libraryButton.getToggleState());
     for (juce::Component* c : { (juce::Component*) &trackWave, (juce::Component*) &trackPanel,
                                 (juce::Component*) &prevTrack, (juce::Component*) &nextTrack,
-                                (juce::Component*) &resetPads, (juce::Component*) &prevArrow, (juce::Component*) &nextArrow })
+                                (juce::Component*) &resetPads })
         c->setVisible (tr);
 
     if (tr)
@@ -308,6 +328,41 @@ void SliceLabEditor::gotoTrack (int index)
     proc.selectedTrackPad = juce::jlimit (0, slicelab::Track::numPads - 1, proc.selectedTrackPad);
     pads.setSource (proc.currentTrack);
     refreshAll();
+}
+
+void SliceLabEditor::gotoProgram (int index)
+{
+    const int n = proc.getNumLibraryPrograms();
+    if (n == 0) return;
+    proc.selectProgram (juce::jlimit (0, n - 1, index));
+    if (proc.getProgramSwitchCount() != lastProgramSwitch) programChanged();
+}
+
+void SliceLabEditor::programChanged()
+{
+    // another program is on screen (from here, the library, MIDI program change or a deletion)
+    lastProgramSwitch = proc.getProgramSwitchCount();
+    statusTicks = 0;   // the last message was about the other program
+    if (playingSource == SliceLabProcessor::kEditorSource) stopPlayButton();
+    wave.clearRange();
+    wave.setCue (0);
+    wave.audioChanged();
+    wave.zoomToFit();
+    lastAudioRevision = proc.getAudioRevision();
+    chopPanel.loadSettings();
+    refreshAll();
+}
+
+void SliceLabEditor::showLibrary (bool show)
+{
+    libraryButton.setToggleState (show, juce::dontSendNotification);
+    library.setVisible (show && ! tracksMode());
+    if (library.isVisible())
+    {
+        library.toFront (false);
+        library.refresh();
+    }
+    repaint();
 }
 
 void SliceLabEditor::showTrackMenu()
@@ -394,6 +449,8 @@ void SliceLabEditor::refreshAll()
         }
         sampleBox.setPlaceholder ("No tracks yet");
         sampleBox.setTooltip ("Click to pick a track");
+        prevArrow.setTooltip ("Previous track (Left arrow key)");
+        nextArrow.setTooltip ("Next track (Right arrow key)");
         prevArrow.setEnabled (proc.currentTrack > 0);
         nextArrow.setEnabled (proc.currentTrack < numTracks - 1);
         prevTrack.setEnabled (proc.currentTrack > 0);
@@ -412,10 +469,18 @@ void SliceLabEditor::refreshAll()
     }
     else
     {
-        sampleBox.setCaption ("Sample");
+        const int prog = proc.getCurrentProgramIndex(), numProgs = proc.getNumLibraryPrograms();
+        const auto info = proc.getProgramInfo (prog);
+        sampleBox.setCaption ("Program " + juce::String (prog + 1) + " of " + juce::String (numProgs));
         sampleBox.setPlaceholder ("Click to load, or drag a sample here");
-        sampleBox.setTooltip ("Click to load a sample, or drag one onto the plugin");
-        sampleBox.setSampleName (d.hasAudio() ? d.name : juce::String());
+        sampleBox.setTooltip ("Click to load a sample into this program, or drag one onto the plugin.\n"
+                              "Drag several at once to add them all to the library.");
+        sampleBox.setSampleName (d.hasAudio() ? info.name : juce::String());
+        prevArrow.setTooltip ("Previous program (Left arrow key)");
+        nextArrow.setTooltip ("Next program (Right arrow key)");
+        prevArrow.setEnabled (prog > 0);
+        nextArrow.setEnabled (prog < numProgs - 1);
+        if (library.isVisible()) library.refresh();
 
         if (statusTicks == 0)
         {
@@ -440,6 +505,9 @@ void SliceLabEditor::refreshAll()
 
 void SliceLabEditor::timerCallback()
 {
+    if (proc.getProgramSwitchCount() != lastProgramSwitch)
+        programChanged();
+
     if (const int rev = proc.getAudioRevision(); rev != lastAudioRevision)
     {
         lastAudioRevision = rev;
@@ -468,6 +536,8 @@ bool SliceLabEditor::keyPressed (const juce::KeyPress& key)
         if (key == juce::KeyPress::rightKey) { gotoTrack (proc.currentTrack + 1); return true; }
         return false;
     }
+    if (key == juce::KeyPress::leftKey)  { gotoProgram (proc.getCurrentProgramIndex() - 1); return true; }
+    if (key == juce::KeyPress::rightKey) { gotoProgram (proc.getCurrentProgramIndex() + 1); return true; }
     if (key == juce::KeyPress ('z', juce::ModifierKeys::commandModifier, 0)) { proc.undo(); return true; }
     if (key == juce::KeyPress ('z', juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier, 0))
     { proc.redo(); return true; }
@@ -569,14 +639,15 @@ void SliceLabEditor::setDragHover (bool h)
 void SliceLabEditor::paintOverChildren (juce::Graphics& g)
 {
     if (! dragHover) return;
-    const auto area = (tracksMode() ? trackWave.getBounds() : wave.getBounds()).toFloat();
+    const bool toLibrary = library.isVisible();
+    const auto area = (tracksMode() ? trackWave.getBounds() : toLibrary ? library.getBounds() : wave.getBounds()).toFloat();
     g.setColour (theme::red.withAlpha (0.18f));
     g.fillRect (area);
     g.setColour (theme::red);
     g.drawRect (area, 3.0f);
     g.setFont (theme::font (26.0f, true));
     g.setColour (juce::Colours::white);
-    g.drawText ("DROP TO LOAD", area, juce::Justification::centred);
+    g.drawText (toLibrary ? "DROP TO ADD TO THE LIBRARY" : "DROP TO LOAD", area, juce::Justification::centred);
 }
 
 bool SliceLabEditor::isInterestedInFileDrag (const juce::StringArray& files)
@@ -589,7 +660,7 @@ bool SliceLabEditor::isInterestedInFileDrag (const juce::StringArray& files)
 void SliceLabEditor::filesDropped (const juce::StringArray& files, int, int)
 {
     setDragHover (false);
-    loadFirstAudioFile (files);
+    handleDroppedPaths (files);
 }
 
 bool SliceLabEditor::isInterestedInTextDrag (const juce::String& text)
@@ -600,5 +671,31 @@ bool SliceLabEditor::isInterestedInTextDrag (const juce::String& text)
 void SliceLabEditor::textDropped (const juce::String& text, int, int)
 {
     setDragHover (false);
-    loadFirstAudioFile (pathsFromText (text));
+    handleDroppedPaths (pathsFromText (text));
+}
+
+void SliceLabEditor::handleDroppedPaths (const juce::StringArray& paths)
+{
+    juce::Array<juce::File> audio;
+    for (const auto& p : paths)
+    {
+        const juce::File f (p);
+        if (f.hasFileExtension (SliceLabProcessor::kLibraryFileExtension))
+        {
+            juce::String error;
+            const int n = proc.loadLibraryFromFile (f, error);
+            if (n > 0) setStatus ("Added " + juce::String (n) + (n == 1 ? " program" : " programs") + " from " + f.getFileName());
+            else setStatus (error, true);
+            return;
+        }
+        if (proc.isAudioFileExtension (f)) audio.add (f);
+    }
+
+    // several samples, or any dropped on the open library: each becomes a program
+    if (! tracksMode() && (audio.size() > 1 || (library.isVisible() && ! audio.isEmpty())))
+    {
+        library.addFiles (audio);
+        return;
+    }
+    loadFirstAudioFile (paths);
 }

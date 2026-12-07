@@ -55,10 +55,16 @@ SliceLabProcessor::SliceLabProcessor()
     masterParam = apvts.getRawParameterValue ("master");
     for (auto& p : voicePlayheads) p.store (-1);
     for (auto& p : voiceSources) p.store (kEditorSource);
+
+    auto first = std::make_unique<ProgramSlot>();
+    first->name = "Program 1";
+    library.push_back (std::move (first));
+    startTimer (20);   // applies MIDI program changes
 }
 
 SliceLabProcessor::~SliceLabProcessor()
 {
+    stopTimer();
     ++renderGen;                              // tells a running render to drop its result
     renderPool.removeAllJobs (true, 60000);
 }
@@ -101,7 +107,7 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
 
     if (chokeEditorVoices.exchange (false))
         for (auto& v : voices)
-            if (v.active && v.source == kEditorSource) v.choking = true;   // tempo render swapped in
+            if (v.active && v.source == kEditorSource && v.program < 0) v.choking = true;   // tempo render swapped in
 
     handleUiEvents();
 
@@ -119,7 +125,7 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     for (size_t i = 0; i < voices.size(); ++i)
     {
         voicePlayheads[i].store (voices[i].active ? (int) (voices[i].pos / voices[i].posScale) : -1, std::memory_order_relaxed);
-        voiceSources[i].store (voices[i].source, std::memory_order_relaxed);
+        voiceSources[i].store (voices[i].program >= 0 ? -2 : voices[i].source, std::memory_order_relaxed);
     }
 }
 
@@ -154,6 +160,13 @@ void SliceLabProcessor::handleMidi (const juce::MidiMessage& m)
     {
         for (auto& v : voices)
             if (v.active && v.channel == ch && v.note == note && ! v.oneShot) v.released = true;
+    }
+    else if (m.isProgramChange())
+    {
+        // like notes, program changes on a channel a track uses belong to that track
+        for (const auto& t : tracks)
+            if (t->midiChannel == ch) return;
+        pendingProgramChange.store (m.getProgramChangeNumber(), std::memory_order_relaxed);
     }
     else if (m.isAllNotesOff() || m.isAllSoundOff())
     {
@@ -200,6 +213,18 @@ const juce::AudioBuffer<float>* SliceLabProcessor::sourceAudio (int source) cons
     return d != nullptr ? &d->audio : nullptr;
 }
 
+const juce::AudioBuffer<float>* SliceLabProcessor::voiceAudio (const Voice& v) const noexcept
+{
+    if (v.source == kEditorSource && v.program >= 0)
+    {
+        // a note from a program that's no longer on screen, ringing out
+        if (v.program >= (int) library.size()) return nullptr;
+        const auto& slot = *library[(size_t) v.program];
+        return slot.rendered != nullptr ? slot.rendered.get() : &slot.data.audio;
+    }
+    return sourceAudio (v.source);
+}
+
 const SampleData* SliceLabProcessor::sourceData (int source) const noexcept
 {
     if (source == kEditorSource) return &data;
@@ -230,7 +255,7 @@ void SliceLabProcessor::startVoice (int source, int idx, int note, int channel, 
     // Mute groups: a new hit cuts off every other voice in the same group (e.g. open/closed hat).
     if (s.muteGroup > 0)
         for (auto& v : voices)
-            if (v.active && v.source == source && v.muteGroup == s.muteGroup) v.choking = true;
+            if (v.active && v.source == source && v.program < 0 && v.muteGroup == s.muteGroup) v.choking = true;
 
     Voice* target = nullptr;
     for (auto& v : voices) if (! v.active) { target = &v; break; }
@@ -285,7 +310,7 @@ void SliceLabProcessor::renderVoices (juce::AudioBuffer<float>& out, int startSa
     {
         if (! v.active) continue;
 
-        const auto* src = sourceAudio (v.source);
+        const auto* src = voiceAudio (v);
         const int srcLen = src != nullptr ? src->getNumSamples() : 0;
         const int srcCh = src != nullptr ? src->getNumChannels() : 0;
         if (srcLen == 0 || srcCh == 0) { v.active = false; continue; }
@@ -476,6 +501,7 @@ bool SliceLabProcessor::loadFile (const juce::File& file, juce::String& error)
         tune.originalKey = hints.key >= 0 ? hints.key : detectKey (saved, sr);
         tune.targetBpm = tune.originalBpm;
     }
+    library[(size_t) currentProgram]->name = file.getFileNameWithoutExtension();
     publish (std::move (d), true);
     return true;
 }
@@ -891,24 +917,418 @@ int SliceLabProcessor::loadTrackFromFile (const juce::File& file, juce::String& 
 }
 
 //==============================================================================
+// Sample library
+//==============================================================================
+SliceLabProcessor::ProgramInfo SliceLabProcessor::getProgramInfo (int index) const
+{
+    ProgramInfo info;
+    if (index < 0 || index >= (int) library.size()) return info;
+    const auto& slot = *library[(size_t) index];
+    const bool live = index == currentProgram;
+    const auto& d = live ? data : slot.data;
+    const auto& t = live ? tune : slot.tune;
+    info.name = slot.name;
+    info.key = t.originalKey;
+    info.bpm = t.originalBpm;
+    info.hasAudio = d.hasAudio();
+    info.chops = d.hasAudio() ? (int) d.slices.size() : 0;
+    info.seconds = d.hasAudio() ? d.numSamples() / d.sampleRate : 0.0;
+    return info;
+}
+
+void SliceLabProcessor::timerCallback()
+{
+    applyPendingProgramChange();
+}
+
+void SliceLabProcessor::applyPendingProgramChange()
+{
+    const int p = pendingProgramChange.exchange (-1, std::memory_order_relaxed);
+    if (p >= 0 && p < (int) library.size()) selectProgram (p);
+}
+
+void SliceLabProcessor::selectProgram (int index)
+{
+    if (index < 0 || index >= (int) library.size() || index == currentProgram) return;
+    switchProgram (index);
+}
+
+void SliceLabProcessor::switchProgram (int index)
+{
+    auto& out = *library[(size_t) currentProgram];
+    auto& in = *library[(size_t) index];
+    const bool wasRendering = isRenderPending();
+    const int gen = ++renderGen;   // a render still running for the old program is dropped
+
+    {
+        const juce::SpinLock::ScopedLockType lock (dataLock);
+        // notes from the program we leave keep playing from its stored copy; notes from the one
+        // we come back to play from the live fields again
+        for (auto& v : voices)
+        {
+            if (! v.active || v.source != kEditorSource) continue;
+            if (v.program < 0) v.program = currentProgram;
+            else if (v.program == index) v.program = -1;
+        }
+        out.data = std::move (data);
+        data = std::move (in.data);
+        in.data = SampleData{};
+        out.rendered = std::move (rendered);
+        rendered = std::move (in.rendered);
+        out.renderedRatio = renderedRatio;
+        renderedRatio = rendered != nullptr ? in.renderedRatio : 1.0;
+        renderDone = gen;
+        currentProgram = index;
+    }
+
+    out.tune = tune;
+    tune = in.tune;
+    out.chop = chopSettings;
+    chopSettings = in.chop;
+    out.selectedSlice = selectedSlice;
+    selectedSlice = juce::jlimit (0, juce::jmax (0, (int) data.slices.size() - 1), in.selectedSlice);
+    std::swap (out.undo, undoStack);
+    std::swap (out.redo, redoStack);
+    undoStack.swap (in.undo);
+    redoStack.swap (in.redo);
+    in.undo.clear();
+    in.redo.clear();
+    out.renderStale = wasRendering;
+    out.encoded.reset();             // it may have been edited since it was last saved
+    out.lastUsed = ++programClock;
+    in.lastUsed = ++programClock;
+
+    if (in.renderStale || (isTuneActive() && rendered == nullptr))
+    {
+        in.renderStale = false;
+        requestRender (false);
+    }
+    trimLibraryUndo();
+    ++programSwitches;
+    ++audioRevision;
+    ++dataVersion;
+}
+
+void SliceLabProcessor::trimLibraryUndo()
+{
+    // Programs off screen keep their undo history, within a memory budget: the oldest steps
+    // of the programs used longest ago go first.
+    auto bytes = [] (const SampleData& d) { return (size_t) d.audio.getNumChannels() * (size_t) d.numSamples() * sizeof (float); };
+    size_t total = 0;
+    for (int i = 0; i < (int) library.size(); ++i)
+        if (i != currentProgram)
+            for (auto* q : { &library[(size_t) i]->undo, &library[(size_t) i]->redo })
+                for (const auto& d : *q) total += bytes (d);
+
+    while (total > kLibraryUndoBudgetBytes)
+    {
+        ProgramSlot* oldest = nullptr;
+        for (int i = 0; i < (int) library.size(); ++i)
+        {
+            auto* sl = library[(size_t) i].get();
+            if (i != currentProgram && (! sl->undo.empty() || ! sl->redo.empty())
+                && (oldest == nullptr || sl->lastUsed < oldest->lastUsed))
+                oldest = sl;
+        }
+        if (oldest == nullptr) break;
+        auto& q = ! oldest->redo.empty() ? oldest->redo : oldest->undo;
+        total -= bytes (q.front());
+        q.pop_front();
+    }
+}
+
+int SliceLabProcessor::addEmptyProgram()
+{
+    if ((int) library.size() >= kMaxLibraryPrograms) return -1;
+    auto slot = std::make_unique<ProgramSlot>();
+    slot->name = "Program " + juce::String (library.size() + 1);
+    slot->chop = chopSettings;   // new programs start with the chop settings you're using
+    {
+        const juce::SpinLock::ScopedLockType lock (dataLock);
+        library.push_back (std::move (slot));
+    }
+    switchProgram ((int) library.size() - 1);
+    return currentProgram;
+}
+
+int SliceLabProcessor::addProgramsFromFiles (const juce::Array<juce::File>& files, juce::StringArray& errors)
+{
+    int loaded = 0, firstAdded = -1;
+    for (const auto& f : files)
+    {
+        const bool useCurrent = ! data.hasAudio() && loaded == 0;
+        const int before = currentProgram;
+        if (! useCurrent && addEmptyProgram() < 0)
+        {
+            errors.add ("The library is full (" + juce::String (kMaxLibraryPrograms) + " programs)");
+            break;
+        }
+        juce::String error;
+        if (loadFile (f, error))
+        {
+            if (firstAdded < 0) firstAdded = currentProgram;
+            ++loaded;
+        }
+        else
+        {
+            errors.add (error.isNotEmpty() ? error : "Couldn't load " + f.getFileName());
+            if (! useCurrent)
+            {
+                deleteProgram (currentProgram);
+                if (before < (int) library.size()) selectProgram (before);
+            }
+        }
+    }
+    if (firstAdded >= 0) selectProgram (firstAdded);
+    return loaded;
+}
+
+int SliceLabProcessor::duplicateProgram (int index)
+{
+    if (index < 0 || index >= (int) library.size() || (int) library.size() >= kMaxLibraryPrograms) return -1;
+    const auto& src = *library[(size_t) index];
+    const bool live = index == currentProgram;
+    auto copy = std::make_unique<ProgramSlot>();
+    copy->name = src.name + " copy";
+    copy->data = live ? data : src.data;
+    copy->tune = live ? tune : src.tune;
+    copy->chop = live ? chopSettings : src.chop;
+    copy->selectedSlice = live ? selectedSlice : src.selectedSlice;
+    const bool pending = live ? isRenderPending() : src.renderStale;
+    const auto* r = live ? rendered.get() : src.rendered.get();
+    if (r != nullptr && ! pending)
+    {
+        copy->rendered = std::make_unique<juce::AudioBuffer<float>> (*r);
+        copy->renderedRatio = live ? renderedRatio : src.renderedRatio;
+    }
+    else
+    {
+        copy->renderStale = pending;
+    }
+
+    const int at = index + 1;
+    {
+        const juce::SpinLock::ScopedLockType lock (dataLock);
+        for (auto& v : voices)
+            if (v.active && v.program >= at) ++v.program;
+        library.insert (library.begin() + at, std::move (copy));
+        if (currentProgram >= at) ++currentProgram;
+    }
+    switchProgram (at);
+    return at;
+}
+
+void SliceLabProcessor::clearCurrentProgram()
+{
+    library[(size_t) currentProgram]->name = "Program " + juce::String (currentProgram + 1);
+    undoStack.clear();
+    redoStack.clear();
+    tune = {};
+    selectedSlice = 0;
+    ++programSwitches;
+    publish (SampleData{}, true);
+    requestRender (true);
+}
+
+void SliceLabProcessor::deleteProgram (int index)
+{
+    if (index < 0 || index >= (int) library.size()) return;
+    if (library.size() == 1) { clearCurrentProgram(); return; }
+    if (index == currentProgram) switchProgram (index > 0 ? index - 1 : index + 1);
+
+    std::unique_ptr<ProgramSlot> dead;
+    {
+        const juce::SpinLock::ScopedLockType lock (dataLock);
+        for (auto& v : voices)
+        {
+            if (! v.active || v.source != kEditorSource) continue;
+            if (v.program == index) v.active = false;
+            else if (v.program > index) --v.program;
+        }
+        dead = std::move (library[(size_t) index]);
+        library.erase (library.begin() + index);
+        if (currentProgram > index) --currentProgram;
+    }
+    ++dataVersion;
+    // `dead` is freed here, outside the lock
+}
+
+void SliceLabProcessor::renameProgram (int index, const juce::String& name)
+{
+    if (index < 0 || index >= (int) library.size()) return;
+    const auto n = name.trim();
+    if (n.isNotEmpty()) library[(size_t) index]->name = n.substring (0, 64);
+    ++dataVersion;
+}
+
+juce::ValueTree SliceLabProcessor::tuneToTree (const Tune& t)
+{
+    juce::ValueTree tree ("TUNE");
+    tree.setProperty ("originalBpm", t.originalBpm, nullptr);
+    tree.setProperty ("originalKey", t.originalKey, nullptr);
+    tree.setProperty ("targetBpm", t.targetBpm, nullptr);
+    tree.setProperty ("semitones", t.semitones, nullptr);
+    tree.setProperty ("preserveKey", t.preserveKey, nullptr);
+    return tree;
+}
+
+SliceLabProcessor::Tune SliceLabProcessor::tuneFromTree (const juce::ValueTree& tt)
+{
+    Tune t;
+    if (! tt.isValid()) return t;
+    t.originalBpm = tt.getProperty ("originalBpm", 0.0);
+    t.originalKey = juce::jlimit (-1, 23, (int) tt.getProperty ("originalKey", -1));
+    t.targetBpm = tt.getProperty ("targetBpm", t.originalBpm);
+    t.semitones = juce::jlimit (-kMaxSemitones, kMaxSemitones, (int) tt.getProperty ("semitones", 0));
+    t.preserveKey = tt.getProperty ("preserveKey", true);
+    return t;
+}
+
+juce::ValueTree SliceLabProcessor::chopToTree (const ChopSettings& c)
+{
+    juce::ValueTree tree ("CHOP");
+    tree.setProperty ("mode", (int) c.mode, nullptr);
+    tree.setProperty ("sensitivity", c.sensitivity, nullptr);
+    tree.setProperty ("minSliceMs", c.minSliceMs, nullptr);
+    tree.setProperty ("regions", c.regions, nullptr);
+    tree.setProperty ("bpm", c.bpm, nullptr);
+    tree.setProperty ("beatsPerSlice", c.beatsPerSlice, nullptr);
+    tree.setProperty ("snap", c.snapToZero, nullptr);
+    return tree;
+}
+
+ChopSettings SliceLabProcessor::chopFromTree (const juce::ValueTree& c)
+{
+    ChopSettings s;
+    if (! c.isValid()) return s;
+    s.mode          = (ChopMode) (int) c.getProperty ("mode", 0);
+    s.sensitivity   = c.getProperty ("sensitivity", 50.0f);
+    s.minSliceMs    = c.getProperty ("minSliceMs", 60.0f);
+    s.regions       = c.getProperty ("regions", 16);
+    s.bpm           = c.getProperty ("bpm", 90.0);
+    s.beatsPerSlice = c.getProperty ("beatsPerSlice", 1.0);
+    s.snapToZero    = c.getProperty ("snap", true);
+    return s;
+}
+
+juce::ValueTree SliceLabProcessor::programToTree (const juce::String& name, const SampleData& d, const Tune& t,
+                                                  const ChopSettings& c, int selected, juce::MemoryBlock* audioCache) const
+{
+    juce::ValueTree tree ("PROGRAM");
+    tree.setProperty ("name", name, nullptr);
+    tree.setProperty ("sampleName", d.name, nullptr);
+    tree.setProperty ("sampleRate", d.sampleRate, nullptr);
+    tree.setProperty ("selected", selected, nullptr);
+    tree.appendChild (tuneToTree (t), nullptr);
+    tree.appendChild (chopToTree (c), nullptr);
+    juce::ValueTree slicesTree ("SLICES");
+    for (const auto& s : d.slices) slicesTree.appendChild (sliceToTree (s), nullptr);
+    tree.appendChild (slicesTree, nullptr);
+
+    if (d.hasAudio())
+    {
+        juce::MemoryBlock local;
+        auto& block = audioCache != nullptr ? *audioCache : local;
+        if (block.getSize() > 0 || encodeAudio (d, block))
+            tree.setProperty ("audio", juce::var (block), nullptr);
+    }
+    return tree;
+}
+
+std::unique_ptr<SliceLabProcessor::ProgramSlot> SliceLabProcessor::programFromTree (const juce::ValueTree& tree)
+{
+    if (! tree.hasType ("PROGRAM")) return nullptr;
+    auto slot = std::make_unique<ProgramSlot>();
+    slot->name = tree.getProperty ("name", "Program").toString();
+    slot->data.name = tree.getProperty ("sampleName").toString();
+    slot->data.sampleRate = tree.getProperty ("sampleRate", 44100.0);
+    if (const auto* block = tree.getProperty ("audio").getBinaryData())
+        if (decodeAudio (*block, slot->data)) slot->encoded = *block;
+    for (const auto& st : tree.getChildWithName ("SLICES"))
+        slot->data.slices.push_back (sliceFromTree (st));
+    sanitiseSlices (slot->data.slices, slot->data.numSamples());
+    slot->tune = tuneFromTree (tree.getChildWithName ("TUNE"));
+    slot->chop = chopFromTree (tree.getChildWithName ("CHOP"));
+    slot->selectedSlice = tree.getProperty ("selected", 0);
+    // a tempo / pitch change is rendered again when the program is first shown
+    slot->renderStale = slot->data.hasAudio()
+                        && (slot->tune.semitones != 0
+                            || (slot->tune.originalBpm > 0.0 && std::abs (slot->tune.targetBpm - slot->tune.originalBpm) > 1.0e-6));
+    return slot;
+}
+
+bool SliceLabProcessor::saveLibraryToFile (const juce::File& file, juce::String& error)
+{
+    juce::ValueTree root ("SLICELAB_LIBRARY");
+    root.setProperty ("version", 1, nullptr);
+    for (int i = 0; i < (int) library.size(); ++i)
+    {
+        auto& slot = *library[(size_t) i];
+        if (i == currentProgram)
+            root.appendChild (programToTree (slot.name, data, tune, chopSettings, selectedSlice, nullptr), nullptr);
+        else
+            root.appendChild (programToTree (slot.name, slot.data, slot.tune, slot.chop, slot.selectedSlice, &slot.encoded), nullptr);
+    }
+
+    juce::TemporaryFile temp (file);
+    {
+        juce::FileOutputStream out (temp.getFile());
+        if (out.failedToOpen()) { error = "Couldn't write " + file.getFileName(); return false; }
+        root.writeToStream (out);
+    }
+    if (! temp.overwriteTargetFileWithTemporary()) { error = "Couldn't write " + file.getFileName(); return false; }
+    return true;
+}
+
+int SliceLabProcessor::loadLibraryFromFile (const juce::File& file, juce::String& error)
+{
+    juce::FileInputStream in (file);
+    if (in.failedToOpen()) { error = "Couldn't open " + file.getFileName(); return 0; }
+    const auto root = juce::ValueTree::readFromStream (in);
+    if (! root.hasType ("SLICELAB_LIBRARY")) { error = file.getFileName() + " isn't a SliceLab library"; return 0; }
+
+    std::vector<std::unique_ptr<ProgramSlot>> loaded;
+    for (const auto& pt : root)
+        if (auto slot = programFromTree (pt)) loaded.push_back (std::move (slot));
+    if (loaded.empty()) { error = file.getFileName() + " has no programs"; return 0; }
+
+    // an empty program on screen is replaced by the first one loaded
+    const bool replaceEmpty = ! data.hasAudio() && undoStack.empty();
+    const int room = kMaxLibraryPrograms - (int) library.size() + (replaceEmpty ? 1 : 0);
+    if ((int) loaded.size() > room)
+    {
+        error = "Only " + juce::String (juce::jmax (0, room)) + " of " + juce::String (loaded.size())
+                + " programs fit (the library holds " + juce::String (kMaxLibraryPrograms) + ")";
+        loaded.resize ((size_t) juce::jmax (0, room));
+    }
+    if (loaded.empty()) return 0;
+
+    const int count = (int) loaded.size();
+    const int first = (int) library.size();
+    {
+        const juce::SpinLock::ScopedLockType lock (dataLock);
+        for (auto& sl : loaded) library.push_back (std::move (sl));
+    }
+    const int emptyIndex = currentProgram;
+    switchProgram (first);
+    if (replaceEmpty) deleteProgram (emptyIndex);
+    return count;
+}
+
+//==============================================================================
 void SliceLabProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     juce::ValueTree root ("SLICELAB");
-    root.setProperty ("version", 1, nullptr);
+    root.setProperty ("version", 2, nullptr);
     root.appendChild (apvts.copyState(), nullptr);
 
+    // the program on screen, in the original (version 1) layout
     root.setProperty ("name", data.name, nullptr);
     root.setProperty ("sampleRate", data.sampleRate, nullptr);
     root.setProperty ("selected", selectedSlice, nullptr);
     root.setProperty ("padBank", padBank, nullptr);
     root.setProperty ("rootNote", getRootNote(), nullptr);
-    juce::ValueTree tuneTree ("TUNE");
-    tuneTree.setProperty ("originalBpm", tune.originalBpm, nullptr);
-    tuneTree.setProperty ("originalKey", tune.originalKey, nullptr);
-    tuneTree.setProperty ("targetBpm", tune.targetBpm, nullptr);
-    tuneTree.setProperty ("semitones", tune.semitones, nullptr);
-    tuneTree.setProperty ("preserveKey", tune.preserveKey, nullptr);
-    root.appendChild (tuneTree, nullptr);
+    root.appendChild (tuneToTree (tune), nullptr);
     root.setProperty ("viewMode", viewMode, nullptr);
     root.setProperty ("currentTrack", currentTrack, nullptr);
     root.setProperty ("selectedTrackPad", selectedTrackPad, nullptr);
@@ -916,16 +1336,7 @@ void SliceLabProcessor::getStateInformation (juce::MemoryBlock& destData)
     juce::ValueTree tracksTree ("TRACKS");
     for (const auto& t : tracks) tracksTree.appendChild (trackToTree (*t), nullptr);
     root.appendChild (tracksTree, nullptr);
-
-    juce::ValueTree chopTree ("CHOP");
-    chopTree.setProperty ("mode", (int) chopSettings.mode, nullptr);
-    chopTree.setProperty ("sensitivity", chopSettings.sensitivity, nullptr);
-    chopTree.setProperty ("minSliceMs", chopSettings.minSliceMs, nullptr);
-    chopTree.setProperty ("regions", chopSettings.regions, nullptr);
-    chopTree.setProperty ("bpm", chopSettings.bpm, nullptr);
-    chopTree.setProperty ("beatsPerSlice", chopSettings.beatsPerSlice, nullptr);
-    chopTree.setProperty ("snap", chopSettings.snapToZero, nullptr);
-    root.appendChild (chopTree, nullptr);
+    root.appendChild (chopToTree (chopSettings), nullptr);
 
     juce::ValueTree slicesTree ("SLICES");
     for (const auto& s : data.slices) slicesTree.appendChild (sliceToTree (s), nullptr);
@@ -937,6 +1348,26 @@ void SliceLabProcessor::getStateInformation (juce::MemoryBlock& destData)
         if (encodeAudio (data, audioBlock))
             root.setProperty ("audio", juce::var (audioBlock), nullptr);
     }
+
+    // the whole library; the program on screen is a placeholder (its contents are above)
+    juce::ValueTree lib ("LIBRARY");
+    lib.setProperty ("current", currentProgram, nullptr);
+    for (int i = 0; i < (int) library.size(); ++i)
+    {
+        auto& slot = *library[(size_t) i];
+        if (i == currentProgram)
+        {
+            juce::ValueTree placeholder ("PROGRAM");
+            placeholder.setProperty ("name", slot.name, nullptr);
+            placeholder.setProperty ("live", true, nullptr);
+            lib.appendChild (placeholder, nullptr);
+        }
+        else
+        {
+            lib.appendChild (programToTree (slot.name, slot.data, slot.tune, slot.chop, slot.selectedSlice, &slot.encoded), nullptr);
+        }
+    }
+    root.appendChild (lib, nullptr);
 
     juce::MemoryOutputStream mos (destData, false);
     root.writeToStream (mos);
@@ -950,27 +1381,10 @@ void SliceLabProcessor::setStateInformation (const void* bytes, int sizeInBytes)
     const auto params = root.getChildWithName (apvts.state.getType());
     if (params.isValid()) apvts.replaceState (params);
 
-    if (const auto c = root.getChildWithName ("CHOP"); c.isValid())
-    {
-        chopSettings.mode          = (ChopMode) (int) c.getProperty ("mode", 0);
-        chopSettings.sensitivity   = c.getProperty ("sensitivity", 50.0f);
-        chopSettings.minSliceMs    = c.getProperty ("minSliceMs", 60.0f);
-        chopSettings.regions       = c.getProperty ("regions", 16);
-        chopSettings.bpm           = c.getProperty ("bpm", 90.0);
-        chopSettings.beatsPerSlice = c.getProperty ("beatsPerSlice", 1.0);
-        chopSettings.snapToZero    = c.getProperty ("snap", true);
-    }
+    chopSettings = chopFromTree (root.getChildWithName ("CHOP"));
     padBank = root.getProperty ("padBank", 0);
     rootNote.store (juce::jlimit (0, 127, (int) root.getProperty ("rootNote", 36)));
-    tune = {};
-    if (const auto tt = root.getChildWithName ("TUNE"); tt.isValid())
-    {
-        tune.originalBpm = tt.getProperty ("originalBpm", 0.0);
-        tune.originalKey = juce::jlimit (-1, 23, (int) tt.getProperty ("originalKey", -1));
-        tune.targetBpm = tt.getProperty ("targetBpm", tune.originalBpm);
-        tune.semitones = juce::jlimit (-kMaxSemitones, kMaxSemitones, (int) tt.getProperty ("semitones", 0));
-        tune.preserveKey = tt.getProperty ("preserveKey", true);
-    }
+    tune = tuneFromTree (root.getChildWithName ("TUNE"));
 
     SampleData d;
     d.name = root.getProperty ("name").toString();
@@ -994,11 +1408,48 @@ void SliceLabProcessor::setStateInformation (const void* bytes, int sizeInBytes)
             t->uid = nextTrackUid++;
             loaded.push_back (std::move (t));
         }
+
+    // library (sets saved before it existed have just the one program)
+    std::vector<std::unique_ptr<ProgramSlot>> lib;
+    int current = 0;
+    if (const auto lt = root.getChildWithName ("LIBRARY"); lt.isValid())
+    {
+        for (const auto& pt : lt)
+        {
+            if (lib.size() >= (size_t) kMaxLibraryPrograms) break;
+            if ((bool) pt.getProperty ("live", false))
+            {
+                current = (int) lib.size();
+                auto slot = std::make_unique<ProgramSlot>();
+                slot->name = pt.getProperty ("name", "Program").toString();
+                lib.push_back (std::move (slot));
+            }
+            else if (auto slot = programFromTree (pt))
+            {
+                lib.push_back (std::move (slot));
+            }
+        }
+    }
+    if (lib.empty() || current >= (int) lib.size())
+    {
+        lib.clear();
+        auto slot = std::make_unique<ProgramSlot>();
+        slot->name = d.name.isNotEmpty() ? juce::File::createFileWithoutCheckingPath ("/" + d.name).getFileNameWithoutExtension()
+                                         : juce::String ("Program 1");
+        lib.push_back (std::move (slot));
+        current = 0;
+    }
+
     {
         const juce::SpinLock::ScopedLockType lock (dataLock);
+        for (auto& v : voices) v.active = false;   // nothing may play from the old library
         std::swap (tracks, loaded);
+        std::swap (library, lib);
+        currentProgram = current;
     }
+    ++programSwitches;
     loaded.clear();
+    lib.clear();
     viewMode = juce::jlimit (0, 1, (int) root.getProperty ("viewMode", 0));
     currentTrack = juce::jlimit (0, juce::jmax (0, (int) tracks.size() - 1), (int) root.getProperty ("currentTrack", 0));
     selectedTrackPad = juce::jlimit (0, Track::numPads - 1, (int) root.getProperty ("selectedTrackPad", 0));

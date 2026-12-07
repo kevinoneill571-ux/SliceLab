@@ -12,7 +12,8 @@
 #include <functional>
 #include <memory>
 
-class SliceLabProcessor : public juce::AudioProcessor
+class SliceLabProcessor : public juce::AudioProcessor,
+                          private juce::Timer
 {
 public:
     static constexpr int kMaxVoices = 32;
@@ -161,6 +162,49 @@ public:
     static constexpr const char* kTrackFileExtension = ".slicetrack";
 
     //==============================================================================
+    // Sample library (like MPC programs). Each program is one sample with its own chops,
+    // pad settings, key / tempo / pitch, chop settings and undo history. The program on
+    // screen is the sample editor: it's what the pads show and what MIDI plays (on channels
+    // no track uses). Switching is instant; notes still sounding from the old program ring out.
+
+    static constexpr int kMaxLibraryPrograms = 128;
+    static constexpr const char* kLibraryFileExtension = ".slicelib";
+
+    struct ProgramInfo
+    {
+        juce::String name;
+        slicelab::KeyId key = -1;   // original key
+        double bpm = 0.0;           // original BPM (0 = unknown)
+        int chops = 0;
+        double seconds = 0.0;
+        bool hasAudio = false;
+    };
+
+    int getNumLibraryPrograms() const noexcept { return (int) library.size(); }
+    /** Changes every time a different program comes on screen (even at the same index). */
+    int getProgramSwitchCount() const noexcept { return programSwitches; }
+    int getCurrentProgramIndex() const noexcept { return currentProgram; }
+    ProgramInfo getProgramInfo (int index) const;
+
+    void selectProgram (int index);
+    /** Appends an empty program and shows it. Returns its index, or -1 when the library is full. */
+    int  addEmptyProgram();
+    /** Each file becomes a new program (the first one fills the current program if it's empty).
+        Shows the first one added. Returns how many loaded; problems go in `errors`. */
+    int  addProgramsFromFiles (const juce::Array<juce::File>& files, juce::StringArray& errors);
+    /** Copies a program (without its undo history) right after it and shows the copy. */
+    int  duplicateProgram (int index);
+    /** Removes a program. The last one left is emptied instead. */
+    void deleteProgram (int index);
+    void renameProgram (int index, const juce::String& name);
+    /** Shows the program a MIDI program change asked for (called by a timer every 20 ms). */
+    void applyPendingProgramChange();
+
+    /** The whole library in one file, to reuse in other Live sets. Opening one adds its programs. */
+    bool saveLibraryToFile (const juce::File& file, juce::String& error);
+    int  loadLibraryFromFile (const juce::File& file, juce::String& error);
+
+    //==============================================================================
     // On-screen pads and buttons trigger sounds through this queue (not MIDI), so they always
     // play exactly the source they show, whatever the MIDI channel routing is.
     void uiNoteOn (int source, int index, float velocity);
@@ -207,6 +251,24 @@ private:
         float choke = 1.0f;            // fast fade when choked / stolen
         bool choking = false;
         uint64_t age = 0;
+        int program = -1;              // editor voices: library program it plays from after a switch (-1 = the one on screen)
+    };
+
+    /** A library program that isn't on screen. The one on screen keeps only its name here:
+        its sample, tune, render and undo live in the processor's own fields. */
+    struct ProgramSlot
+    {
+        juce::String name;
+        slicelab::SampleData data;
+        Tune tune;
+        slicelab::ChopSettings chop;
+        std::unique_ptr<juce::AudioBuffer<float>> rendered;
+        double renderedRatio = 1.0;
+        bool renderStale = false;               // tune changed while its render was still running
+        std::deque<slicelab::SampleData> undo, redo;
+        int selectedSlice = 0;
+        uint64_t lastUsed = 0;
+        juce::MemoryBlock encoded;              // compressed audio cache for saving
     };
 
     struct UiEvent { int source = -1, index = 0; float velocity = 0.0f; bool on = true; };
@@ -218,6 +280,18 @@ private:
     void renderVoices (juce::AudioBuffer<float>& out, int startSample, int numSamples);
     const slicelab::SampleData* sourceData (int source) const noexcept;
     const juce::AudioBuffer<float>* sourceAudio (int source) const noexcept;
+    const juce::AudioBuffer<float>* voiceAudio (const Voice&) const noexcept;
+    void timerCallback() override;
+    void switchProgram (int index);
+    void trimLibraryUndo();
+    void clearCurrentProgram();
+    juce::ValueTree programToTree (const juce::String& name, const slicelab::SampleData&, const Tune&,
+                                   const slicelab::ChopSettings&, int selected, juce::MemoryBlock* audioCache) const;
+    std::unique_ptr<ProgramSlot> programFromTree (const juce::ValueTree&);
+    static juce::ValueTree tuneToTree (const Tune&);
+    static Tune tuneFromTree (const juce::ValueTree&);
+    static juce::ValueTree chopToTree (const slicelab::ChopSettings&);
+    static slicelab::ChopSettings chopFromTree (const juce::ValueTree&);
     void requestRender (bool audioChanged);
     void analyseSample (const juce::String& fileName);
     void publish (slicelab::SampleData&& newData, bool killVoices);
@@ -229,6 +303,12 @@ private:
 
     slicelab::SampleData data;
     std::vector<std::unique_ptr<slicelab::Track>> tracks;
+    std::vector<std::unique_ptr<ProgramSlot>> library;   // changed under dataLock (voices read old programs)
+    int currentProgram = 0;
+    int programSwitches = 0;
+    uint64_t programClock = 0;
+    std::atomic<int> pendingProgramChange { -1 };        // MIDI program change, applied on the message thread
+    static constexpr size_t kLibraryUndoBudgetBytes = (size_t) 768 * 1024 * 1024;
     juce::SpinLock dataLock;
     std::atomic<int> dataVersion { 0 };
     std::atomic<int> audioRevision { 0 };

@@ -784,6 +784,198 @@ int main()
         tmp.deleteFile();
     }
 
+
+    std::cout << "Sample library\n";
+    {
+        // three tones written to disk, as if picked with Add samples
+        auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("slicelab_lib_test");
+        dir.deleteRecursively();
+        dir.createDirectory();
+        auto writeTone = [&] (const juce::String& name, double freq, double seconds)
+        {
+            auto f = dir.getChildFile (name);
+            auto buf = makeSine (freq, (int) (seconds * SR));
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> os = std::make_unique<juce::FileOutputStream> (f);
+            auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions{}.withSampleRate (SR).withNumChannels (1).withBitsPerSample (24));
+            w->writeFromAudioSampleBuffer (buf, 0, buf.getNumSamples());
+            return f;
+        };
+        juce::Array<juce::File> files { writeTone ("Low 90 Am.wav", 220.0, 4.0), writeTone ("Mid.wav", 330.0, 3.0),
+                                        writeTone ("High.wav", 440.0, 2.0) };
+
+        SliceLabProcessor lp;
+        lp.prepareToPlay (SR, 512);
+        juce::AudioBuffer<float> out (2, 512);
+        auto run = [&] (juce::MidiBuffer m, int blocks, juce::AudioBuffer<float>* capture = nullptr)
+        {
+            for (int b = 0; b < blocks; ++b)
+            {
+                lp.processBlock (out, m);
+                m.clear();
+                if (capture != nullptr)
+                {
+                    const int at = capture->getNumSamples();
+                    capture->setSize (1, at + 512, true);
+                    capture->copyFrom (0, at, out, 0, 0, 512);
+                }
+            }
+        };
+
+        CHECK (lp.getNumLibraryPrograms() == 1 && ! lp.getProgramInfo (0).hasAudio, "starts with one empty program");
+
+        juce::StringArray errs;
+        const int added = lp.addProgramsFromFiles (files, errs);
+        CHECK (added == 3 && errs.isEmpty() && lp.getNumLibraryPrograms() == 3,
+               "Add samples: 3 files -> 3 programs (the first fills the empty one)");
+        CHECK (lp.getCurrentProgramIndex() == 0, "shows the first sample added");
+        CHECK (lp.getProgramInfo (0).name == "Low 90 Am" && lp.getProgramInfo (2).name == "High",
+               "programs are named after their files");
+        CHECK (lp.getProgramInfo (0).key == makeKey (9, true) && std::abs (lp.getProgramInfo (0).bpm - 90.0) < 0.01,
+               "each program has its own key and BPM");
+
+        ChopSettings r8; r8.mode = ChopMode::regions; r8.regions = 8; r8.snapToZero = false;
+        lp.chop (r8);
+        lp.setSemitones (3);
+        lp.waitForRender (10000);
+        lp.selectProgram (1);
+        CHECK (lp.getData().numSamples() == (int) (3.0 * SR) && lp.getTune().semitones == 0,
+               "switching shows the other sample, with its own pitch");
+        ChopSettings r4 = r8; r4.regions = 4;
+        lp.chop (r4);
+        CHECK (lp.getProgramInfo (0).chops == 8 && lp.getProgramInfo (1).chops == 4, "each program keeps its own chops");
+
+        // MIDI plays the program on screen
+        {
+            juce::AudioBuffer<float> cap (1, 0);
+            juce::MidiBuffer m; m.addEvent (juce::MidiMessage::noteOn (1, 36, 1.0f), 0);
+            run (m, 20, &cap);
+            const double f = medianFreq (cap, 2000, cap.getNumSamples() - 1000);
+            CHECK (std::abs (f - 330.0) < 3.0, "MIDI note plays the program on screen (" + juce::String (f, 1).toStdString() + " Hz)");
+            run ({}, 400);
+        }
+
+        lp.selectProgram (0);
+        CHECK (lp.getProgramInfo (0).chops == 8 && lp.chopSettings.regions == 8 && lp.getTune().semitones == 3,
+               "coming back restores its chops, chop settings and pitch");
+        CHECK (lp.canUndo(), "and its undo history");
+        CHECK (! lp.isRenderPending() || lp.waitForRender (10000), "its pitch render is ready");
+
+        // a note from the old program rings out after a switch
+        {
+            juce::MidiBuffer m; m.addEvent (juce::MidiMessage::noteOn (1, 36, 1.0f), 0);
+            run (m, 4);
+            lp.selectProgram (2);
+            juce::AudioBuffer<float> cap (1, 0);
+            run ({}, 20, &cap);
+            const double f = medianFreq (cap, 500, cap.getNumSamples() - 500);
+            const double expected = 220.0 * std::pow (2.0, 3.0 / 12.0);
+            CHECK (cap.getMagnitude (0, 0, cap.getNumSamples()) > 0.1 && std::abs (f - expected) < 4.0,
+                   "a note still playing keeps playing the old program after a switch ("
+                       + juce::String (f, 1).toStdString() + " Hz)");
+            run ({}, 600);
+        }
+
+        // MIDI program change
+        {
+            juce::MidiBuffer m; m.addEvent (juce::MidiMessage::programChange (1, 1), 0);
+            run (m, 1);
+            lp.applyPendingProgramChange();
+            CHECK (lp.getCurrentProgramIndex() == 1, "MIDI program change 2 shows program 2");
+            juce::MidiBuffer bad; bad.addEvent (juce::MidiMessage::programChange (1, 50), 0);
+            run (bad, 1);
+            lp.applyPendingProgramChange();
+            CHECK (lp.getCurrentProgramIndex() == 1, "a program change past the end is ignored");
+        }
+
+        // duplicate, rename, delete
+        const int dup = lp.duplicateProgram (1);
+        CHECK (dup == 2 && lp.getNumLibraryPrograms() == 4 && lp.getProgramInfo (2).name == "Mid copy"
+                   && lp.getProgramInfo (2).chops == 4 && lp.getCurrentProgramIndex() == 2,
+               "Duplicate copies the program right after it and shows the copy");
+        lp.renameProgram (2, "  Mid chops  ");
+        CHECK (lp.getProgramInfo (2).name == "Mid chops", "Rename");
+        lp.deleteProgram (2);
+        CHECK (lp.getNumLibraryPrograms() == 3 && lp.getCurrentProgramIndex() == 1 && lp.getProgramInfo (1).name == "Mid",
+               "Delete removes it and shows the one before");
+
+        // saved in the Live set
+        lp.selectProgram (2);
+        juce::MemoryBlock state;
+        lp.getStateInformation (state);
+        {
+            SliceLabProcessor rp;
+            rp.setStateInformation (state.getData(), (int) state.getSize());
+            CHECK (rp.getNumLibraryPrograms() == 3 && rp.getCurrentProgramIndex() == 2,
+                   "Live set: all programs come back, on the same program");
+            CHECK (rp.getProgramInfo (0).chops == 8 && rp.getProgramInfo (1).chops == 4
+                       && rp.getProgramInfo (0).name == "Low 90 Am" && rp.getData().numSamples() == (int) (2.0 * SR),
+                   "Live set: each program's sample, chops and name");
+            rp.selectProgram (0);
+            CHECK (rp.getTune().semitones == 3 && rp.chopSettings.regions == 8 && rp.getData().numSamples() == (int) (4.0 * SR),
+                   "Live set: each program's pitch and chop settings");
+            CHECK (rp.waitForRender (10000) && rp.isTuneActive(), "Live set: its pitch is rendered when shown");
+        }
+        {
+            // sets saved before the library existed load as one program
+            auto tree = juce::ValueTree::readFromData (state.getData(), state.getSize());
+            tree.removeChild (tree.getChildWithName ("LIBRARY"), nullptr);
+            juce::MemoryBlock old;
+            { juce::MemoryOutputStream mos (old, false); tree.writeToStream (mos); }
+            SliceLabProcessor op;
+            op.setStateInformation (old.getData(), (int) old.getSize());
+            CHECK (op.getNumLibraryPrograms() == 1 && op.getProgramInfo (0).name == "High" && op.getData().hasAudio(),
+                   "older Live sets load as a one-program library");
+        }
+
+        // library files
+        {
+            auto libFile = dir.getChildFile ("My library.slicelib");
+            juce::String err;
+            CHECK (lp.saveLibraryToFile (libFile, err) && libFile.getSize() > 1000, "Save library writes a .slicelib file");
+            SliceLabProcessor np;
+            const int n = np.loadLibraryFromFile (libFile, err);
+            CHECK (n == 3 && np.getNumLibraryPrograms() == 3 && np.getProgramInfo (0).chops == 8,
+                   "Open library fills a new plugin with the 3 programs");
+            const int n2 = np.loadLibraryFromFile (libFile, err);
+            CHECK (n2 == 3 && np.getNumLibraryPrograms() == 6, "opening it again adds them after the others");
+        }
+
+        // deleting the last program empties it
+        {
+            SliceLabProcessor one;
+            juce::StringArray e2;
+            one.addProgramsFromFiles ({ files[1] }, e2);
+            one.deleteProgram (0);
+            CHECK (one.getNumLibraryPrograms() == 1 && ! one.getData().hasAudio(), "deleting the only program empties it");
+        }
+
+        if (auto snapshotPath = juce::SystemStats::getEnvironmentVariable ("SLICELAB_SNAPSHOT", {}); snapshotPath.isNotEmpty())
+        {
+            lp.selectProgram (0);
+            std::unique_ptr<juce::AudioProcessorEditor> ed (lp.createEditor());
+            ed->setSize (1100, 880);
+            auto snap = [&] (const juce::String& suffix)
+            {
+                const auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+                juce::File f (snapshotPath + suffix + ".png");
+                f.deleteFile();
+                juce::FileOutputStream fos (f);
+                juce::PNGImageFormat().writeImageToStream (img, fos);
+                std::cout << "  wrote snapshot " << f.getFullPathName() << "\n";
+            };
+            snap ("_program");
+            for (auto* c : ed->getChildren())
+                if (auto* b = dynamic_cast<juce::TextButton*> (c); b != nullptr && b->getButtonText() == "Library")
+                {
+                    b->setToggleState (true, juce::dontSendNotification);
+                    if (b->onClick) b->onClick();
+                }
+            snap ("_library");
+        }
+        dir.deleteRecursively();
+    }
+
     std::cout << (failures == 0 ? "\nALL PASSED\n" : "\nFAILURES: " + std::to_string (failures) + "\n");
     return failures == 0 ? 0 : 1;
 }

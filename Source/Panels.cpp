@@ -107,7 +107,12 @@ ChopPanel::ChopPanel (SliceLabProcessor& p, WaveformView& w) : proc (p), wave (w
     };
     addAndMakeVisible (clear);
 
-    // restore remembered settings
+    loadSettings();
+}
+
+void ChopPanel::loadSettings()
+{
+    // the remembered settings (each library program has its own)
     const auto& cs = proc.chopSettings;
     mode.setSelected (segmentForMode (cs.mode));
     sensitivity.setValue (cs.sensitivity);

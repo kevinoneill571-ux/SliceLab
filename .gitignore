@@ -3,3 +3,4 @@
 /.tools/
 *.log
 .DS_Store
+/test-samples/

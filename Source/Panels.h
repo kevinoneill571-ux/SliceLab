@@ -14,6 +14,7 @@ public:
     ChopPanel (SliceLabProcessor&, WaveformView&);
     void resized() override;
     void refresh();
+    void loadSettings();   // shows proc.chopSettings without re-chopping
     StatusFn onStatus;
 
 private:

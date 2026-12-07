@@ -37,7 +37,8 @@ set(SLICELAB_ALL_SOURCES
     Source/Widgets.cpp
     Source/Panels.cpp
     Source/TrackView.cpp
-    Source/TuneStrip.cpp)
+    Source/TuneStrip.cpp
+    Source/LibraryPanel.cpp)
 
 target_sources(SliceLab PRIVATE ${SLICELAB_ALL_SOURCES})
 
