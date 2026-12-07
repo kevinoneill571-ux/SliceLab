@@ -132,11 +132,22 @@ no pads on screen, but your controller's pads play it.
 The **DRUMS** page is a drum machine in the style of the classic analog drum machines. Its sounds are
 synthesised, not samples. It fills the whole window, like the Bass page.
 
+Each voice is a model of the original analog circuit, built from its service manual's parts values (the
+resonant filters each drum rings in, the trigger pulse networks, envelopes and output filters) and checked
+against the manual's tuning table for pitch, decay and level. The kick's circuit is simulated in full: its
+pitch jumps up for the first few milliseconds of a hit and, on loud hits, sighs down as it rings. The filters
+keep ringing between hits, as the circuit does, so fast repeats don't restart from silence.
+
 - **Voices**: Kick, Snare, Low / Mid / Hi tom, Rim shot, Clap, Cowbell, Cymbal, Open hat and Closed hat.
   Each has its own knobs (Level, Tune, Tone, Decay, Snappy or Length, as the voice has them). The toms switch to
   **congas**, the rim shot to **claves** and the clap to **maracas**. The closed hat cuts off the open hat.
+  The original's own knobs work as they did: the kick's Tone and Decay, the snare's Tone (how much of its upper
+  drum) and Snappy, the toms' tuning, the cymbal's Tone and Decay, the open hat's Decay. The extras are tuned to
+  leave the original sound at 12 o'clock: Tune on the kick and snare, Tone on the hats.
 - **Click a voice's name** to hear it and to show its steps in the step row at the bottom.
-- **Accent** makes hits louder by its Level: steps on the Accent lane, and notes played with velocity 110 or more.
+- **Accent** makes the trigger pulse taller, as on the original (a normal hit is 4 V, Accent at full makes it
+  14 V): steps on the Accent lane, and notes played with velocity 110 or more. Accented hits are louder, and the
+  kick's attack and pitch sigh get stronger.
   **Volume** is the level of all the drums.
 - **Send** puts a voice through the **FX bus**: the **Wave Designer** (Attack adds or takes away punch, Sustain
   makes the ring longer or shorter; 12 o'clock leaves it alone), then a **Filter** (low-pass or high-pass, with
@@ -281,7 +292,7 @@ ditto "$A/AU/SliceLab.component" ~/Library/Audio/Plug-Ins/Components/SliceLab.co
 - `Source/SampleOps.*`: destructive edits, WSOLA time-stretch, pitch shift
 - `Source/SampleModel.*`: slice and track data, slice remapping after edits, zero-crossing snap
 - `Source/BassSynth.*`: the Bass page's mono synth and its effects; `BassPresets.*`: factory and user presets
-- `Source/DrumSynth.*`: the Drums page's 11 synthesised voices, accent and FX bus (Wave Designer, filter)
+- `Source/DrumSynth.*`: the Drums page's 11 voices (circuit models; the parts are listed in the code), accent and FX bus (Wave Designer, filter)
 - `Source/Sequencer.*`: patterns, lanes and steps, and the engine that plays them in time with Live
 - `Source/StemExport.*`: stem export (offline pattern render, recording from Live, WAV files); `ExportPanel.*`: its panel
 - `Source/PluginProcessor.*`: 32-voice slice sampler, MIDI-channel routing to tracks, undo, state save/load, `.slicetrack` files

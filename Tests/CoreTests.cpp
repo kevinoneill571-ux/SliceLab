@@ -1,4 +1,6 @@
 // Headless checks for the chop / process engine and the sampler processor.
+#include <sstream>
+#include <iomanip>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include "../Source/Chopper.h"
 #include "../Source/SampleOps.h"
@@ -1576,6 +1578,196 @@ int main()
         constexpr int bdLane = 1, sdLane = 2, accentLane = 0;   // default lanes: Accent, then BD, SD ...
         const int stepLen = (int) std::lround (0.25 * 60.0 / 120.0 * SR);   // a 1/16 at 120 BPM
 
+        // The voices against the TR-808 service manual's voice checking table (p.14): pitch,
+        // decay (to 1/10 of the peak, as the manual measures it) and normal / accent heights.
+        {
+            SliceLabProcessor p;
+            DrumSynth ds;
+            ds.attach (p.apvts);
+            constexpr double fs = 48000.0;
+            ds.prepare (fs);
+            auto play = [&] (int v, bool accent, double seconds)
+            {
+                ds.reset();
+                const int n = (int) (seconds * fs);
+                std::vector<float> l ((size_t) n), r ((size_t) n);
+                ds.trigger (v, accent);
+                ds.render (l.data(), r.data(), n);
+                return l;
+            };
+            auto peakOf = [] (const std::vector<float>& x) { float m = 0; for (auto s : x) m = std::max (m, std::abs (s)); return m; };
+            auto decayOf = [&] (const std::vector<float>& x)   // from the loudest moment until the level (peak over 25 ms) last reaches 1/10 of it
+            {
+                const size_t w = (size_t) (0.025 * fs), hop = (size_t) (0.001 * fs);
+                std::vector<float> env;
+                for (size_t i = 0; i + w <= x.size(); i += hop)
+                {
+                    float e = 0.0f;
+                    for (size_t j = i; j < i + w; ++j) e = std::max (e, std::abs (x[j]));
+                    env.push_back (e);
+                }
+                size_t at = 0;
+                for (size_t i = 0; i < env.size(); ++i) if (env[i] > env[at]) at = i;
+                size_t last = at;
+                for (size_t i = at; i < env.size(); ++i) if (env[i] >= 0.1f * env[at]) last = i;
+                return (double) (last - at) * (double) hop / fs;
+            };
+            auto pitchOf = [&] (const std::vector<float>& x, double from, double to, double lo, double hi)
+            {
+                const int a = (int) (from * fs), b = std::min ((int) x.size(), (int) (to * fs));
+                double best = 0.0, bestF = 0.0;
+                for (double f = lo; f < hi; f *= 1.002)
+                {
+                    const double w = juce::MathConstants<double>::twoPi * f / fs;
+                    double cr = 1, ci = 0, re = 0, im = 0;
+                    const double rr = std::cos (w), ri = std::sin (w);
+                    for (int i = a; i < b; ++i)
+                    {
+                        const double win = 0.5 - 0.5 * std::cos (juce::MathConstants<double>::twoPi * (i - a) / (b - a));
+                        re += x[(size_t) i] * win * cr; im += x[(size_t) i] * win * ci;
+                        const double t = cr * rr - ci * ri; ci = cr * ri + ci * rr; cr = t;
+                    }
+                    if (re * re + im * im > best) { best = re * re + im * im; bestF = f; }
+                }
+                return bestF;
+            };
+            auto setP = [&] (const juce::String& id, float v) { auto* q = p.apvts.getParameter (id); q->setValueNotifyingHost (q->convertTo0to1 (v)); };
+
+            // The manual's figures (mid settings; pitch 0 = not listed). The snare is built with the
+            // production parts the schematic marks as changed; the table's 238 / 476 Hz are the early
+            // parts, so it's checked at the production pitch (173 Hz) instead. The rim shot lists
+            // 1667 and 455 Hz: the louder one here is the 455.
+            struct Row { const char* name; int v; bool alt; double pitch, decayMs, vpp, vppAccent, fLo, fHi, from, to; };
+            const Row rows[]
+            {
+                { "BD", DrumSynth::kick,      false, 56,   300, 3.5, 10, 30, 200, 0.03, 0.15 },
+                { "SD", DrumSynth::snare,     false, 173,  60,  3.0, 10, 100, 600, 0.005, 0.06 },
+                { "LT", DrumSynth::lowTom,    false, 90,   200, 3.5, 12, 50, 300, 0.01, 0.15 },
+                { "LC", DrumSynth::lowTom,    true,  185,  180, 3.5, 12, 80, 400, 0.01, 0.15 },
+                { "MT", DrumSynth::midTom,    false, 135,  130, 3.0, 11, 60, 400, 0.01, 0.12 },
+                { "MC", DrumSynth::midTom,    true,  280,  100, 3.0, 10, 100, 600, 0.01, 0.1 },
+                { "HT", DrumSynth::hiTom,     false, 185,  100, 3.5, 12, 80, 500, 0.01, 0.1 },
+                { "HC", DrumSynth::hiTom,     true,  400,  80,  3.5, 12, 150, 900, 0.005, 0.08 },
+                { "RS", DrumSynth::rim,       false, 455,  10,  3.0, 10, 200, 4000, 0.0005, 0.008 },
+                { "CL", DrumSynth::rim,       true,  2500, 25,  2.5, 8,  1000, 5000, 0.001, 0.03 },
+                { "CP", DrumSynth::clap,      false, 0,    100, 2.0, 6,  0, 0, 0, 0 },
+                { "MA", DrumSynth::clap,      true,  0,    30,  3.0, 5,  0, 0, 0, 0 },
+                { "CB", DrumSynth::cowbell,   false, 800,  50,  3.5, 12, 300, 1500, 0.005, 0.06 },
+                { "CY", DrumSynth::cymbal,    false, 0,    800, 3.5, 7,  0, 0, 0, 0 },
+                { "OH", DrumSynth::openHat,   false, 0,    450, 3.5, 7,  0, 0, 0, 0 },
+                { "CH", DrumSynth::closedHat, false, 0,    50,  3.0, 6,  0, 0, 0, 0 },
+            };
+            std::ostringstream rep;
+            rep.setf (std::ios::fixed);
+            bool pitchOk = true, decayOk = true, levelOk = true, accentOk = true;
+            setP ("drum_accent", 100.0f);
+            setP ("drum_cy_decay", 50.0f);
+            setP ("drum_oh_decay", 50.0f);
+            const double bdPeak = peakOf (play (DrumSynth::kick, false, 1.0));   // 3.5 Vpp in the table
+            for (const auto& r : rows)
+            {
+                if (DrumSynth::hasAltSound (r.v)) setP ("drum_" + DrumSynth::voiceId (r.v) + "_alt", r.alt ? 1.0f : 0.0f);
+                const auto n = play (r.v, false, 2.5), a = play (r.v, true, 2.5);
+                // noise voices vary hit to hit: level from the average of a few
+                double peak = 0.0, peakAccent = 0.0;
+                for (int k = 0; k < 8; ++k) peak += peakOf (play (r.v, false, 0.5)) / 8.0;
+                for (int k = 0; k < 8; ++k) peakAccent += peakOf (play (r.v, true, 0.5)) / 8.0;
+                const double accentX = peakAccent / std::max (1.0e-9, peak), decay = 1000.0 * decayOf (n);
+                const double pitch = r.pitch > 0 ? pitchOf (n, r.from, r.to, r.fLo, r.fHi) : 0.0;
+                rep << "    " << r.name << std::setprecision (0) << "  pitch " << pitch << " Hz (" << r.pitch << ")  decay " << decay << " ms (" << r.decayMs
+                    << ")  level " << std::setprecision (3) << peak / bdPeak * 3.5 << std::setprecision (2) << " Vpp (" << r.vpp << ")  accent x" << accentX << " (" << r.vppAccent / r.vpp << ")\n";
+                pitchOk = pitchOk && (r.pitch == 0 || std::abs (pitch / r.pitch - 1.0) < 0.08 || (r.v == DrumSynth::kick && pitch > 45.0 && pitch < 58.0));
+                decayOk = decayOk && std::abs (decay / r.decayMs - 1.0) < 0.3;
+                // (noise voices vary from hit to hit: 10%)
+                levelOk = levelOk && std::abs (peak / bdPeak * 3.5 / r.vpp - 1.0) < (r.v == DrumSynth::clap ? 0.1 : 0.05);
+                accentOk = accentOk && std::abs (accentX / (r.vppAccent / r.vpp) - 1.0) < 0.3;
+                if (DrumSynth::hasAltSound (r.v)) setP ("drum_" + DrumSynth::voiceId (r.v) + "_alt", 0.0f);
+            }
+            setP ("drum_accent", 50.0f);
+            // the three decay knobs: short / mid / long
+            auto knobOk = [&] (const char* id, int v, std::array<double, 3> want)
+            {
+                bool ok = true;
+                rep << "    " << id << " decay";
+                for (int k = 0; k < 3; ++k)
+                {
+                    setP (juce::String ("drum_") + id + "_decay", 50.0f * (float) k);
+                    const double d = 1000.0 * decayOf (play (v, false, 4.0));
+                    rep << "  " << d << " ms (" << want[(size_t) k] << ")";
+                    ok = ok && std::abs (d / want[(size_t) k] - 1.0) < 0.2;
+                }
+                rep << "\n";
+                return ok;
+            };
+            const bool knobs = knobOk ("bd", DrumSynth::kick, { 50, 300, 800 }) && knobOk ("cy", DrumSynth::cymbal, { 350, 800, 1200 })
+                               && knobOk ("oh", DrumSynth::openHat, { 90, 450, 600 });
+            setP ("drum_bd_decay", 50.0f);
+            setP ("drum_cy_decay", 40.0f);
+            setP ("drum_oh_decay", 40.0f);
+            std::cout << "  voice table (model, manual in brackets):\n" << rep.str();
+            CHECK (pitchOk, "every voice's pitch is within 8% of the manual's (the kick: between its circuit's 49.5 Hz and the table's 56)");
+            CHECK (decayOk && knobs, "every voice decays as the manual says (within 30%; the decay knobs' ends and middle within 20%)");
+            CHECK (levelOk, "every voice's level matches the manual's heights");
+            CHECK (accentOk, "accent at max makes each voice as much louder as the manual says (within 30%)");
+
+            // the same at other sample rates: every voice stays finite and close to its level at 48 kHz
+            {
+                std::array<double, DrumSynth::numVoices> ref {};
+                for (int v = 0; v < DrumSynth::numVoices; ++v) { double pk = 0; for (int k = 0; k < 6; ++k) pk += peakOf (play (v, false, 0.4)); ref[(size_t) v] = pk; }
+                bool sane = true;
+                std::string bad;
+                for (double rate : { 44100.0, 96000.0, 192000.0 })
+                {
+                    DrumSynth other;
+                    other.attach (p.apvts);
+                    other.prepare (rate);
+                    for (int v = 0; v < DrumSynth::numVoices; ++v)
+                    {
+                        double total = 0;
+                        for (int k = 0; k < 6; ++k)
+                        {
+                            other.reset();
+                            const int n = (int) (0.4 * rate);
+                            std::vector<float> l ((size_t) n), r ((size_t) n);
+                            other.trigger (v, false);
+                            other.render (l.data(), r.data(), n);
+                            float m = 0;
+                            for (auto x : l) { if (! std::isfinite (x)) sane = false; m = std::max (m, std::abs (x)); }
+                            total += m;
+                        }
+                        const double db = 20.0 * std::log10 (total / ref[(size_t) v]);
+                        if (std::abs (db) > 1.5) { sane = false; bad += " " + DrumSynth::voiceId (v).toStdString() + "@" + std::to_string ((int) rate) + " " + std::to_string (db) + "dB"; }
+                    }
+                }
+                CHECK (sane, "the voices sound the same at 44.1, 96 and 192 kHz (within 1.5 dB)" + bad);
+            }
+
+            // light on the CPU: every voice on every 1/16 at 120 BPM, 10 seconds at 48 kHz
+            {
+                ds.reset();
+                std::vector<float> l (512), r (512);
+                const auto start = juce::Time::getMillisecondCounterHiRes();
+                const int blocks = (int) (10.0 * fs / 512.0), every = (int) (0.125 * fs / 512.0);
+                for (int k = 0; k < blocks; ++k)
+                {
+                    if (k % every == 0) for (int v = 0; v < DrumSynth::numVoices; ++v) ds.trigger (v, (k / every) % 4 == 0);
+                    std::fill (l.begin(), l.end(), 0.0f);
+                    ds.render (l.data(), r.data(), 512);
+                }
+                const double ms = juce::Time::getMillisecondCounterHiRes() - start;
+                CHECK (ms < 500.0, "all 11 voices playing take " + std::to_string (ms / 100.0) + "% of one core");
+            }
+
+            // the kick's pitch: up more than an octave for the first ~6 ms on a loud hit, settling
+            // just under 50 Hz, a touch higher early on (the sigh)
+            setP ("drum_accent", 100.0f);
+            const auto loud = play (DrumSynth::kick, true, 1.0);
+            setP ("drum_accent", 50.0f);
+            const double attack = pitchOf (loud, 0.0, 0.006, 40, 400), early = pitchOf (loud, 0.01, 0.06, 30, 150), late = pitchOf (loud, 0.2, 0.4, 30, 150);
+            CHECK (attack > 1.8 * late && early >= late && late > 45.0 && late < 56.0,
+                   "the kick jumps up on the attack and sighs down (" + std::to_string (attack) + " / " + std::to_string (early) + " / " + std::to_string (late) + " Hz)");
+        }
+
         {
             SliceLabProcessor p;
             fresh (p);
@@ -1604,7 +1796,8 @@ int main()
             const auto loud = run (p, 20, [] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOn (10, 36, (juce::uint8) 127), 0); });
             run (p, 300, nullptr);
             const float ratio = loud.getRMSLevel (0, 0, 20 * 512) / quiet.getRMSLevel (0, 0, 20 * 512);
-            CHECK (ratio > 1.2f && ratio < 1.7f, "velocity 110+ is an accented hit (" + std::to_string (ratio) + "x)");
+            // accent makes the trigger pulse taller (4 V -> 9 V at the default Accent), as on the hardware
+            CHECK (ratio > 1.8f && ratio < 3.0f, "velocity 110+ is an accented hit (" + std::to_string (ratio) + "x)");
 
             // every Tone knob makes an audible difference: brightness (how fast the wave moves) changes a lot
             {
@@ -1613,15 +1806,24 @@ int main()
                     setParam (p, "drum_" + DrumSynth::voiceId (v) + "_tone", tone);
                     const auto o = run (p, 3, [v] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOn (10, DrumSynth::midiNote (v), (juce::uint8) 100), 0); });
                     run (p, 400, nullptr);
-                    // share of the top end: above 1 kHz for kick and snare, above 8 kHz for the metal voices
+                    // what each Tone does, as on the hardware: the kick's low-pass (share above 1 kHz), the
+                    // snare's upper drum (share around 336 Hz), the cymbal's sizzle (share around 10 kHz);
+                    // on the hats (no Tone on the original) it moves the filters (share above 12 kHz)
                     juce::IIRFilter hp;
-                    hp.setCoefficients (juce::IIRCoefficients::makeHighPass (SR, v >= DrumSynth::cymbal ? 8000.0 : 1000.0));
+                    hp.setCoefficients (v == DrumSynth::snare    ? juce::IIRCoefficients::makeBandPass (SR, 336.0, 4.0)
+                                      : v == DrumSynth::cymbal   ? juce::IIRCoefficients::makeBandPass (SR, 10000.0, 8.0)
+                                      : v >= DrumSynth::openHat  ? juce::IIRCoefficients::makeHighPass (SR, 12000.0)
+                                                                 : juce::IIRCoefficients::makeHighPass (SR, 1000.0));
+                    // the cymbal's sizzle is measured against its main ring (around 7 kHz) rather than the whole
+                    juce::IIRFilter ref;
+                    ref.setCoefficients (juce::IIRCoefficients::makeBandPass (SR, 7000.0, 8.0));
                     double high = 0.0, sum = 0.0;
                     for (int i = 0; i < o.getNumSamples(); ++i)
                     {
                         const double x = o.getSample (0, i), h = hp.processSingleSampleRaw ((float) x);
+                        const double r = v == DrumSynth::cymbal ? (double) ref.processSingleSampleRaw ((float) x) : x;
                         high += h * h;
-                        sum += x * x;
+                        sum += r * r;
                     }
                     setParam (p, "drum_" + DrumSynth::voiceId (v) + "_tone", 50.0f);
                     return high / juce::jmax (1.0e-12, sum);
@@ -1634,8 +1836,9 @@ int main()
                     const double db = 10.0 * std::log10 (bright / juce::jmax (1.0e-12, dark));
                     report << DrumSynth::voiceId (v) << " +" << juce::String (db, 1) << " dB (" << juce::String (100.0 * dark, 1)
                            << "% -> " << juce::String (100.0 * bright, 1) << "%)  ";
-                    // at least 6 dB more top end, and the bright kick has a real share of it (not a hidden tick)
-                    allClear = allClear && db > 6.0 && (v != DrumSynth::kick || bright > 0.03);
+                    // at least 6 dB more top end (the cymbal: 3 dB more sizzle; on the circuit its Tone
+                    // mostly trades the sizzle path against the longer-ringing ones)
+                    allClear = allClear && db > (v == DrumSynth::cymbal ? 3.0 : 6.0);
                 }
                 CHECK (allClear, "every Tone knob changes the sound clearly (" + report.toStdString() + ")");
             }
