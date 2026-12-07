@@ -1,0 +1,5 @@
+# build output and local tools
+/build/
+/.tools/
+*.log
+.DS_Store

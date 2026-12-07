@@ -1,0 +1,789 @@
+// Headless checks for the chop / process engine and the sampler processor.
+#include <juce_audio_formats/juce_audio_formats.h>
+#include "../Source/Chopper.h"
+#include "../Source/SampleOps.h"
+#include "../Source/Analysis.h"
+#include "../Source/PluginProcessor.h"
+#include "../Source/SampleModel.h"
+#include "../Source/PadGrid.h"
+#include "../Source/TuneStrip.h"
+#include <cmath>
+#include <algorithm>
+#include <iostream>
+
+using namespace slicelab;
+
+static int failures = 0;
+#define CHECK(cond, msg) do { if (cond) std::cout << "  ok   " << msg << "\n"; \
+                              else { std::cout << "  FAIL " << msg << "\n"; ++failures; } } while (0)
+
+static constexpr double SR = 44100.0;
+
+static juce::AudioBuffer<float> makeDrumLoop (const std::vector<int>& hits, int length)
+{
+    juce::AudioBuffer<float> b (2, length);
+    b.clear();
+    juce::Random rng (42);
+    for (int h : hits)
+        for (int i = 0; i < 6000 && h + i < length; ++i)
+        {
+            const float env = std::exp (-i / 900.0f);
+            const float v = (rng.nextFloat() * 2.0f - 1.0f) * 0.4f * env
+                          + 0.5f * env * std::sin (2.0f * juce::MathConstants<float>::pi * 80.0f * i / (float) SR);
+            b.addSample (0, h + i, v);
+            b.addSample (1, h + i, v);
+        }
+    // low background noise so silence isn't perfectly digital
+    for (int i = 0; i < length; ++i) { const float n = (rng.nextFloat() - 0.5f) * 0.002f; b.addSample (0, i, n); b.addSample (1, i, n); }
+    return b;
+}
+
+static juce::AudioBuffer<float> makeSine (double freq, int length)
+{
+    juce::AudioBuffer<float> b (1, length);
+    for (int i = 0; i < length; ++i) b.setSample (0, i, 0.5f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * freq * i / SR));
+    return b;
+}
+
+static double estimateFreq (const juce::AudioBuffer<float>& b, int from, int to)
+{
+    int crossings = 0;
+    for (int i = from + 1; i < to; ++i)
+        if (b.getSample (0, i - 1) < 0.0f && b.getSample (0, i) >= 0.0f) ++crossings;
+    return crossings * SR / (to - from);
+}
+
+// Chords of piano-like tones (fundamental + harmonics), one chord per `secondsPerChord`
+static juce::AudioBuffer<float> makeChords (const std::vector<std::vector<int>>& chords, double secondsPerChord)
+{
+    const int per = (int) (secondsPerChord * SR);
+    juce::AudioBuffer<float> b (1, per * (int) chords.size());
+    b.clear();
+    for (size_t c = 0; c < chords.size(); ++c)
+        for (int note : chords[c])
+        {
+            const double f = 440.0 * std::pow (2.0, (note - 69) / 12.0);
+            for (int i = 0; i < per; ++i)
+            {
+                const double t = i / SR, env = std::exp (-t * 1.5);
+                double v = 0.0;
+                for (int h = 1; h <= 4; ++h) v += std::sin (2.0 * juce::MathConstants<double>::pi * f * h * t) / (h * h);
+                b.addSample (0, (int) c * per + i, (float) (0.15 * env * v));
+            }
+        }
+    return b;
+}
+
+static std::vector<int> beatHits (double bpm, int beats, int offset = 0)
+{
+    std::vector<int> h;
+    for (int i = 0; i < beats; ++i) h.push_back (offset + (int) std::lround (i * 60.0 / bpm * SR));
+    return h;
+}
+
+// Pitch from the median cycle length: unlike counting crossings, one phase jump where two
+// stretch grains meet doesn't skew it.
+static double medianFreq (const juce::AudioBuffer<float>& b, int from, int to)
+{
+    std::vector<double> periods;
+    double last = -1.0;
+    for (int i = from + 1; i < to; ++i)
+    {
+        const float a = b.getSample (0, i - 1), c = b.getSample (0, i);
+        if (a < 0.0f && c >= 0.0f)
+        {
+            const double x = i - 1 + a / (a - c);   // sub-sample crossing
+            if (last >= 0.0) periods.push_back (x - last);
+            last = x;
+        }
+    }
+    if (periods.empty()) return 0.0;
+    std::nth_element (periods.begin(), periods.begin() + (long) periods.size() / 2, periods.end());
+    return SR / periods[periods.size() / 2];
+}
+
+int main()
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    std::cout << "Transient detection\n";
+    {
+        const std::vector<int> hits { 0, 11025, 22050, 27562, 33075, 44100, 55125, 66150, 77175 };
+        const auto loop = makeDrumLoop (hits, 88200);
+        const auto found = detectTransients (loop, SR, 50.0f, 60.0f);
+        CHECK (found.size() == hits.size() - 1, "found " + std::to_string (found.size()) + " onsets (expected 8)");
+        int matched = 0;
+        for (size_t k = 1; k < hits.size(); ++k)
+            for (int f : found)
+                if (std::abs (f - hits[k]) < (int) (0.010 * SR)) { ++matched; break; }
+        CHECK (matched == (int) hits.size() - 1, "every onset within 10 ms (" + std::to_string (matched) + "/8)");
+
+        const auto fewer = detectTransients (loop, SR, 50.0f, 300.0f);
+        CHECK (fewer.size() < found.size(), "longer min-slice gives fewer slices (" + std::to_string (fewer.size()) + ")");
+    }
+
+    std::cout << "Regions / BPM\n";
+    {
+        juce::AudioBuffer<float> buf (2, 176400); buf.clear();
+        ChopSettings s; s.mode = ChopMode::regions; s.regions = 16; s.snapToZero = false;
+        auto b = computeChopBoundaries (buf, SR, s);
+        auto slices = slicesFromBoundaries (b, buf.getNumSamples());
+        CHECK (slices.size() == 16, "16 regions -> 16 slices");
+        bool contiguous = slices.front().start == 0 && slices.back().end == 176400;
+        for (size_t i = 1; i < slices.size(); ++i) contiguous &= slices[i].start == slices[i - 1].end;
+        CHECK (contiguous, "regions are contiguous and cover the sample");
+
+        CHECK (std::abs (estimateLoopBpm (176400, SR) - 120.0) < 0.01, "4 s loop detected as 120 BPM (2 bars)");
+        s.mode = ChopMode::bpm; s.bpm = 120.0; s.beatsPerSlice = 0.25;
+        b = computeChopBoundaries (buf, SR, s);
+        CHECK (b.size() == 31, "120 BPM 1/16 over 2 bars -> 32 slices");
+    }
+
+    std::cout << "Destructive edits\n";
+    {
+        SampleData d;
+        d.audio = makeDrumLoop ({ 0, 22050 }, 44100);
+        d.slices = slicesFromBoundaries ({ 11025, 22050, 33075 }, 44100);
+
+        auto c = d;
+        ops::discard (c, 11025, 22050);
+        CHECK (c.numSamples() == 33075, "discard shortens the sample");
+        CHECK (c.slices.size() == 3 && c.slices[1].start == 11025 && c.slices[2].start == 22050,
+               "discard removes the slice and shifts later ones");
+
+        c = d;
+        ops::crop (c, 11025, 33075);
+        CHECK (c.numSamples() == 22050 && c.slices.size() == 2 && c.slices[0].start == 0 && c.slices[1].start == 11025,
+               "crop keeps the range and re-bases slices");
+
+        c = d;
+        ops::reverse (c, 0, 44100);
+        CHECK (std::abs (c.audio.getSample (0, 0) - d.audio.getSample (0, 44099)) < 1e-9f, "reverse flips audio");
+        CHECK (c.slices.size() == 4 && c.slices[0].start == 0 && c.slices[3].end == 44100, "reverse keeps slices valid");
+
+        c = d;
+        ops::normalise (c, 0, 44100, 0.0f);
+        CHECK (std::abs (c.audio.getMagnitude (0, 44100) - 1.0f) < 1e-4f, "normalize to 0 dB");
+
+        c = d;
+        ops::silence (c, 0, 11025);
+        CHECK (c.audio.getMagnitude (0, 11025) == 0.0f, "silence clears range");
+
+        c = d;
+        ops::fadeIn (c, 0, 1000);
+        CHECK (c.audio.getSample (0, 0) == 0.0f, "fade in starts at zero");
+        ops::fadeOut (c, 43100, 44100);
+        CHECK (std::abs (c.audio.getSample (0, 44099)) < 1e-6f, "fade out ends at zero");
+    }
+
+    std::cout << "Stretch / pitch\n";
+    {
+        SampleData d;
+        d.audio = makeSine (440.0, 44100);
+        d.slices = slicesFromBoundaries ({ 22050 }, 44100);
+
+        auto c = d;
+        juce::int64 t0 = juce::Time::getMillisecondCounter();
+        ops::timeStretch (c, 0, 44100, 1.5);
+        const auto ms = juce::Time::getMillisecondCounter() - t0;
+        CHECK (std::abs (c.numSamples() - 66150) <= 1, "stretch x1.5 -> 1.5 s (" + std::to_string (ms) + " ms)");
+        const double f1 = estimateFreq (c.audio, 4410, 61740);
+        CHECK (std::abs (f1 - 440.0) < 8.0, "stretch keeps pitch (" + std::to_string (f1) + " Hz)");
+        CHECK (std::abs (c.slices[1].start - 33075) <= 1, "slice point scales with the stretch");
+
+        c = d;
+        ops::pitchShift (c, 0, 44100, 12.0, true);
+        const double f2 = estimateFreq (c.audio, 4410, 39690);
+        CHECK (c.numSamples() == 44100, "pitch shift keeps length");
+        CHECK (std::abs (f2 - 880.0) < 15.0, "pitch +12 -> 880 Hz (" + std::to_string (f2) + " Hz)");
+
+        c = d;
+        ops::pitchShift (c, 0, 44100, -12.0, false);
+        CHECK (std::abs (c.numSamples() - 88200) <= 2, "repitch -12 doubles the length");
+    }
+
+    std::cout << "Key and tempo\n";
+    {
+        auto h = parseNameHints ("PL_RNB_88_vocal_chop_Cm.wav");
+        CHECK (h.bpm == 88.0 && h.key == makeKey (0, true), "name: PL_RNB_88_vocal_chop_Cm -> 88 BPM, C min");
+        h = parseNameHints ("Keys 120bpm F#maj.wav");
+        CHECK (h.bpm == 120.0 && h.key == makeKey (6, false), "name: Keys 120bpm F#maj -> 120 BPM, F# maj");
+        h = parseNameHints ("Bass_Loop_Ebmin_140.aif");
+        CHECK (h.bpm == 140.0 && h.key == makeKey (3, true), "name: Bass_Loop_Ebmin_140 -> 140 BPM, Eb min");
+        h = parseNameHints ("vox_Key_F_90.wav");
+        CHECK (h.bpm == 90.0 && h.key == makeKey (5, false), "name: vox_Key_F_90 -> 90 BPM, F maj");
+        h = parseNameHints ("Guitar A minor 75 BPM.wav");
+        CHECK (h.bpm == 75.0 && h.key == makeKey (9, true), "name: Guitar A minor 75 BPM -> 75 BPM, A min");
+        h = parseNameHints ("Kick A 808.wav");
+        CHECK (h.bpm == 0.0 && h.key == -1, "name: Kick A 808 -> nothing");
+        CHECK (keyName (makeKey (10, true)) == "Bb min" && transposeKey (makeKey (9, true), 2) == makeKey (11, true),
+               "key names and transposing (A min + 2 = B min)");
+
+        // A minor: Am - Dm - E - Am ; C major: C - F - G - C (MIDI notes)
+        const auto aMinor = makeChords ({ { 57, 60, 64, 69 }, { 50, 57, 62, 65 }, { 52, 59, 64, 68 }, { 57, 60, 64, 69 } }, 1.5);
+        const auto cMajor = makeChords ({ { 48, 55, 60, 64 }, { 53, 57, 60, 65 }, { 55, 59, 62, 67 }, { 48, 55, 60, 64 } }, 1.5);
+        const auto kA = detectKey (aMinor, SR), kC = detectKey (cMajor, SR);
+        CHECK (kA == makeKey (9, true), "detects A min chords (" + keyName (kA).toStdString() + ")");
+        CHECK (kC == makeKey (0, false), "detects C maj chords (" + keyName (kC).toStdString() + ")");
+        const auto drums = makeDrumLoop (beatHits (100.0, 8), (int) (8 * 60.0 / 100.0 * SR));
+        CHECK (detectKey (drums, SR) == -1, "no key for a drum loop");
+
+        const double t100 = detectTempo (drums, SR);
+        CHECK (std::abs (t100 - 100.0) < 0.01, "2-bar drum loop at 100 BPM (" + std::to_string (t100) + ")");
+        const auto loose = makeDrumLoop (beatHits (93.0, 16, 3000), (int) (16 * 60.0 / 93.0 * SR) + 20000);
+        const double t93 = detectTempo (loose, SR);
+        CHECK (std::abs (t93 - 93.0) < 1.0, "untrimmed loop at 93 BPM (" + std::to_string (t93) + ")");
+        CHECK (detectTempo (makeDrumLoop ({ 0 }, 30000), SR) == 0.0, "no tempo for a one-shot");
+
+        // pitch and tempo rendering
+        const auto sine = makeSine (440.0, 88200);
+        SliceLabProcessor::Tune t; t.originalBpm = 100.0; t.targetBpm = 120.0; t.preserveKey = true;
+        auto r = SliceLabProcessor::renderTune (sine, SR, t);
+        CHECK (std::abs (r.getNumSamples() - 73500) <= 1, "100 -> 120 BPM is 1/1.2 the length");
+        double f = estimateFreq (r, 4410, r.getNumSamples() - 4410);
+        CHECK (std::abs (f - 440.0) < 6.0, "Preserve key on: 100 -> 120 BPM keeps 440 Hz (" + std::to_string (f) + ")");
+        t.targetBpm = 60.0;
+        r = SliceLabProcessor::renderTune (sine, SR, t);
+        f = estimateFreq (r, 4410, r.getNumSamples() - 4410);
+        CHECK (r.getNumSamples() == 147000 && std::abs (f - 440.0) < 6.0, "Preserve key on: 100 -> 60 BPM keeps 440 Hz (" + std::to_string (f) + ")");
+        t.targetBpm = 120.0; t.preserveKey = false;
+        r = SliceLabProcessor::renderTune (sine, SR, t);
+        f = estimateFreq (r, 2000, r.getNumSamples() - 2000);
+        CHECK (std::abs (r.getNumSamples() - 73500) <= 1 && std::abs (f - 528.0) < 6.0,
+               "Preserve key off: 100 -> 120 BPM speeds up like a record, 528 Hz (" + std::to_string (f) + ")");
+        t.targetBpm = 100.0; t.preserveKey = true; t.semitones = 12;
+        r = SliceLabProcessor::renderTune (sine, SR, t);
+        f = estimateFreq (r, 4410, r.getNumSamples() - 4410);
+        CHECK (r.getNumSamples() == 88200 && std::abs (f - 880.0) < 10.0, "+12 st -> 880 Hz, same length (" + std::to_string (f) + ")");
+        {
+            // Preserve key across the whole tempo range (10% to 200%) and the whole pitch range (+-4 octaves)
+            bool allKept = true;
+            std::string worst;
+            for (int st : { -48, -24, -5, 0, 5, 24, 48 })
+                for (double target : { 10.0, 25.0, 60.0, 99.0, 101.0, 150.0, 200.0 })
+                {
+                    SliceLabProcessor::Tune sw; sw.originalBpm = 100.0; sw.targetBpm = target; sw.semitones = st; sw.preserveKey = true;
+                    const auto out = SliceLabProcessor::renderTune (sine, SR, sw);
+                    const int edge = juce::jmin (4410, out.getNumSamples() / 8);
+                    const double hz = medianFreq (out, edge, out.getNumSamples() - edge);
+                    const double expect = 440.0 * std::pow (2.0, st / 12.0);
+                    const double cents = 1200.0 * std::log2 (juce::jmax (1.0, hz) / expect);
+                    const bool lengthOk = std::abs (out.getNumSamples() - 88200 * 100.0 / target) <= 1.0;
+                    if (std::abs (cents) > 15.0 || ! lengthOk)
+                    { allKept = false; worst += " " + std::to_string ((int) target) + "bpm/" + std::to_string (st) + "st=" + std::to_string ((int) cents) + "ct"; }
+                }
+            CHECK (allKept, "Preserve key holds the pitch (within 15 cents) at 10-200% tempo and -48..+48 st" + worst);
+
+            bool tapeOk = true;
+            std::string tapeWorst;
+            for (int st : { -48, 0, 48 })
+                for (double target : { 10.0, 200.0 })
+                {
+                    SliceLabProcessor::Tune sw; sw.originalBpm = 100.0; sw.targetBpm = target; sw.semitones = st; sw.preserveKey = false;
+                    const auto out = SliceLabProcessor::renderTune (sine, SR, sw);
+                    const double expect = 440.0 * std::pow (2.0, st / 12.0) * target / 100.0;
+                    if (expect > 20000.0 || expect < 20.0) continue;   // pushed out of the audible range
+                    const double hz = medianFreq (out, out.getNumSamples() / 8, out.getNumSamples() * 7 / 8);
+                    const double cents = 1200.0 * std::log2 (juce::jmax (1.0, hz) / expect);
+                    if (std::abs (cents) >= 15.0 || std::abs (out.getNumSamples() - 88200 * 100.0 / target) > 1.0)
+                    { tapeOk = false; tapeWorst += " " + std::to_string ((int) target) + "bpm/" + std::to_string (st) + "st=" + std::to_string ((int) cents) + "ct len " + std::to_string (out.getNumSamples()); }
+                }
+            CHECK (tapeOk, "Preserve key off: pitch follows the speed at the range extremes" + tapeWorst);
+        }
+        t.semitones = -3; t.targetBpm = 130.0;
+        r = SliceLabProcessor::renderTune (sine, SR, t);
+        f = estimateFreq (r, 4410, r.getNumSamples() - 4410);
+        const double want = 440.0 * std::pow (2.0, -3.0 / 12.0);
+        CHECK (std::abs (f - want) < 6.0 && std::abs (r.getNumSamples() - 88200 * 100.0 / 130.0) <= 1,
+               "-3 st at 130 BPM with Preserve key: " + std::to_string (f) + " Hz (want " + std::to_string (want) + ")");
+    }
+
+    std::cout << "Processor\n";
+    {
+        const auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("slicelab_test.wav");
+        {
+            const auto loop = makeDrumLoop ({ 0, 11025, 22050, 33075 }, 44100);
+            std::unique_ptr<juce::OutputStream> os = std::make_unique<juce::FileOutputStream> (tmp);
+            static_cast<juce::FileOutputStream*> (os.get())->setPosition (0);
+            static_cast<juce::FileOutputStream*> (os.get())->truncate();
+            juce::WavAudioFormat wav;
+            auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions{}.withSampleRate (SR).withNumChannels (2).withBitsPerSample (24));
+            w->writeFromAudioSampleBuffer (loop, 0, loop.getNumSamples());
+        }
+
+        SliceLabProcessor p;
+        p.setPlayConfigDetails (0, 2, SR, 512);
+        p.prepareToPlay (SR, 512);
+
+        juce::String err;
+        CHECK (p.loadFile (tmp, err), "load wav " + err.toStdString());
+        ChopSettings s; s.mode = ChopMode::threshold; s.sensitivity = 50.0f;
+        p.chop (s);
+        CHECK (p.getData().slices.size() == 4, "chop loop into 4 slices (" + std::to_string (p.getData().slices.size()) + ")");
+
+        p.setSliceParams (2, [] (Slice& sl) { sl.reverse = true; sl.tuneSemis = 7.0f; sl.muteGroup = 3; });
+
+        juce::AudioBuffer<float> out (2, 512);
+        juce::MidiBuffer midi;
+        midi.addEvent (juce::MidiMessage::noteOn (1, 36 + 1, 1.0f), 10);
+        p.processBlock (out, midi);
+        CHECK (out.getMagnitude (0, 0, 10) == 0.0f && out.getMagnitude (0, 10, 502) > 0.01f,
+               "note 37 triggers slice 2 sample-accurately");
+
+        midi.clear();
+        midi.addEvent (juce::MidiMessage::noteOn (1, 90, 1.0f), 0); // no slice there
+        for (int i = 0; i < 200; ++i) { midi.clear(); p.processBlock (out, midi); }
+        CHECK (out.getMagnitude (0, 512) == 0.0f, "one-shot slice finishes and voice frees");
+
+        p.undo();
+        CHECK (p.getData().slices.size() == 1, "undo chop -> back to 1 slice");
+        p.redo();
+        CHECK (p.getData().slices.size() == 4, "redo chop");
+
+        juce::MemoryBlock state;
+        p.getStateInformation (state);
+        SliceLabProcessor q;
+        q.setStateInformation (state.getData(), (int) state.getSize());
+        const auto& qd = q.getData();
+        CHECK (qd.numSamples() == 44100 && qd.slices.size() == 4, "state restores audio and slices");
+        CHECK (qd.slices[2].reverse && qd.slices[2].tuneSemis == 7.0f && qd.slices[2].muteGroup == 3,
+               "state restores per-slice settings");
+        const float diff = std::abs (qd.audio.getSample (0, 12000) - p.getData().audio.getSample (0, 12000));
+        CHECK (diff < 1e-5f, "embedded audio round-trips (state " + std::to_string (state.getSize() / 1024) + " KB)");
+
+        // Drag and drop: as a file list (Finder / Splice / Live) and as a file:// URL in text
+        {
+            // a 10 s file, long enough that the overview strip uses the peak cache
+            const auto longFile = tmp.getSiblingFile ("slicelab_long.wav");
+            {
+                longFile.deleteFile();
+                const auto loop = makeDrumLoop ({ 0, 100000, 200000, 300000 }, 441000);
+                std::unique_ptr<juce::OutputStream> os = std::make_unique<juce::FileOutputStream> (longFile);
+                juce::WavAudioFormat wav;
+                auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions{}.withSampleRate (SR).withNumChannels (2).withBitsPerSample (16));
+                w->writeFromAudioSampleBuffer (loop, 0, loop.getNumSamples());
+            }
+            SliceLabProcessor r;
+            std::unique_ptr<juce::AudioProcessorEditor> ed (r.createEditor());
+            auto* target = dynamic_cast<juce::FileDragAndDropTarget*> (ed.get());
+            CHECK (target != nullptr && target->isInterestedInFileDrag ({ longFile.getFullPathName() }), "editor accepts file drags");
+            target->filesDropped ({ longFile.getFullPathName() }, 10, 10);
+            CHECK (r.getData().numSamples() == 441000, "dropping a file loads it");
+            longFile.deleteFile();
+            // Regression: Live crashed when the editor repainted right after a drop, before its timer ran
+            ed->setSize (1080, 720);
+            const auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+            CHECK (img.isValid(), "repaint straight after a drop doesn't crash");
+
+            SliceLabProcessor t;
+            std::unique_ptr<juce::AudioProcessorEditor> ed2 (t.createEditor());
+            auto* textTarget = dynamic_cast<juce::TextDragAndDropTarget*> (ed2.get());
+            const auto url = juce::URL (tmp).toString (false);
+            CHECK (textTarget != nullptr && textTarget->isInterestedInTextDrag (url), "editor accepts file:// text drags");
+            textTarget->textDropped (url, 10, 10);
+            CHECK (t.getData().numSamples() == 44100, "dropping a file:// URL loads it");
+            CHECK (! textTarget->isInterestedInTextDrag ("hello"), "ignores plain text drags");
+            CHECK (t.isAudioFileExtension (juce::File ("/x/Kick.AIF")) && t.isAudioFileExtension (juce::File ("/x/a.m4a")),
+                   "recognises aif / m4a extensions");
+        }
+
+        std::cout << "Pitch and tempo in the plugin\n";
+        {
+            SliceLabProcessor pp;
+            pp.setPlayConfigDetails (0, 2, SR, 512);
+            pp.prepareToPlay (SR, 512);
+            juce::String perr;
+            pp.loadFile (tmp, perr);
+            ChopSettings ps; ps.mode = ChopMode::regions; ps.regions = 4;
+            pp.chop (ps);
+            CHECK (! pp.isTuneActive(), "a new sample plays at its own tempo and pitch");
+            pp.setOriginalBpm (120.0);
+            pp.setOriginalKey (makeKey (9, true));
+            pp.setTargetBpm (60.0);
+            CHECK (pp.waitForRender (10000), "tempo change renders in the background");
+            pp.setSemitones (2);
+            CHECK (pp.getCurrentKey() == makeKey (11, true), "A min +2 st plays in B min");
+            pp.setPreserveKey (false);
+            CHECK (std::abs (pp.getPitchShiftSemis() - (2.0 - 12.0)) < 1e-9, "Preserve key off: half speed is an octave down");
+            pp.setPreserveKey (true);
+            CHECK (pp.waitForRender (10000) && pp.getCurrentKey() == makeKey (11, true), "Preserve key on: key stays B min at any tempo");
+
+            // slice 2 now starts at 2x its edited position in the half-speed render
+            juce::AudioBuffer<float> pout (2, 512);
+            juce::MidiBuffer m;
+            m.addEvent (juce::MidiMessage::noteOn (1, 37, 1.0f), 0);
+            pp.processBlock (pout, m);
+            const auto& sl = pp.getData().slices[1];
+            int head = -1;
+            for (auto& v : pp.voicePlayheads) if (v.load() >= 0) head = v.load();
+            CHECK (head >= sl.start && head < sl.start + 512, "playhead is shown at the slice's place in the edited sample");
+            int len = 0;
+            for (int i = 0; i < 400; ++i)
+            {
+                juce::MidiBuffer none;
+                pp.processBlock (pout, none);
+                if (pout.getMagnitude (0, 512) > 1e-4f) len += 512; else if (len > 0) break;
+            }
+            CHECK (len > (sl.end - sl.start) * 2 - 4000, "slice plays twice as long at half the tempo (" + std::to_string (len) + " samples)");
+
+            juce::String terr2;
+            const int ti = pp.sliceToNewTrack (terr2);
+            CHECK (ti == 0 && pp.getTrack (0).sample.numSamples() == 88200
+                   && pp.getTrack (0).sample.slices[1].start == sl.start * 2,
+                   "slice to new track keeps the tempo and pitch you hear");
+
+            juce::MemoryBlock pst;
+            pp.getStateInformation (pst);
+            SliceLabProcessor pq;
+            pq.setStateInformation (pst.getData(), (int) pst.getSize());
+            const auto& qt = pq.getTune();
+            CHECK (qt.originalBpm == 120.0 && qt.targetBpm == 60.0 && qt.semitones == 2 && qt.preserveKey
+                   && qt.originalKey == makeKey (9, true), "key, tempo and pitch are saved with the set");
+            CHECK (pq.waitForRender (10000), "reopened set re-renders");
+
+            pp.setSemitones (60);
+            CHECK (pp.getTune().semitones == 48, "pitch stops at +4 octaves");
+            pp.setSemitones (-60);
+            CHECK (pp.getTune().semitones == -48, "pitch stops at -4 octaves");
+            pp.setTargetBpm (5.0);
+            CHECK (std::abs (pp.getTune().targetBpm - 12.0) < 1e-9, "tempo stops at 10% of the original (120 -> 12 BPM)");
+            pp.setTargetBpm (500.0);
+            CHECK (std::abs (pp.getTune().targetBpm - 240.0) < 1e-9, "tempo stops at 200% of the original (120 -> 240 BPM)");
+            pp.setSemitones (2);
+            pp.setTargetBpm (60.0);
+            {
+                // the strip's dials drive the same settings
+                std::unique_ptr<juce::AudioProcessorEditor> ped (pp.createEditor());
+                TuneStrip* strip = nullptr;
+                for (auto* c : ped->getChildren()) if (auto* ts = dynamic_cast<TuneStrip*> (c)) strip = ts;
+                std::vector<Dial*> dials;
+                if (strip != nullptr)
+                    for (auto* c : strip->getChildren()) if (auto* d = dynamic_cast<Dial*> (c)) dials.push_back (d);
+                CHECK (strip != nullptr && strip->isVisible() && dials.size() == 2, "sample edit view shows the key and tempo strip with 2 dials");
+                if (dials.size() == 2)
+                {
+                    CHECK (dials[0]->getValue() == 2.0 && std::abs (dials[1]->getValue() - 60.0) < 1e-9
+                           && dials[1]->getHome() == 120.0, "dials show the current pitch and tempo; tempo's 12 o'clock is the original BPM");
+                    dials[0]->setValue (-7, true);
+                    dials[1]->setValue (180, true);
+                    CHECK (pp.getTune().semitones == -7 && pp.getTune().targetBpm == 180.0, "turning the dials sets pitch and tempo");
+                    CHECK (std::abs (dials[1]->getTurn() - 0.5) < 1e-9, "180 BPM on a 120 BPM sample is halfway right");
+                    dials[1]->setValue (66, true);
+                    CHECK (std::abs (dials[1]->getTurn() + 0.5) < 1e-9, "66 BPM (55%) is halfway left");
+                    dials[1]->setValue (1, true);
+                    CHECK (pp.getTune().targetBpm == 12.0, "the tempo dial stops at 10%");
+                    dials[0]->setValue (99, true);
+                    CHECK (pp.getTune().semitones == 48, "the pitch dial stops at +48");
+                }
+            }
+            pp.resetTune();
+            CHECK (! pp.isTuneActive() && pp.waitForRender (1000), "reset goes back to the original");
+            pp.setTargetBpm (90.0);
+            pp.applyEdit ([] (SampleData& d) { ops::reverse (d, 0, d.numSamples()); });
+            CHECK (pp.waitForRender (10000), "editing the sample re-renders it at the new tempo");
+        }
+
+        std::cout << "Tracks\n";
+        {
+            SliceLabProcessor tp;
+            tp.setPlayConfigDetails (0, 2, SR, 512);
+            tp.prepareToPlay (SR, 512);
+            juce::String terr;
+            tp.loadFile (tmp, terr);
+            ChopSettings ts; ts.mode = ChopMode::threshold; ts.sensitivity = 50.0f;
+            tp.chop (ts);
+            tp.setSliceParams (1, [] (Slice& sl) { sl.tuneSemis = 5.0f; });
+
+            CHECK (tp.sliceToNewTrack (terr) == 0 && tp.getNumTracks() == 1, "slice to new track creates track 1");
+            const auto& t0 = tp.getTrack (0);
+            bool inOrder = true;
+            for (int i = 0; i < 4; ++i)
+                inOrder = inOrder && t0.padChop[(size_t) i] == i && t0.pads[(size_t) i].start == tp.getData().slices[(size_t) i].start;
+            CHECK (inOrder && ! t0.padHasChop (4), "chops go on pads 1-4 in order, pad 5 empty");
+            CHECK (t0.pads[1].tuneSemis == 5.0f, "pads keep each chop's settings");
+            CHECK (t0.midiChannel == 1, "track 1 listens on MIDI channel 1");
+            CHECK (tp.sliceToNewTrack (terr) == 1 && tp.getTrack (1).midiChannel == 2, "track 2 gets MIDI channel 2");
+
+            juce::AudioBuffer<float> tout (2, 512);
+            auto play = [&] (int ch, int note)
+            {
+                juce::MidiBuffer m;
+                m.addEvent (juce::MidiMessage::noteOn (ch, note, 1.0f), 0);
+                tp.processBlock (tout, m);
+                juce::MidiBuffer off;
+                off.addEvent (juce::MidiMessage::allNotesOff (ch), 0);
+                tp.processBlock (tout, off);
+            };
+            const auto c0 = tp.getTriggerCount (0, 2), c1 = tp.getTriggerCount (1, 2), ce = tp.getTriggerCount (-1, 2);
+            play (1, 38);
+            CHECK (tp.getTriggerCount (0, 2) == c0 + 1 && tp.getTriggerCount (1, 2) == c1 && tp.getTriggerCount (-1, 2) == ce,
+                   "note on ch 1 plays track 1 pad 3 only");
+            play (2, 38);
+            CHECK (tp.getTriggerCount (1, 2) == c1 + 1 && tp.getTriggerCount (0, 2) == c0 + 1, "note on ch 2 plays track 2");
+            play (5, 38);
+            CHECK (tp.getTriggerCount (-1, 2) == ce + 1, "an unused channel plays the sample editor");
+
+            {
+                juce::MidiBuffer m;
+                m.addEvent (juce::MidiMessage::noteOn (1, 36, 1.0f), 0);
+                m.addEvent (juce::MidiMessage::noteOn (2, 36, 1.0f), 0);
+                tout.clear();
+                tp.processBlock (tout, m);
+                int s0 = 0, s1 = 0;
+                for (size_t v = 0; v < tp.voicePlayheads.size(); ++v)
+                    if (tp.voicePlayheads[v].load() >= 0)
+                    { if (tp.voiceSources[v].load() == 0) ++s0; if (tp.voiceSources[v].load() == 1) ++s1; }
+                CHECK (s0 >= 1 && s1 >= 1 && tout.getMagnitude (0, 512) > 0.01f, "both tracks play at the same time");
+                juce::MidiBuffer off;
+                off.addEvent (juce::MidiMessage::allNotesOff (1), 0);
+                tp.processBlock (tout, off);
+            }
+
+            const auto cu = tp.getTriggerCount (1, 3);
+            tp.uiNoteOn (1, 3, 0.8f);
+            tp.processBlock (tout, midi);
+            tp.uiNoteOff (1, 3);
+            tp.processBlock (tout, midi);
+            CHECK (tp.getTriggerCount (1, 3) == cu + 1, "on-screen pad plays its own track");
+
+            tp.assignChopToPad (0, 0, 3);
+            tp.assignChopToPad (0, 7, 1);
+            CHECK (tp.getTrack (0).padChop[0] == 3 && tp.getTrack (0).pads[0].start == tp.getTrack (0).sample.slices[3].start,
+                   "reassign chop 4 to pad 1");
+            CHECK (tp.getTrack (0).padHasChop (7), "put chop 2 on empty pad 8");
+            tp.setTrackPadParams (0, 7, [] (Slice& sl) { sl.reverse = true; sl.gainDb = -6.0f; });
+            tp.setTrackChannel (1, 10);
+            tp.renameTrack (1, "Drums B");
+
+            const float before = tp.getTrack (0).sample.audio.getSample (0, 100);
+            tp.applyEdit ([] (SampleData& d) { ops::reverse (d, 0, d.numSamples()); });
+            CHECK (tp.getTrack (0).sample.audio.getSample (0, 100) == before, "editing the sample later leaves tracks alone");
+
+            juce::MemoryBlock st;
+            tp.getStateInformation (st);
+            SliceLabProcessor tq;
+            tq.setStateInformation (st.getData(), (int) st.getSize());
+            CHECK (tq.getNumTracks() == 2, "state restores both tracks");
+            if (tq.getNumTracks() == 2)
+            {
+                const auto& a = tq.getTrack (0);
+                const auto& b = tq.getTrack (1);
+                CHECK (a.padChop[0] == 3 && a.padChop[7] == 1 && a.pads[7].reverse && a.pads[7].gainDb == -6.0f,
+                       "state restores pad assignments and pad settings");
+                CHECK (b.midiChannel == 10 && b.name == "Drums B" && b.sample.numSamples() == 44100,
+                       "state restores track name, channel and audio");
+            }
+
+            const auto tf = tmp.getSiblingFile ("slicelab_test.slicetrack");
+            tf.deleteFile();
+            CHECK (tp.saveTrackToFile (0, tf, terr) && tf.existsAsFile(), "save track to .slicetrack file");
+            const int li = tp.loadTrackFromFile (tf, terr);
+            CHECK (li == 2 && tp.getNumTracks() == 3, "load .slicetrack as track 3");
+            if (li == 2)
+            {
+                const auto& l = tp.getTrack (2);
+                CHECK (l.padChop[0] == 3 && l.pads[7].reverse && l.sample.slices.size() == 4
+                       && std::abs (l.sample.audio.getSample (0, 12000) - tp.getTrack (0).sample.audio.getSample (0, 12000)) < 1e-5f,
+                       "loaded track matches the saved one");
+                CHECK (l.midiChannel == 2, "loaded track takes the next free channel (2)");
+            }
+            const auto junk = tmp.getSiblingFile ("slicelab_junk.slicetrack");
+            junk.replaceWithText ("nope");
+            CHECK (tp.loadTrackFromFile (junk, terr) < 0 && tp.getNumTracks() == 3, "rejects a bad track file");
+            junk.deleteFile();
+            tf.deleteFile();
+
+            tp.deleteTrack (0);
+            CHECK (tp.getNumTracks() == 2 && tp.getTrack (0).name == "Drums B", "delete track 1");
+            for (int i = 0; i < 20; ++i) tp.sliceToNewTrack (terr);
+            CHECK (tp.getNumTracks() == SliceLabProcessor::kMaxTracks && terr.isNotEmpty(), "stops at 16 tracks");
+
+            // the editor's SLICE TO NEW TRACK button
+            SliceLabProcessor ep;
+            ep.loadFile (tmp, terr);
+            ep.chop (ts);
+            std::unique_ptr<juce::AudioProcessorEditor> eed (ep.createEditor());
+            for (auto* c : eed->getChildren())
+                if (auto* b = dynamic_cast<juce::Button*> (c); b != nullptr && b->getButtonText() == "Slice to new track")
+                    b->onClick();
+            CHECK (ep.getNumTracks() == 1 && ep.viewMode == 1, "SLICE TO NEW TRACK button makes a track and shows it");
+            const auto timg = eed->createComponentSnapshot (eed->getLocalBounds(), true, 1.0f);
+            CHECK (timg.isValid(), "tracks view paints");
+            ep.deleteTrack (0);
+            const auto timg2 = eed->createComponentSnapshot (eed->getLocalBounds(), true, 1.0f);
+            CHECK (timg2.isValid() && ep.getNumTracks() == 0, "tracks view paints with no tracks");
+        }
+
+        std::cout << "Keyboard\n";
+        {
+            SliceLabProcessor kp;
+            kp.setPlayConfigDetails (0, 2, SR, 512);
+            kp.prepareToPlay (SR, 512);
+            juce::String kerr;
+            kp.loadFile (tmp, kerr);
+            ChopSettings ks; ks.mode = ChopMode::regions; ks.regions = 64;
+            kp.chop (ks);
+            juce::AudioBuffer<float> kout (2, 512);
+            auto key = [&] (int ch, int note)
+            {
+                juce::MidiBuffer m;
+                m.addEvent (juce::MidiMessage::noteOn (ch, note, 1.0f), 0);
+                kp.processBlock (kout, m);
+                juce::MidiBuffer off;
+                off.addEvent (juce::MidiMessage::allNotesOff (ch), 0);
+                kp.processBlock (kout, off);
+            };
+            // keys counted from the low key: 1-16 = bank A, 17 = bank B pad 1, 33 = bank C pad 1, ...
+            bool allBanks = true;
+            for (int k = 0; k < 64; ++k)
+            {
+                const auto before = kp.getTriggerCount (-1, k);
+                key (1, 36 + k);
+                allBanks = allBanks && kp.getTriggerCount (-1, k) == before + 1;
+            }
+            CHECK (allBanks, "keys 1-64 from C1 play pads A01-D16 in order");
+            const auto b1 = kp.getTriggerCount (-1, 16);
+            key (1, 36 + 16);
+            CHECK (kp.getTriggerCount (-1, 16) == b1 + 1 && kp.getTriggerCount (-1, 0) > 0, "17th key plays bank B pad 1");
+            const auto c1 = kp.getTriggerCount (-1, 32);
+            key (3, 36 + 32);
+            CHECK (kp.getTriggerCount (-1, 32) == c1 + 1, "any MIDI channel plays the pads (no tracks)");
+
+            // a 25-key keyboard starting at C2 (48): learn it as the low key
+            kp.startLowKeyLearn();
+            const auto a5 = kp.getTriggerCount (-1, 12);
+            key (1, 48);
+            CHECK (kp.getRootNote() == 48 && ! kp.isLearningLowKey(), "learn sets the low key from the next key");
+            CHECK (kp.getTriggerCount (-1, 12) == a5, "the learn key press doesn't play a pad");
+            const auto a1 = kp.getTriggerCount (-1, 0), b1b = kp.getTriggerCount (-1, 16);
+            key (1, 48);
+            key (1, 48 + 16);
+            CHECK (kp.getTriggerCount (-1, 0) == a1 + 1 && kp.getTriggerCount (-1, 16) == b1b + 1,
+                   "after learning, the lowest key is A01 and the 17th is B01");
+
+            juce::MemoryBlock ksState;
+            kp.getStateInformation (ksState);
+            SliceLabProcessor kq;
+            kq.setStateInformation (ksState.getData(), (int) ksState.getSize());
+            CHECK (kq.getRootNote() == 48, "low key is saved with the set");
+            kp.setRootNote (200);
+            CHECK (kp.getRootNote() == 127, "low key is clamped to MIDI range");
+            kp.setRootNote (36);
+
+            // pad section: opens on bank A, LEARN button arms learning, a hidden-bank hit doesn't switch banks
+            kp.padBank = 3;
+            std::unique_ptr<juce::AudioProcessorEditor> ked (kp.createEditor());
+            CHECK (kp.padBank == 0, "plugin window opens on bank A");
+            PadGrid* grid = nullptr;
+            for (auto* c : ked->getChildren()) if (auto* pg = dynamic_cast<PadGrid*> (c)) grid = pg;
+            juce::TextButton* learnBtn = nullptr;
+            if (grid != nullptr)
+                for (auto* c : grid->getChildren())
+                    if (auto* b = dynamic_cast<juce::TextButton*> (c); b != nullptr && b->getButtonText() == "Learn") learnBtn = b;
+            CHECK (grid != nullptr && learnBtn != nullptr, "pad section has a LEARN button");
+            if (grid != nullptr && learnBtn != nullptr)
+            {
+                learnBtn->setToggleState (true, juce::dontSendNotification);   // what a click does
+                learnBtn->onClick();
+                CHECK (kp.isLearningLowKey(), "LEARN waits for a key");
+                key (1, 40);
+                grid->tick();
+                CHECK (kp.getRootNote() == 40 && ! learnBtn->getToggleState(), "LEARN takes the key and turns itself off");
+                kp.setRootNote (36);
+                key (1, 36 + 20);   // bank B pad 5
+                grid->tick();
+                kp.setSelectedSlice (40);
+                grid->tick();
+                CHECK (kp.padBank == 0, "keys and slice selection don't switch the shown bank");
+            }
+
+        }
+
+        // Render the editor to a PNG for a visual check
+        if (auto snapshotPath = juce::SystemStats::getEnvironmentVariable ("SLICELAB_SNAPSHOT", {}); snapshotPath.isNotEmpty())
+        {
+            ChopSettings rs; rs.mode = ChopMode::regions; rs.regions = 16;
+            p.chop (rs);
+            p.chopSettings = rs;
+            p.setSelectedSlice (2);
+            p.setOriginalBpm (92.0);
+            p.setOriginalKey (makeKey (9, true));
+            p.setSemitones (2);
+            p.setTargetBpm (100.0);
+            p.waitForRender (10000);
+            std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+            ed->setSize (1100, 880);
+            juce::MidiBuffer hit;
+            hit.addEvent (juce::MidiMessage::noteOn (1, 42, 1.0f), 0);
+            p.processBlock (out, hit);
+            auto snap = [&] (const juce::String& suffix)
+            {
+                const auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+                juce::File f (snapshotPath + suffix + ".png");
+                f.deleteFile();
+                juce::FileOutputStream fos (f);
+                juce::PNGImageFormat().writeImageToStream (img, fos);
+                std::cout << "  wrote snapshot " << f.getFullPathName() << "\n";
+            };
+            auto clickTab = [&] (const juce::String& name)
+            {
+                for (auto* c : ed->getChildren())
+                    if (auto* b = dynamic_cast<juce::Button*> (c); b != nullptr && b->getButtonText() == name && b->onClick)
+                        b->onClick();
+            };
+            snap ("_chop");
+            clickTab ("Pad");
+            snap ("_pad");
+            clickTab ("Process");
+            snap ("_process");
+
+            juce::String serr;
+            p.setSliceParams (0, [] (Slice& sl) { sl.reverse = true; });
+            p.sliceToNewTrack (serr);
+            p.sliceToNewTrack (serr);
+            p.assignChopToPad (1, 3, 9);
+            p.setTrackPadParams (1, 4, [] (Slice& sl) { sl.reverse = true; });
+            p.selectedTrackPad = 3;
+            p.viewMode = 1;
+            p.currentTrack = 1;
+            std::unique_ptr<juce::AudioProcessorEditor> ted (p.createEditor());
+            {
+                // a key plays bank B while bank A is shown -> B lights blue
+                juce::MidiBuffer hitB;
+                hitB.addEvent (juce::MidiMessage::noteOn (2, 36 + 16 + 2, 1.0f), 0);
+                p.processBlock (out, hitB);
+                for (auto* c : ted->getChildren()) if (auto* pg = dynamic_cast<PadGrid*> (c)) pg->tick();
+            }
+            ted->setSize (1100, 880);
+            ed = std::move (ted);
+            juce::MidiBuffer hit2;
+            hit2.addEvent (juce::MidiMessage::noteOn (2, 36 + 3, 1.0f), 0);
+            p.processBlock (out, hit2);
+            for (int i = 0; i < 20; ++i) { juce::MidiBuffer none; p.processBlock (out, none); }
+            snap ("_tracks");
+
+            // 40 slices: banks A-C have samples, bank C half empty; a key hits bank B while C is shown
+            ChopSettings r40; r40.mode = ChopMode::regions; r40.regions = 40;
+            p.viewMode = 0;
+            p.chop (r40);
+            p.setSelectedSlice (33);
+            std::unique_ptr<juce::AudioProcessorEditor> bed (p.createEditor());
+            bed->setSize (1100, 880);
+            ed = std::move (bed);
+            for (auto* c : ed->getChildren())
+                if (auto* pg = dynamic_cast<PadGrid*> (c))
+                {
+                    pg->setBank (2);
+                    juce::MidiBuffer hb;
+                    hb.addEvent (juce::MidiMessage::noteOn (5, 36 + 17, 1.0f), 0);
+                    p.processBlock (out, hb);
+                    pg->tick();
+                }
+            snap ("_banks");
+        }
+        tmp.deleteFile();
+    }
+
+    std::cout << (failures == 0 ? "\nALL PASSED\n" : "\nFAILURES: " + std::to_string (failures) + "\n");
+    return failures == 0 ? 0 : 1;
+}

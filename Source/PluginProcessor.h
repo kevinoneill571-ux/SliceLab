@@ -1,0 +1,263 @@
+#pragma once
+
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_audio_formats/juce_audio_formats.h>
+#include <juce_audio_utils/juce_audio_utils.h>
+#include "SampleModel.h"
+#include "Chopper.h"
+#include "Analysis.h"
+#include <array>
+#include <atomic>
+#include <deque>
+#include <functional>
+#include <memory>
+
+class SliceLabProcessor : public juce::AudioProcessor
+{
+public:
+    static constexpr int kMaxVoices = 32;
+    static constexpr int kMaxSlices = 128;
+    static constexpr int kMaxTracks = 16;
+
+    /** "Source" ids: -1 is the sample editor, 0..kMaxTracks-1 are tracks. */
+    static constexpr int kEditorSource = -1;
+
+    SliceLabProcessor();
+    ~SliceLabProcessor() override;
+
+    //==============================================================================
+    void prepareToPlay (double sampleRate, int samplesPerBlock) override;
+    void releaseResources() override {}
+    bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
+    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    using AudioProcessor::processBlock;
+
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override { return true; }
+
+    const juce::String getName() const override { return "SliceLab"; }
+    bool acceptsMidi() const override  { return true; }
+    bool producesMidi() const override { return false; }
+    bool isMidiEffect() const override { return false; }
+    double getTailLengthSeconds() const override { return 0.0; }
+
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
+
+    void getStateInformation (juce::MemoryBlock& destData) override;
+    void setStateInformation (const void* data, int sizeInBytes) override;
+
+    //==============================================================================
+    // Message-thread API used by the editor. The message thread is the only writer of
+    // `data` and `tracks`, so it may read them freely; every write is published under `dataLock`.
+
+    const slicelab::SampleData& getData() const noexcept { return data; }
+    int getDataVersion() const noexcept { return dataVersion.load(); }
+
+    bool loadFile (const juce::File& file, juce::String& error);
+
+    /** e.g. "*.wav;*.aiff;*.flac;*.mp3;*.m4a..." - every format this Mac can decode. */
+    juce::String getAudioWildcard() const { return formatManager.getWildcardForAllFormats(); }
+    bool isAudioFileExtension (const juce::File& f) const
+    {
+        return f.hasFileExtension (getAudioWildcard().removeCharacters ("*.").replaceCharacter (',', ';'));
+    }
+
+    /** Runs an edit on a copy of the sample, pushes undo, then swaps it in. */
+    void applyEdit (const std::function<void (slicelab::SampleData&)>& edit, bool killVoices = false);
+
+    /** Tweaks a slice's playback parameters in place (not part of undo). */
+    void setSliceParams (int index, const std::function<void (slicelab::Slice&)>& fn);
+
+    /** For live gestures (dragging slice points): push undo once, then update live. */
+    void pushUndoSnapshot();
+    void setSlicesLive (const std::vector<slicelab::Slice>& slices);
+
+    /** Changes whenever the audio buffer may have changed (not on slice tweaks). */
+    int getAudioRevision() const noexcept { return audioRevision.load(); }
+
+    bool canUndo() const noexcept { return ! undoStack.empty(); }
+    bool canRedo() const noexcept { return ! redoStack.empty(); }
+    void undo();
+    void redo();
+
+    void chop (const slicelab::ChopSettings& settings);
+
+    int  getSelectedSlice() const noexcept { return selectedSlice; }
+    void setSelectedSlice (int i);
+
+    /** Lowest note that triggers slice / pad 1 (MPC pad A01). Default 36 = C1 in Live. */
+    int getRootNote() const noexcept { return rootNote.load (std::memory_order_relaxed); }
+
+    /** Moves the whole pad layout so `note` plays pad A01 (pad n = note + n - 1, across all banks). */
+    void setRootNote (int note);
+
+    /** Low-key learn: the next MIDI note-on (any channel) becomes pad A01 instead of playing. */
+    void startLowKeyLearn() noexcept  { learningLowKey = true; }
+    void cancelLowKeyLearn() noexcept { learningLowKey = false; }
+    bool isLearningLowKey() const noexcept { return learningLowKey.load(); }
+
+    //==============================================================================
+    // Key, tempo and pitch of the sample (non-destructive, like Ableton's warp / the MPC's
+    // warp and semitone controls). The audio you edit stays as loaded; what you hear is a
+    // version rendered in the background with these settings. Slices keep their places.
+
+    struct Tune
+    {
+        double originalBpm = 0.0;       // 0 = unknown (no steady beat found)
+        slicelab::KeyId originalKey = -1;
+        double targetBpm = 0.0;         // the tempo it plays at: 10% to 200% of originalBpm
+        int semitones = 0;              // -48..+48 (4 octaves each way)
+        bool preserveKey = true;        // tempo changes keep the pitch (else tape-style speed change)
+    };
+
+    const Tune& getTune() const noexcept { return tune; }
+    void setOriginalBpm (double bpm);   // also moves the target tempo by the same amount
+    void setOriginalKey (slicelab::KeyId key);
+    void setTargetBpm (double bpm);
+    void setSemitones (int semitones);
+    void setPreserveKey (bool on);
+    void resetTune();                   // back to the original tempo and pitch
+
+    static constexpr int kMaxSemitones = 48;
+    static constexpr double kMinTempoRatio = 0.1, kMaxTempoRatio = 2.0;
+    double getMinTargetBpm() const;     // 10% of the original (or slower renders would get too long)
+    double getMaxTargetBpm() const;     // 200% of the original
+
+    /** The key you hear: original + semitones (+ the speed change when Preserve key is off). */
+    slicelab::KeyId getCurrentKey() const;
+    /** How far the sound you hear is pitched from the original, in semitones (can be fractional). */
+    double getPitchShiftSemis() const;
+
+    bool isTuneActive() const noexcept;
+    bool isRenderPending() const noexcept { return renderDone.load() != renderGen.load(); }
+    bool waitForRender (int timeoutMs) const;
+
+    /** The tempo / pitch processing itself, exposed for tests. */
+    static juce::AudioBuffer<float> renderTune (const juce::AudioBuffer<float>& source, double sampleRate, const Tune&);
+
+    //==============================================================================
+    // Tracks ("Slice to New Track")
+
+    int getNumTracks() const noexcept { return (int) tracks.size(); }
+    const slicelab::Track& getTrack (int i) const { return *tracks[(size_t) i]; }
+
+    /** Copies the current sample and its chops into a new track on the next free MIDI channel.
+        Returns the new track's index, or -1 (with `error` set). */
+    int sliceToNewTrack (juce::String& error);
+    void deleteTrack (int index);
+    void renameTrack (int index, const juce::String& name);
+    void setTrackChannel (int index, int channel);
+    void assignChopToPad (int track, int pad, int chop);
+    void resetTrackPads (int track);
+    void setTrackPadParams (int track, int pad, const std::function<void (slicelab::Slice&)>& fn);
+    int  nextFreeChannel() const;
+
+    bool saveTrackToFile (int index, const juce::File& file, juce::String& error);
+    int  loadTrackFromFile (const juce::File& file, juce::String& error);
+    static constexpr const char* kTrackFileExtension = ".slicetrack";
+
+    //==============================================================================
+    // On-screen pads and buttons trigger sounds through this queue (not MIDI), so they always
+    // play exactly the source they show, whatever the MIDI channel routing is.
+    void uiNoteOn (int source, int index, float velocity);
+    void uiNoteOff (int source, int index);
+
+    /** Hit counters for pad lights. */
+    uint32_t getTriggerCount (int source, int index) const noexcept
+    {
+        const int i = (source + 1) * kMaxSlices + index;
+        return i >= 0 && i < (int) triggerCounts.size() ? triggerCounts[(size_t) i].load (std::memory_order_relaxed) : 0;
+    }
+
+    /** Visual feedback: per voice, the source sample position (-1 = idle) and its source. */
+    std::array<std::atomic<int>, kMaxVoices> voicePlayheads;
+    std::array<std::atomic<int>, kMaxVoices> voiceSources;
+
+    // remembered UI state
+    slicelab::ChopSettings chopSettings;
+    int padBank = 0;
+    int viewMode = 0;          // 0 = sample edit, 1 = tracks
+    int currentTrack = 0;
+    int selectedTrackPad = 0;
+
+    juce::AudioProcessorValueTreeState apvts;
+
+private:
+    struct Voice
+    {
+        bool active = false;
+        int source = kEditorSource;    // editor or track index
+        int channel = 0;               // MIDI channel that started it, 0 = on-screen
+        int note = -1;
+        int slice = -1;
+        int start = 0, end = 0;        // slice range in source samples
+        double posScale = 1.0;         // played-buffer samples per edited-sample sample (tempo changes)
+        double pos = 0.0, inc = 1.0;   // read position / step in source samples
+        bool reverse = false;
+        bool oneShot = true;
+        bool released = false;
+        int muteGroup = 0;
+        float gainL = 1.0f, gainR = 1.0f;
+        float env = 0.0f, attackStep = 1.0f, releaseStep = 1.0f;
+        float tailSamples = 0.0f;      // one-shot end fade length (in output samples)
+        float choke = 1.0f;            // fast fade when choked / stolen
+        bool choking = false;
+        uint64_t age = 0;
+    };
+
+    struct UiEvent { int source = -1, index = 0; float velocity = 0.0f; bool on = true; };
+
+    void handleMidi (const juce::MidiMessage&);
+    void handleUiEvents();
+    void startVoice (int source, int index, int note, int channel, float velocity);
+    void releaseVoices (int source, int note, int channel);
+    void renderVoices (juce::AudioBuffer<float>& out, int startSample, int numSamples);
+    const slicelab::SampleData* sourceData (int source) const noexcept;
+    const juce::AudioBuffer<float>* sourceAudio (int source) const noexcept;
+    void requestRender (bool audioChanged);
+    void analyseSample (const juce::String& fileName);
+    void publish (slicelab::SampleData&& newData, bool killVoices);
+    void addTrack (std::unique_ptr<slicelab::Track>);
+    juce::ValueTree trackToTree (const slicelab::Track&) const;
+    std::unique_ptr<slicelab::Track> trackFromTree (const juce::ValueTree&);
+    bool decodeAudio (const juce::MemoryBlock&, slicelab::SampleData&);
+    static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
+
+    slicelab::SampleData data;
+    std::vector<std::unique_ptr<slicelab::Track>> tracks;
+    juce::SpinLock dataLock;
+    std::atomic<int> dataVersion { 0 };
+    std::atomic<int> audioRevision { 0 };
+    std::atomic<bool> killAllVoices { false };
+    int nextTrackUid = 1;
+
+    std::deque<slicelab::SampleData> undoStack, redoStack;
+    static constexpr size_t kUndoLimit = 16;
+
+    std::array<Voice, kMaxVoices> voices;
+    uint64_t voiceCounter = 0;
+    double hostRate = 44100.0;
+    std::atomic<int> rootNote { 36 };
+    std::atomic<bool> learningLowKey { false };
+    int selectedSlice = 0;
+
+    juce::AbstractFifo uiFifo { 256 };
+    std::array<UiEvent, 256> uiEvents;
+    std::array<std::atomic<uint32_t>, (kMaxTracks + 1) * kMaxSlices> triggerCounts {};
+
+    std::atomic<float>* masterParam = nullptr;
+    juce::AudioFormatManager formatManager;
+
+    Tune tune;
+    std::unique_ptr<juce::AudioBuffer<float>> rendered;   // guarded by dataLock; null = play `data` as is
+    double renderedRatio = 1.0;                           // rendered length / edited length
+    std::atomic<int> renderGen { 0 }, renderDone { 0 };
+    std::atomic<bool> chokeEditorVoices { false };
+    juce::ThreadPool renderPool { juce::ThreadPoolOptions{}.withThreadName ("SliceLab render").withNumberOfThreads (1) };
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SliceLabProcessor)
+};

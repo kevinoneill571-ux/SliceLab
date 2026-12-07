@@ -1,0 +1,604 @@
+#include "PluginEditor.h"
+
+using namespace slicelab;
+
+SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
+    : AudioProcessorEditor (p), proc (p),
+      wave (p), tuneStrip (p), chopPanel (p, wave), slicePanel (p), processPanel (p, wave), trackWave (p), trackPanel (p), pads (p)
+{
+    setLookAndFeel (&lnf);
+
+    // ---- header
+    viewSwitch.onChange = [this] (int m) { setViewMode (m); };
+    addAndMakeVisible (viewSwitch);
+
+    sampleBox.onClick = [this] { if (tracksMode()) showTrackMenu(); else openFileChooser(); };
+    addAndMakeVisible (sampleBox);
+
+    prevArrow.setTooltip ("Previous track");
+    nextArrow.setTooltip ("Next track");
+    prevArrow.onClick = [this] { gotoTrack (proc.currentTrack - 1); };
+    nextArrow.onClick = [this] { gotoTrack (proc.currentTrack + 1); };
+    addChildComponent (prevArrow);
+    addChildComponent (nextArrow);
+
+    statusLabel.setFont (theme::font (14.0f));
+    statusLabel.setJustificationType (juce::Justification::centredRight);
+    addAndMakeVisible (statusLabel);
+
+    undoButton.setTooltip ("Undo (Cmd+Z)");
+    redoButton.setTooltip ("Redo (Cmd+Shift+Z)");
+    undoButton.onClick = [this] { proc.undo(); setStatus ("Undo"); };
+    redoButton.onClick = [this] { proc.redo(); setStatus ("Redo"); };
+    addAndMakeVisible (undoButton);
+    addAndMakeVisible (redoButton);
+
+    master.setRange (-48.0, 12.0, 0.1);
+    master.setDragScale (0.15);
+    master.setWheelStep (0.5);
+    master.textFromValue = [] (double v) { return (v > 0 ? "+" : "") + juce::String (v, 1) + " dB"; };
+    masterAttachment = std::make_unique<juce::ParameterAttachment> (*proc.apvts.getParameter ("master"),
+                                                                    [this] (float v) { master.setValue (v); });
+    master.onGestureStart = [this] { masterAttachment->beginGesture(); };
+    master.onGestureEnd   = [this] { masterAttachment->endGesture(); };
+    master.onChange = [this]
+    {
+        if (master.isDragging()) masterAttachment->setValueAsPartOfGesture ((float) master.getValue());
+        else                     masterAttachment->setValueAsCompleteGesture ((float) master.getValue());
+    };
+    masterAttachment->sendInitialUpdate();
+    addAndMakeVisible (master);
+
+    // ---- screen
+    addAndMakeVisible (wave);
+    addAndMakeVisible (tuneStrip);
+    wave.onCueChanged = [this] { chopPanel.refresh(); };
+    for (juce::Component* c : { (juce::Component*) &chopPanel, (juce::Component*) &slicePanel, (juce::Component*) &processPanel })
+        addChildComponent (c);
+    chopPanel.onStatus = processPanel.onStatus = [this] (const juce::String& s, bool err) { setStatus (s, err); };
+    addChildComponent (trackWave);
+    addChildComponent (trackPanel);
+    trackWave.onStatus = trackPanel.onStatus = [this] (const juce::String& s, bool err) { setStatus (s, err); };
+
+    // ---- bottom bar
+    chopTab.onClick    = [this] { showTab (Tab::chop); };
+    padTab.onClick     = [this] { showTab (Tab::pad); };
+    processTab.onClick = [this] { showTab (Tab::process); };
+    for (auto* t : { &chopTab, &padTab, &processTab }) addAndMakeVisible (t);
+
+    zoomOut.onClick = [this] { wave.zoomBy (2.0); };
+    zoomIn.onClick  = [this] { wave.zoomBy (0.5); };
+    zoomOut.setTooltip ("Zoom out (or use the scroll wheel over the waveform)");
+    zoomIn.setTooltip ("Zoom in");
+
+    playButton.setTooltip ("Hold to play the selected slice / pad");
+    playButton.onStateChange = [this]
+    {
+        if (playButton.isDown() && playingIndex < 0)
+        {
+            if (tracksMode())
+            {
+                if (proc.currentTrack >= proc.getNumTracks()
+                    || ! proc.getTrack (proc.currentTrack).padHasChop (proc.selectedTrackPad)) return;
+                playingSource = proc.currentTrack;
+                playingIndex = proc.selectedTrackPad;
+            }
+            else
+            {
+                if (! proc.getData().hasAudio()) return;
+                playingSource = SliceLabProcessor::kEditorSource;
+                playingIndex = proc.getSelectedSlice();
+            }
+            proc.uiNoteOn (playingSource, playingIndex, 0.9f);
+        }
+        else if (! playButton.isDown())
+        {
+            stopPlayButton();
+        }
+    };
+
+    slicePlus.setTooltip ("Split the slice at the cue point (click the waveform to set it)");
+    slicePlus.onClick = [this]
+    {
+        if (! proc.getData().hasAudio()) { setStatus ("Load a sample first", true); return; }
+        const int before = (int) proc.getData().slices.size();
+        wave.splitAt (wave.getCue());
+        if ((int) proc.getData().slices.size() == before)
+            setStatus ("Click the waveform inside a slice to set the cue point first", true);
+        else
+            setStatus ("Added a slice at the cue point");
+    };
+    for (auto* b : { &zoomOut, &zoomIn, &playButton, &slicePlus }) addAndMakeVisible (b);
+
+    sliceToTrack.getProperties().set ("primary", true);
+    sliceToTrack.setTooltip ("Copy the sample and its chops into a new track: chop 1 on pad 1, chop 2 on pad 2...\n"
+                             "Each track plays from its own MIDI channel.");
+    sliceToTrack.onClick = [this] { doSliceToNewTrack(); };
+    addAndMakeVisible (sliceToTrack);
+
+    prevTrack.onClick = [this] { gotoTrack (proc.currentTrack - 1); };
+    nextTrack.onClick = [this] { gotoTrack (proc.currentTrack + 1); };
+    resetPads.setTooltip ("Put the chops back on the pads in order (chop 1 on pad 1...), with default settings");
+    resetPads.onClick = [this]
+    {
+        if (proc.currentTrack >= proc.getNumTracks()) return;
+        proc.resetTrackPads (proc.currentTrack);
+        setStatus ("Pads reset: chop 1 on pad 1, chop 2 on pad 2...");
+    };
+    for (auto* b : { &prevTrack, &nextTrack, &resetPads }) addChildComponent (b);
+
+    // ---- pads
+    addAndMakeVisible (pads);
+    pads.onTrackPadSelected = [this] { refreshAll(); };
+
+    showTab (Tab::chop);
+    setResizable (true, true);
+    setResizeLimits (1000, 800, 2200, 1500);
+    setSize (1100, 880);
+    setWantsKeyboardFocus (true);
+
+    lastAudioRevision = proc.getAudioRevision();
+    wave.audioChanged();
+    wave.zoomToFit();
+    setViewMode (proc.viewMode);
+    refreshAll();
+    startTimerHz (30);
+}
+
+SliceLabEditor::~SliceLabEditor()
+{
+    stopTimer();
+    stopPlayButton();
+    setLookAndFeel (nullptr);
+}
+
+//==============================================================================
+void SliceLabEditor::paint (juce::Graphics& g)
+{
+    g.fillAll (theme::chassis);
+
+    g.setColour (theme::screen);
+    g.fillRoundedRectangle (screenArea.toFloat(), 6.0f);
+
+    g.saveState();
+    g.reduceClipRegion (screenArea);
+    g.setColour (theme::header);
+    g.fillRect (headerArea);
+    g.setColour (theme::bar);
+    g.fillRect (barArea);
+    g.restoreState();
+
+    g.setColour (theme::divider);
+    g.drawHorizontalLine (panelArea.getY(), (float) panelArea.getX() + 10, (float) panelArea.getRight() - 10);
+
+    // ZOOM - + group
+    if (! tracksMode())
+    {
+    g.setColour (theme::control);
+    g.fillRoundedRectangle (zoomArea.toFloat(), 3.0f);
+    g.setColour (theme::outline);
+    g.drawRoundedRectangle (zoomArea.toFloat().reduced (0.5f), 3.0f, 1.0f);
+    g.setColour (theme::text);
+    g.setFont (theme::font (15.0f, true));
+    g.drawText ("ZOOM", zoomArea, juce::Justification::centred);
+    }
+
+    g.setColour (theme::padPanel);
+    g.fillRoundedRectangle (padArea.toFloat(), 6.0f);
+}
+
+void SliceLabEditor::resized()
+{
+    auto r = getLocalBounds().reduced (10);
+    const int padH = juce::jlimit (280, 480, (int) (getHeight() * 0.42));
+    padArea = r.removeFromBottom (padH);
+    r.removeFromBottom (10);
+    screenArea = r;
+
+    auto s = screenArea;
+    headerArea = s.removeFromTop (58);
+    barArea = s.removeFromBottom (46);
+    panelArea = s.removeFromBottom (132);
+    trackWave.setBounds (s);
+    tuneStrip.setBounds (s.removeFromBottom (76));
+    wave.setBounds (s);
+
+    // header
+    auto h = headerArea.reduced (10, 7);
+    viewSwitch.setBounds (h.removeFromLeft (220).reduced (0, 4));
+    h.removeFromLeft (10);
+    if (tracksMode())
+    {
+        prevArrow.setBounds (h.removeFromLeft (34).reduced (0, 6));
+        h.removeFromLeft (4);
+    }
+    sampleBox.setBounds (h.removeFromLeft (juce::jmin (440, (int) (h.getWidth() * 0.45f))));
+    if (tracksMode())
+    {
+        h.removeFromLeft (4);
+        nextArrow.setBounds (h.removeFromLeft (34).reduced (0, 6));
+    }
+    master.setBounds (h.removeFromRight (104));
+    h.removeFromRight (10);
+    if (! tracksMode())
+    {
+        redoButton.setBounds (h.removeFromRight (60).reduced (0, 7));
+        h.removeFromRight (6);
+        undoButton.setBounds (h.removeFromRight (60).reduced (0, 7));
+    }
+    h.removeFromRight (14);
+    statusLabel.setBounds (h);
+
+    for (auto* panel : { (juce::Component*) &chopPanel, (juce::Component*) &slicePanel,
+                         (juce::Component*) &processPanel, (juce::Component*) &trackPanel })
+        panel->setBounds (panelArea);
+
+    // bottom bar
+    auto b = barArea.reduced (10, 6);
+    if (tracksMode())
+    {
+        prevTrack.setBounds (b.removeFromLeft (120));
+        b.removeFromLeft (6);
+        nextTrack.setBounds (b.removeFromLeft (120));
+        b.removeFromLeft (6);
+        resetPads.setBounds (b.removeFromLeft (120));
+        playButton.setBounds (b.removeFromRight (140));
+    }
+    else
+    {
+        for (auto* t : { &chopTab, &padTab, &processTab })
+        {
+            t->setBounds (b.removeFromLeft (94).withTrimmedTop (-6));
+            b.removeFromLeft (4);
+        }
+        b.removeFromLeft (12);
+        sliceToTrack.setBounds (b.removeFromRight (180));
+        b.removeFromRight (8);
+        slicePlus.setBounds (b.removeFromRight (90));
+        b.removeFromRight (8);
+        playButton.setBounds (b.removeFromRight (90));
+        b.removeFromRight (8);
+        zoomArea = b;
+        zoomOut.setBounds (zoomArea.withWidth (50).reduced (3));
+        zoomIn.setBounds (zoomArea.withTrimmedLeft (zoomArea.getWidth() - 50).reduced (3));
+    }
+
+    pads.setBounds (padArea);
+}
+
+void SliceLabEditor::setViewMode (int mode)
+{
+    stopPlayButton();
+    proc.viewMode = juce::jlimit (0, 1, mode);
+    const bool tr = tracksMode();
+    viewSwitch.setSelected (proc.viewMode);
+
+    for (juce::Component* c : { (juce::Component*) &wave, (juce::Component*) &tuneStrip, (juce::Component*) &chopTab, (juce::Component*) &padTab,
+                                (juce::Component*) &processTab, (juce::Component*) &zoomOut, (juce::Component*) &zoomIn,
+                                (juce::Component*) &slicePlus, (juce::Component*) &sliceToTrack,
+                                (juce::Component*) &undoButton, (juce::Component*) &redoButton })
+        c->setVisible (! tr);
+    for (juce::Component* c : { (juce::Component*) &trackWave, (juce::Component*) &trackPanel,
+                                (juce::Component*) &prevTrack, (juce::Component*) &nextTrack,
+                                (juce::Component*) &resetPads, (juce::Component*) &prevArrow, (juce::Component*) &nextArrow })
+        c->setVisible (tr);
+
+    if (tr)
+    {
+        chopPanel.setVisible (false);
+        slicePanel.setVisible (false);
+        processPanel.setVisible (false);
+    }
+    else
+    {
+        showTab (currentTab);
+    }
+
+    pads.setSource (tr ? proc.currentTrack : SliceLabProcessor::kEditorSource);
+    resized();
+    refreshAll();
+    repaint();
+}
+
+void SliceLabEditor::gotoTrack (int index)
+{
+    if (proc.getNumTracks() == 0) return;
+    stopPlayButton();
+    proc.currentTrack = juce::jlimit (0, proc.getNumTracks() - 1, index);
+    proc.selectedTrackPad = juce::jlimit (0, slicelab::Track::numPads - 1, proc.selectedTrackPad);
+    pads.setSource (proc.currentTrack);
+    refreshAll();
+}
+
+void SliceLabEditor::showTrackMenu()
+{
+    juce::PopupMenu m;
+    for (int i = 0; i < proc.getNumTracks(); ++i)
+    {
+        const auto& t = proc.getTrack (i);
+        m.addItem (i + 1, "Track " + juce::String (i + 1) + "  -  " + t.name + "  (MIDI ch " + juce::String (t.midiChannel) + ")",
+                   true, i == proc.currentTrack);
+    }
+    if (proc.getNumTracks() > 0) m.addSeparator();
+    m.addItem (1000, "Rename track...", proc.getNumTracks() > 0);
+    m.addItem (1001, "Load track file...", proc.getNumTracks() < SliceLabProcessor::kMaxTracks);
+
+    juce::Component::SafePointer<SliceLabEditor> safe (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&sampleBox), [safe] (int r)
+    {
+        if (safe == nullptr || r <= 0) return;
+        if (r == 1000) safe->trackPanel.renameCurrent();
+        else if (r == 1001) safe->trackPanel.loadTrack();
+        else safe->gotoTrack (r - 1);
+    });
+}
+
+void SliceLabEditor::doSliceToNewTrack()
+{
+    juce::String error;
+    const int idx = proc.sliceToNewTrack (error);
+    if (idx < 0) { setStatus (error, true); return; }
+    const auto& t = proc.getTrack (idx);
+    setViewMode (1);
+    pads.setSource (idx);
+    setStatus ("Track " + juce::String (idx + 1) + ": " + juce::String (t.sample.slices.size())
+               + " chops on pads, MIDI channel " + juce::String (t.midiChannel));
+}
+
+void SliceLabEditor::stopPlayButton()
+{
+    if (playingIndex >= 0) proc.uiNoteOff (playingSource, playingIndex);
+    playingIndex = -1;
+}
+
+void SliceLabEditor::showTab (Tab t)
+{
+    currentTab = t;
+    chopTab.setToggleState (t == Tab::chop, juce::dontSendNotification);
+    padTab.setToggleState (t == Tab::pad, juce::dontSendNotification);
+    processTab.setToggleState (t == Tab::process, juce::dontSendNotification);
+    chopPanel.setVisible (t == Tab::chop);
+    slicePanel.setVisible (t == Tab::pad);
+    processPanel.setVisible (t == Tab::process);
+}
+
+//==============================================================================
+void SliceLabEditor::setStatus (const juce::String& text, bool isError)
+{
+    statusLabel.setColour (juce::Label::textColourId, isError ? theme::orange : theme::text);
+    statusLabel.setText (text, juce::dontSendNotification);
+    statusTicks = 30 * 4;
+}
+
+void SliceLabEditor::refreshAll()
+{
+    const auto& d = proc.getData();
+    const int numTracks = proc.getNumTracks();
+
+    if (tracksMode())
+    {
+        if (proc.currentTrack >= numTracks) proc.currentTrack = juce::jmax (0, numTracks - 1);
+        if (pads.getSource() != proc.currentTrack) pads.setSource (proc.currentTrack);
+
+        if (numTracks > 0)
+        {
+            const auto& t = proc.getTrack (proc.currentTrack);
+            sampleBox.setCaption ("Track " + juce::String (proc.currentTrack + 1) + " of " + juce::String (numTracks)
+                                  + "  -  MIDI ch " + juce::String (t.midiChannel));
+            sampleBox.setSampleName (t.name);
+        }
+        else
+        {
+            sampleBox.setCaption ("Track");
+            sampleBox.setSampleName ({});
+        }
+        sampleBox.setPlaceholder ("No tracks yet");
+        sampleBox.setTooltip ("Click to pick a track");
+        prevArrow.setEnabled (proc.currentTrack > 0);
+        nextArrow.setEnabled (proc.currentTrack < numTracks - 1);
+        prevTrack.setEnabled (proc.currentTrack > 0);
+        nextTrack.setEnabled (proc.currentTrack < numTracks - 1);
+        resetPads.setEnabled (numTracks > 0);
+
+        if (statusTicks == 0)
+        {
+            statusLabel.setColour (juce::Label::textColourId, theme::textDim);
+            statusLabel.setText (numTracks > 0 ? juce::String (numTracks) + (numTracks == 1 ? " track" : " tracks")
+                                               : juce::String(),
+                                 juce::dontSendNotification);
+        }
+        trackPanel.refresh();
+        trackWave.repaint();
+    }
+    else
+    {
+        sampleBox.setCaption ("Sample");
+        sampleBox.setPlaceholder ("Click to load, or drag a sample here");
+        sampleBox.setTooltip ("Click to load a sample, or drag one onto the plugin");
+        sampleBox.setSampleName (d.hasAudio() ? d.name : juce::String());
+
+        if (statusTicks == 0)
+        {
+            statusLabel.setColour (juce::Label::textColourId, theme::textDim);
+            statusLabel.setText (d.hasAudio() ? juce::String (d.numSamples() / d.sampleRate, 2) + " s  -  "
+                                                    + juce::String (d.slices.size()) + " slices"
+                                              : juce::String(),
+                                 juce::dontSendNotification);
+        }
+        sliceToTrack.setEnabled (d.hasAudio() && ! d.slices.empty() && numTracks < SliceLabProcessor::kMaxTracks);
+    }
+
+    undoButton.setEnabled (proc.canUndo());
+    redoButton.setEnabled (proc.canRedo());
+    chopPanel.refresh();
+    slicePanel.refresh();
+    tuneStrip.refresh();
+    pads.refresh();
+    pads.repaint();
+    wave.repaint();
+}
+
+void SliceLabEditor::timerCallback()
+{
+    if (const int rev = proc.getAudioRevision(); rev != lastAudioRevision)
+    {
+        lastAudioRevision = rev;
+        wave.audioChanged();
+    }
+
+    if (const int v = proc.getDataVersion(); v != lastVersion)
+    {
+        lastVersion = v;
+        refreshAll();
+    }
+
+    pads.tick();
+    if (tracksMode()) trackWave.repaint();
+    else              wave.repaint();
+
+    if (statusTicks > 0 && --statusTicks == 0)
+        refreshAll();
+}
+
+bool SliceLabEditor::keyPressed (const juce::KeyPress& key)
+{
+    if (tracksMode())
+    {
+        if (key == juce::KeyPress::leftKey)  { gotoTrack (proc.currentTrack - 1); return true; }
+        if (key == juce::KeyPress::rightKey) { gotoTrack (proc.currentTrack + 1); return true; }
+        return false;
+    }
+    if (key == juce::KeyPress ('z', juce::ModifierKeys::commandModifier, 0)) { proc.undo(); return true; }
+    if (key == juce::KeyPress ('z', juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier, 0))
+    { proc.redo(); return true; }
+    return false;
+}
+
+//==============================================================================
+void SliceLabEditor::openFileChooser()
+{
+    auto start = lastFolder.isDirectory() ? lastFolder
+                                          : juce::File::getSpecialLocation (juce::File::userMusicDirectory);
+    chooser = std::make_unique<juce::FileChooser> ("Load a sample", start, proc.getAudioWildcard());
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                          [this] (const juce::FileChooser& fc)
+                          {
+                              const auto f = fc.getResult();
+                              if (f.existsAsFile()) loadFile (f);
+                          });
+}
+
+void SliceLabEditor::loadFile (const juce::File& f, int attempt)
+{
+    juce::String error;
+    if (f.hasFileExtension (SliceLabProcessor::kTrackFileExtension))
+    {
+        const int idx = proc.loadTrackFromFile (f, error);
+        if (idx < 0) { setStatus (error, true); return; }
+        setViewMode (1);
+        setStatus ("Loaded " + f.getFileName() + " as track " + juce::String (idx + 1) + " on MIDI channel "
+                   + juce::String (proc.getTrack (idx).midiChannel));
+        return;
+    }
+
+    juce::MouseCursor::showWaitCursor();
+    const bool ok = f.existsAsFile() && proc.loadFile (f, error);
+    juce::MouseCursor::hideWaitCursor();
+
+    if (! ok)
+    {
+        // Sample browsers like Splice may still be finishing the download when the drop lands:
+        // if the file is brand new (or not there yet), give it a few more tries.
+        const bool fresh = ! f.existsAsFile()
+                           || f.getLastModificationTime() > juce::Time::getCurrentTime() - juce::RelativeTime::seconds (10);
+        if (fresh && attempt < 12)
+        {
+            setStatus ("Waiting for " + f.getFileName() + "...");
+            juce::Component::SafePointer<SliceLabEditor> safe (this);
+            juce::Timer::callAfterDelay (400, [safe, f, attempt]
+            {
+                if (safe != nullptr) safe->loadFile (f, attempt + 1);
+            });
+            return;
+        }
+        setStatus (error.isNotEmpty() ? error : "Couldn't load " + f.getFileName(), true);
+        return;
+    }
+
+    lastFolder = f.getParentDirectory();
+    if (tracksMode()) setViewMode (0);
+    wave.clearRange();
+    wave.setCue (0);
+    wave.audioChanged();
+    wave.zoomToFit();
+    lastAudioRevision = proc.getAudioRevision();
+    setStatus ("Loaded " + f.getFileName());
+    refreshAll();
+}
+
+void SliceLabEditor::loadFirstAudioFile (const juce::StringArray& paths)
+{
+    // Prefer files with a known audio extension, otherwise try whatever was dropped.
+    for (const auto& p : paths)
+        if (proc.isAudioFileExtension (juce::File (p))
+            || juce::File (p).hasFileExtension (SliceLabProcessor::kTrackFileExtension)) { loadFile (juce::File (p)); return; }
+    for (const auto& p : paths)
+        if (! juce::File (p).isDirectory()) { loadFile (juce::File (p)); return; }
+    setStatus ("That isn't an audio file", true);
+}
+
+juce::StringArray SliceLabEditor::pathsFromText (const juce::String& text)
+{
+    juce::StringArray result;
+    for (auto line : juce::StringArray::fromLines (text))
+    {
+        line = line.trim().unquoted();
+        if (line.startsWithIgnoreCase ("file://"))
+            result.add (juce::URL (line).getLocalFile().getFullPathName());
+        else if (juce::File::isAbsolutePath (line))
+            result.add (line);
+    }
+    return result;
+}
+
+void SliceLabEditor::setDragHover (bool h)
+{
+    if (dragHover != h) { dragHover = h; repaint(); }
+}
+
+void SliceLabEditor::paintOverChildren (juce::Graphics& g)
+{
+    if (! dragHover) return;
+    const auto area = (tracksMode() ? trackWave.getBounds() : wave.getBounds()).toFloat();
+    g.setColour (theme::red.withAlpha (0.18f));
+    g.fillRect (area);
+    g.setColour (theme::red);
+    g.drawRect (area, 3.0f);
+    g.setFont (theme::font (26.0f, true));
+    g.setColour (juce::Colours::white);
+    g.drawText ("DROP TO LOAD", area, juce::Justification::centred);
+}
+
+bool SliceLabEditor::isInterestedInFileDrag (const juce::StringArray& files)
+{
+    for (const auto& f : files)
+        if (! juce::File (f).isDirectory()) return true;
+    return false;
+}
+
+void SliceLabEditor::filesDropped (const juce::StringArray& files, int, int)
+{
+    setDragHover (false);
+    loadFirstAudioFile (files);
+}
+
+bool SliceLabEditor::isInterestedInTextDrag (const juce::String& text)
+{
+    return ! pathsFromText (text).isEmpty();
+}
+
+void SliceLabEditor::textDropped (const juce::String& text, int, int)
+{
+    setDragHover (false);
+    loadFirstAudioFile (pathsFromText (text));
+}

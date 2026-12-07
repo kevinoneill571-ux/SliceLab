@@ -1,0 +1,99 @@
+#pragma once
+
+#include "PluginProcessor.h"
+#include "WaveformView.h"
+#include "PadGrid.h"
+#include "Panels.h"
+#include "TrackView.h"
+#include "TuneStrip.h"
+#include "Widgets.h"
+#include "Theme.h"
+
+/** MPC-style layout: the sample screen on top (header, waveform, tab panel, bottom bar)
+    and the pad section below it. */
+class SliceLabEditor : public juce::AudioProcessorEditor,
+                       public juce::FileDragAndDropTarget,
+                       public juce::TextDragAndDropTarget,
+                       private juce::Timer
+{
+public:
+    explicit SliceLabEditor (SliceLabProcessor&);
+    ~SliceLabEditor() override;
+
+    void paint (juce::Graphics&) override;
+    void paintOverChildren (juce::Graphics&) override;
+    void resized() override;
+    bool keyPressed (const juce::KeyPress&) override;
+
+    bool isInterestedInFileDrag (const juce::StringArray& files) override;
+    void filesDropped (const juce::StringArray& files, int x, int y) override;
+    void fileDragEnter (const juce::StringArray&, int, int) override { setDragHover (true); }
+    void fileDragExit (const juce::StringArray&) override { setDragHover (false); }
+
+    // Some apps hand over a dragged sample as a path or file:// URL in plain text
+    bool isInterestedInTextDrag (const juce::String& text) override;
+    void textDropped (const juce::String& text, int x, int y) override;
+    void textDragEnter (const juce::String&, int, int) override { setDragHover (true); }
+    void textDragExit (const juce::String&) override { setDragHover (false); }
+
+private:
+    enum class Tab { chop = 0, pad = 1, process = 2 };
+
+    void timerCallback() override;
+    void loadFile (const juce::File&, int attempt = 0);
+    void loadFirstAudioFile (const juce::StringArray& paths);
+    static juce::StringArray pathsFromText (const juce::String& text);
+    void setDragHover (bool);
+    void openFileChooser();
+    void showTab (Tab);
+    void setStatus (const juce::String&, bool isError = false);
+    void refreshAll();
+    void setViewMode (int mode);
+    bool tracksMode() const noexcept { return proc.viewMode == 1; }
+    void gotoTrack (int index);
+    void showTrackMenu();
+    void doSliceToNewTrack();
+    void stopPlayButton();
+
+    SliceLabProcessor& proc;
+    theme::LookAndFeel lnf;
+    juce::TooltipWindow tooltips { this, 700 };
+
+    // header
+    SegmentedControl viewSwitch { { "Sample edit", "Tracks" } };
+    SampleBox sampleBox;
+    juce::TextButton prevArrow { juce::String::fromUTF8 ("\xe2\x97\x80") }, nextArrow { juce::String::fromUTF8 ("\xe2\x96\xb6") };
+    juce::Label statusLabel;
+    juce::TextButton undoButton { "Undo" }, redoButton { "Redo" };
+    DataField master { "Master" };
+    std::unique_ptr<juce::ParameterAttachment> masterAttachment;
+
+    // screen
+    WaveformView wave;
+    TuneStrip tuneStrip;
+    ChopPanel chopPanel;
+    SlicePanel slicePanel;
+    ProcessPanel processPanel;
+    TrackWaveView trackWave;
+    TrackPanel trackPanel;
+
+    // bottom bar
+    ModeTab chopTab { "Chop" }, padTab { "Pad" }, processTab { "Process" };
+    juce::TextButton zoomOut { "-" }, zoomIn { "+" }, playButton { "Play" }, slicePlus { "Slice+" },
+                     sliceToTrack { "Slice to new track" },
+                     prevTrack { "Prev track" }, nextTrack { "Next track" }, resetPads { "Reset pads" };
+    Tab currentTab = Tab::chop;
+    int playingSource = 0, playingIndex = -1;
+
+    // pads
+    PadGrid pads;
+
+    juce::Rectangle<int> screenArea, headerArea, barArea, panelArea, zoomArea, padArea;
+    std::unique_ptr<juce::FileChooser> chooser;
+    juce::File lastFolder;
+    bool dragHover = false;
+    int lastVersion = -1, lastAudioRevision = -1;
+    int statusTicks = 0;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SliceLabEditor)
+};

@@ -1,0 +1,141 @@
+# SliceLab
+
+An MPC-style sample chopper instrument (VST3 / AU) for Ableton Live. Load one sample, chop it
+into up to 128 slices across 8 pad banks, and play the slices from MIDI: slice 1 is note C1
+(36), slice 2 is C#1, and so on.
+
+## Using it in Live
+
+1. Rescan plugins (Settings > Plug-Ins > Rescan), then drag **SliceLab** onto a MIDI track.
+2. Drag a sample onto the plugin (from Splice, Finder or Live's browser, or a clip from a Live track), or click the **SAMPLE** box.
+3. On the **CHOP** tab, pick a mode. The sample re-chops as soon as you change a setting, as on the MPC:
+   - **Manual**: click the waveform to add slice points.
+   - **Threshold**: transient detection, with Sensitivity and Min length.
+   - **Regions**: N equal slices.
+   - **BPM**: a beat grid. **Detect** guesses the tempo, assuming the sample is whole bars of 4/4.
+4. Play pads with MIDI (pad A01 = C1, A02 = C#1 ...) or click them (higher on a pad = louder).
+
+### The screen
+- **Number fields** (START, END, CUE, TUNE ...): click to select, drag up or down or scroll to change,
+  hold Shift for fine steps, double-click to type a value. Fields with a down arrow open a list.
+- **Waveform**: click to set the CUE point and play that slice. Drag a green slice line to move it
+  (LINK SLICES keeps shared points together; hold Alt to split them, Cmd to skip zero-snap).
+  Double-click to split, shift-drag to select a range, right-click for more, scroll to zoom.
+  The strip under the waveform shows the whole sample: drag it to scroll.
+- **Bottom bar**: CHOP / PAD / PROCESS tabs, ZOOM - +, PLAY (hold to hear the selected slice),
+  SLICE+ (split at the cue point).
+
+### Key, tempo and pitch (the strip under the waveform)
+- **KEY / BPM** (left): the original sample's key and tempo. SliceLab reads them from the file name
+  when it has them (Splice and most packs: `RNB_88_vocal_Cm.wav`), otherwise detects them from the audio.
+  It shows "-" when there's nothing to find (no key in a drum loop, no tempo in a one-shot).
+  If a value is wrong, pick the key from its list or double-click BPM and type it.
+- **PITCH dial**: 12 o'clock is the original pitch. Turn right to go up and left to go down, in semitones,
+  up to 4 octaves (48 st) each way.
+- **TEMPO dial**: 12 o'clock is the original BPM. Turn left to slow down to 10% of it and right to speed up to
+  200% (for a 100 BPM sample: 10 to 200 BPM), in 1 BPM steps.
+- Dials: drag up/down or scroll; hold Shift for fine control; double-click to go back to 12 o'clock.
+- **PRESERVE KEY** on: the key stays the same at any tempo. Off: faster plays higher, slower plays lower, like a record.
+- **PLAYS IN / NEW BPM** (right): the key and tempo you're hearing now. **RESET** goes back to the original.
+
+This doesn't change your sample: you still edit the original, and SliceLab plays a processed copy
+(updated in the background; NEW BPM says UPDATING meanwhile). Slices stay where they are and play
+longer or shorter with the tempo. SLICE TO NEW TRACK copies what you hear, at the new pitch and tempo.
+Extreme settings (several octaves down, for example) sound grainy, as they do in other samplers.
+
+### PAD tab (per slice)
+Tune, Fine, Level, Pan, Attack, Decay (Release in Note On mode), Reverse, One shot / Note on,
+Mute group (slices in the same group cut each other off), and Snap 0X (move the slice ends to zero crossings).
+
+### PROCESS tab (destructive, undoable)
+Target is **Range**, the selected **Slice**, or the **Whole** sample. Tools: Normalize, Reverse,
+Fade in/out, Silence, Crop, Discard, Stretch (time-stretch keeping pitch, 25-400%), and Pitch
+(+-24 st, with or without keeping the length). Slice points follow every edit.
+Undo/Redo: buttons or Cmd+Z / Cmd+Shift+Z (16 levels).
+
+### Pads
+Banks A-H hold 16 slices each (128 total). Pad lights: yellow = has a slice, green = selected,
+red = no sample assigned. A pad flashes white when it's hit.
+
+Bank buttons: green = the bank shown in the center, white dot = the bank has samples,
+blue = a key just played a pad in that bank while another bank is shown. Only clicking a bank
+button changes which bank is shown, and the plugin always opens on bank A.
+
+### Playing the pads from a MIDI keyboard
+Nothing to map: keys count up from the **low key** (C1 by default) across every bank.
+Keys 1-16 play bank A, key 17 plays bank B pad 1, key 33 plays bank C pad 1, and so on.
+If your keyboard's lowest key isn't C1 (25-key keyboards often start at C2), press **LEARN**
+in the KEYBOARD section, then press your lowest key once. You can also drag, scroll or type
+the LOW KEY field (a note name like `C2` or a number). The low key is saved with the Live set and
+also applies to tracks. In Live, the plugin hears your keyboard when its track is armed
+(selecting a MIDI track arms it by default).
+
+The edited audio and all slices are saved inside the Live set, so the original file isn't needed.
+
+## Tracks (Slice to New Track)
+
+Once a sample is chopped, press the red **SLICE TO NEW TRACK** button. SliceLab copies the sample
+and its chops into a new track and puts them on pads in order: chop 1 on pad 1, chop 2 on pad 2, and so on.
+The plugin switches to the **TRACKS** view (use the SAMPLE EDIT / TRACKS switch at the top left to go back).
+
+- **Every track has its own MIDI channel.** Track 1 gets channel 1, track 2 gets channel 2, and so on
+  (up to 16 tracks). Change it with **MIDI CH**. On each track, pad 1 is C1, pad 2 is C#1, and so on.
+  All tracks can play at once. Paging only changes which track you see and edit.
+- The sample editor's own slices play on any channel that no track uses. Before you make a track,
+  everything works as it did.
+- **Paging**: ◀ ▶ next to the track name, PREV TRACK / NEXT TRACK, the left/right arrow keys,
+  or click the track name for a list.
+- **Pads**: click a pad to select it (even an empty one). Its settings show below the waveform:
+  **CHOP** (which chop it plays, or None), Tune, Fine, Level, Pan, Attack, Decay, Reverse,
+  One shot / Note on, and Mute group. Or click a chop on the waveform to put it on the selected pad.
+  **RESET PADS** puts the chops back in order with their original settings.
+- Each track keeps its own copy of the audio. Editing the sample afterwards doesn't change your tracks.
+- **SAVE FILE** writes the track (audio, chops and pads) to a `.slicetrack` file. **LOAD FILE**
+  (or dragging a `.slicetrack` onto the plugin) adds it as a new track on the next free channel.
+  Tracks are also saved inside the Live set automatically.
+
+### Playing tracks from separate MIDI tracks in Live
+1. Put SliceLab on a MIDI track (say "SliceLab").
+2. Make another MIDI track for each SliceLab track. In its **MIDI To** menus, choose the
+   "SliceLab" track, then the channel ("1-SliceLab" for track 1, and so on). If you don't see
+   the In/Out section, turn on Live's View > In/Out.
+3. Clips on those MIDI tracks now play their own SliceLab track, each from its own pads.
+   Clips on the SliceLab track itself send channel 1, so they play track 1 (or the sample
+   editor if no track is on channel 1).
+
+## Building
+
+Needs macOS with Apple's Command Line Tools (`xcode-select --install`) and Python 3.
+JUCE 8.0.10 is a git submodule in `external/JUCE`; CMake and Ninja go in a local `.tools/venv`.
+
+```bash
+git clone --recursive https://github.com/kevinoneill571-ux/SliceLab.git
+cd SliceLab
+python3 -m venv .tools/venv && .tools/venv/bin/pip install cmake ninja
+```
+
+(Already cloned without `--recursive`? Run `git submodule update --init`.)
+
+```bash
+export PATH="$PWD/.tools/venv/bin:$PATH"
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+build/SliceLabTests_artefacts/Release/SliceLabTests      # engine + processor tests
+```
+
+Install:
+
+```bash
+A=build/SliceLab_artefacts/Release
+codesign --force --deep -s - "$A/VST3/SliceLab.vst3" "$A/AU/SliceLab.component"
+ditto "$A/VST3/SliceLab.vst3" ~/Library/Audio/Plug-Ins/VST3/SliceLab.vst3
+ditto "$A/AU/SliceLab.component" ~/Library/Audio/Plug-Ins/Components/SliceLab.component
+```
+
+## Code map
+- `Source/Chopper.*`: transient detection (spectral flux), regions, BPM grid, tempo guess
+- `Source/Analysis.*`: key detection (chroma + key profiles), tempo detection, key/BPM from file names
+- `Source/SampleOps.*`: destructive edits, WSOLA time-stretch, pitch shift
+- `Source/SampleModel.*`: slice and track data, slice remapping after edits, zero-crossing snap
+- `Source/PluginProcessor.*`: 32-voice slice sampler, MIDI-channel routing to tracks, undo, state save/load, `.slicetrack` files
+- `Source/WaveformView.*`, `PadGrid.*`, `Panels.*` (CHOP / PAD / PROCESS tabs), `TrackView.*` (tracks view waveform and panel), `TuneStrip.*` (key / tempo / pitch strip), `Widgets.*` (MPC-style fields and buttons), `Theme.h`, `PluginEditor.*`: UI
