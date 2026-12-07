@@ -464,6 +464,8 @@ BassView::BassView (SliceLabProcessor& p)
     velFilter.setTooltip ("How much velocity changes the filter envelope");
     velBoost.setTooltip ("How much velocity changes the boost");
     bend.setTooltip ("Pitch bend range, in semitones up or down");
+    octave.setTooltip ("Moves everything you play down or up, up to 4 octaves each way.\n"
+                       "Your computer keyboard's A key plays C3 in Live: -2 octaves makes it C1, deep in the bass.");
     glide.setTooltip ("Time to slide from one note's pitch to the next");
     startPhase.setTooltip ("Where the waveform starts when a note is triggered");
     morph.setTooltip ("Drag across to morph the waveform: Saw octave, Saw, Square, Sine");
@@ -484,7 +486,7 @@ BassView::BassView (SliceLabProcessor& p)
     driveType.setTooltip ("Overdrive (smooth) or Clip (hard)");
     synthFx.setTooltip ("Switch between the synth controls and the effects");
 
-    for (auto* c : std::initializer_list<juce::Component*> { &velAmp, &velFilter, &velBoost, &bend, &glide, &level, &display, &morph,
+    for (auto* c : std::initializer_list<juce::Component*> { &velAmp, &velFilter, &velBoost, &octave, &bend, &glide, &level, &display, &morph,
                                                              &startPhase, &sub, &fifth, &boost, &boostFreq, &boostEnvGain, &boostEnvFreq,
                                                              &cutoff, &reso, &filterEnv, &hp, &driveType, &drive,
                                                              &attack, &ampDecay, &filterDecay, &pitchMod, &retrig })
@@ -560,7 +562,12 @@ void BassView::tick()
         delayTime.setVisible (fxShown && ! sync);
         delayNote.setVisible (fxShown && sync);
     }
-    if (proc.padBank.load() != lastBank || proc.getRootNote() != lastRoot) refresh();
+    const int oct = juce::roundToInt (s.getRawParameterValue ("bass_octave")->load());
+    if (proc.padBank.load() != lastBank || proc.getRootNote() != lastRoot || oct != lastOctave)
+    {
+        lastOctave = oct;
+        refresh();
+    }
 }
 
 juce::Rectangle<int> BassView::addSection (juce::Rectangle<int> area, const juce::String& title)
@@ -617,7 +624,7 @@ void BassView::resized()
         auto vel = row1.removeFromLeft (row1.getWidth() / 2 - gap / 2);
         row1.removeFromLeft (gap);
         layoutKnobs (addSection (vel, "Velocity control"), { &velAmp, &velFilter, &velBoost });
-        layoutKnobs (addSection (row1, "Performance"), { &bend, &glide, &level });
+        layoutKnobs (addSection (row1, "Performance"), { &octave, &bend, &glide, &level });
 
         // row 2: oscillator screen + morph bar | envelope
         auto row2 = r.removeFromTop (r.getHeight() * 52 / 100);
@@ -705,7 +712,8 @@ void BassView::paint (juce::Graphics& g)
     g.setColour (theme::textDim);
     g.setFont (theme::font (13.0f, true));
     g.drawText ("PAD BANK", bankLabelArea, juce::Justification::centredRight);
-    const int low = proc.getRootNote() + 16 * proc.padBank.load();
+    const int low = proc.getRootNote() + 16 * proc.padBank.load()
+                  + 12 * juce::roundToInt (s.getRawParameterValue ("bass_octave")->load());
     g.setColour (theme::text);
     g.setFont (theme::font (15.0f));
     g.drawText ("Pads play " + noteName (low) + juce::String::fromUTF8 (" \xe2\x80\x93 ") + noteName (low + 15),

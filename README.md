@@ -111,6 +111,9 @@ no pads on screen, but your controller's pads play it.
   bank is shared with the sample pages). The bass also always listens on its own **Bass MIDI ch** (16 by default,
   top right), on any page, so a separate MIDI track in Live set to that channel can play it while the pads play samples
   (if a SliceLab track uses the same channel, the track plays instead).
+- **Octave** (Performance section) moves everything you play down or up, up to 4 octaves each way, and
+  the "Pads play" range at the bottom follows it. Live's computer keyboard starts at C3 (the A key):
+  set Octave to -2 to play it down at C1. Presets don't change it.
 - One note at a time: the newest key wins, and letting go goes back to a key still held. **Glide time** slides between
   notes; **Retrig** off lets overlapping notes slide without restarting the envelopes. Pitch bend uses **Bend range**.
 - **Oscillator**: drag the name bar to morph Saw octave, Saw, Square and Sine; **Start phase** Free / 0° / 180°;

@@ -1376,6 +1376,25 @@ int main()
             run (p, 2, [] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOff (16, 40), 0); });
             CHECK (p.getBassNote() == -1, "and off when no key is held");
 
+            // Octave dial: the A key on Live's computer keyboard plays C3 (60); -2 octaves makes it C1
+            setParam (p, "bass_octave", -2.0f);
+            run (p, 2, [] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOn (16, 60, 1.0f), 0); });
+            CHECK (p.getBassNote() == 36, "Octave -2 plays key C3 as C1 (" + std::to_string (p.getBassNote()) + ")");
+            setParam (p, "bass_octave", 4.0f);
+            run (p, 1, nullptr);
+            CHECK (p.getBassNote() == 108, "turning the dial moves the held note too (+4 octaves)");
+            run (p, 2, [] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOff (16, 60), 0); });
+            CHECK (p.getBassNote() == -1, "note off still stops it");
+            setParam (p, "bass_octave", -2.0f);
+            bass_presets::apply (p.apvts, { "Deep Sub", true, {} });
+            CHECK (juce::roundToInt (getParam (p, "bass_octave")) == -2, "loading a preset keeps your Octave setting");
+            setParam (p, "bass_octave", 0.0f);
+            bass_presets::apply (p.apvts, { "Init Bass", true, {} });
+            setParam (p, "bass_wave", 3.0f);
+            setParam (p, "bass_cutoff", 20000.0f);
+            setParam (p, "bass_filterEnv", 0.0f);
+            setParam (p, "bass_reso", 0.0f);
+
             // pad routing: only on the Bass page, offset by the pad bank
             run (p, 2, [] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOn (1, 36, 1.0f), 0); });
             CHECK (p.getBassNote() == -1, "pads (ch 1) don't play the bass on the sample pages");

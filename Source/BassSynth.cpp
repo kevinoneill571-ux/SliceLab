@@ -81,6 +81,9 @@ void BassSynth::addParameters (Layout& l)
     addFloat (l, "bass_velAmp", "Vel Amp", 0, 100, 50, "%");
     addFloat (l, "bass_velFilter", "Vel Filter", 0, 100, 0, "%");
     addFloat (l, "bass_velBoost", "Vel Boost", 0, 100, 0, "%");
+    l.add (std::make_unique<juce::AudioParameterInt> (juce::ParameterID { "bass_octave", 1 }, "Bass Octave", -4, 4, 0,
+               juce::AudioParameterIntAttributes().withStringFromValueFunction ([] (int v, int)
+               { return v == 0 ? juce::String ("0 oct") : (v > 0 ? "+" : "") + juce::String (v) + " oct"; })));
     l.add (std::make_unique<juce::AudioParameterInt> (juce::ParameterID { "bass_bend", 1 }, "Bass Bend Range", 0, 12, 2));
     addFloat (l, "bass_glide", "Glide Time", 10, 2000, 10, "ms", 200,
               [] (float v, int) { return v >= 1000.0f ? juce::String (v / 1000.0f, 2) + " s" : juce::String (v, v < 100.0f ? 1 : 0) + " ms"; });
@@ -165,6 +168,7 @@ void BassSynth::attach (juce::AudioProcessorValueTreeState& s)
         return v;
     };
     p.velAmp = get ("bass_velAmp"); p.velFilter = get ("bass_velFilter"); p.velBoost = get ("bass_velBoost");
+    p.octave = get ("bass_octave");
     p.bend = get ("bass_bend"); p.glide = get ("bass_glide"); p.level = get ("bass_level");
     p.phase = get ("bass_phase"); p.wave = get ("bass_wave"); p.sub = get ("bass_sub"); p.fifth = get ("bass_fifth");
     p.boost = get ("bass_boost"); p.boostFreq = get ("bass_boostFreq");
@@ -367,7 +371,8 @@ void BassSynth::pitchBend (int value)
 void BassSynth::startNote (int note, float vel, bool legato)
 {
     currentNote = note;
-    targetPitch = note;
+    octaveShift = 12 * juce::roundToInt (p.octave->load());
+    targetPitch = juce::jlimit (0, 127, note + octaveShift);
     if (ampStage == 0) pitch = note;          // nothing sounding: no glide
 
     const bool retrigger = ! legato || p.retrig->load() > 0.5f;
@@ -390,6 +395,10 @@ void BassSynth::startNote (int note, float vel, bool legato)
 //==============================================================================
 void BassSynth::updateBlockSettings()
 {
+    // the Octave dial moves a held note too (it glides there)
+    octaveShift = 12 * juce::roundToInt (p.octave->load());
+    if (voiceOn) targetPitch = juce::jlimit (0, 127, currentNote + octaveShift);
+
     velAmp = p.velAmp->load() / 100.0f;
     velFilter = p.velFilter->load() / 100.0f;
     velBoost = p.velBoost->load() / 100.0f;

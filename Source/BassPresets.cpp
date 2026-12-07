@@ -57,9 +57,17 @@ namespace
         param.endChangeGesture();
     }
 
+    /** Octave is how you play, not the sound: presets leave it alone. */
+    juce::StringArray presetIds (juce::AudioProcessorValueTreeState& s)
+    {
+        auto ids = BassSynth::parameterIds (s);
+        ids.removeString ("bass_octave");
+        return ids;
+    }
+
     void applyValues (juce::AudioProcessorValueTreeState& s, const std::map<juce::String, float>& values)
     {
-        for (const auto& id : BassSynth::parameterIds (s))
+        for (const auto& id : presetIds (s))
             if (auto* param = s.getParameter (id))
             {
                 const auto it = values.find (id);
@@ -124,7 +132,7 @@ juce::File saveUser (juce::AudioProcessorValueTreeState& s, const juce::String& 
     if (clean.isEmpty()) return {};
     juce::ValueTree t ("SLICELAB_BASS");
     t.setProperty ("name", name.trim(), nullptr);
-    for (const auto& id : BassSynth::parameterIds (s))
+    for (const auto& id : presetIds (s))
         if (auto* param = s.getParameter (id))
             t.setProperty (id, param->convertFrom0to1 (param->getValue()), nullptr);
 

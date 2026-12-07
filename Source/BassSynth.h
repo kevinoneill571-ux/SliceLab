@@ -34,7 +34,8 @@ public:
     void render (float* left, float* right, int numSamples);
 
     bool isSounding() const noexcept { return voiceOn || tailLeft > 0; }
-    int getCurrentNote() const noexcept { return voiceOn ? currentNote : -1; }
+    /** The note sounding (after the Octave dial), -1 = none. */
+    int getCurrentNote() const noexcept { return voiceOn ? juce::jlimit (0, 127, currentNote + octaveShift) : -1; }
 
     //==============================================================================
     /** The oscillator's shape at a phase (0..1) for a morph position (0 Saw oct .. 3 Sine), no
@@ -50,7 +51,7 @@ public:
 private:
     struct P
     {
-        std::atomic<float>* velAmp {}, * velFilter {}, * velBoost {}, * bend {}, * glide {}, * level {};
+        std::atomic<float>* velAmp {}, * velFilter {}, * velBoost {}, * bend {}, * octave {}, * glide {}, * level {};
         std::atomic<float>* phase {}, * wave {}, * sub {}, * fifth {}, * boost {}, * boostFreq {}, * boostEnvGain {}, * boostEnvFreq {};
         std::atomic<float>* cutoff {}, * reso {}, * filterEnv {}, * hp {};
         std::atomic<float>* attack {}, * ampDecay {}, * filterDecay {}, * pitchMod {}, * retrig {};
@@ -91,7 +92,8 @@ private:
     std::array<int, 16> held {};
     int numHeld = 0;
     bool voiceOn = false;
-    int currentNote = 36;
+    int currentNote = 36;      // the key played (before the Octave dial)
+    int octaveShift = 0;       // semitones
     float velocity = 1.0f;
     double pitch = 36.0, targetPitch = 36.0;   // in semitones (MIDI note numbers)
     float bendSemis = 0.0f;

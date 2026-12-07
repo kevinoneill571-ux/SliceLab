@@ -144,7 +144,7 @@ private:
 
     // synth view
     ParamKnob velAmp { s, "bass_velAmp", "Amp" }, velFilter { s, "bass_velFilter", "Filter" }, velBoost { s, "bass_velBoost", "Boost" },
-              bend { s, "bass_bend", "Bend range" }, glide { s, "bass_glide", "Glide time" }, level { s, "bass_level", "Level" };
+              octave { s, "bass_octave", "Octave" }, bend { s, "bass_bend", "Bend range" }, glide { s, "bass_glide", "Glide time" }, level { s, "bass_level", "Level" };
     OscDisplay display;
     MorphBar morph;
     ParamChoice startPhase;
@@ -187,6 +187,6 @@ private:
     std::vector<Section> sections;
     juce::Rectangle<int> bottomArea, bankLabelArea, bankRangeArea;
     bool fxShown = false;
-    int lastBank = -1, lastRoot = -1;
+    int lastBank = -1, lastRoot = -1, lastOctave = 0;
     bool lastSync = false;
 };
