@@ -7,6 +7,8 @@
 #include "Chopper.h"
 #include "Analysis.h"
 #include "BassSynth.h"
+#include "DrumSynth.h"
+#include "Sequencer.h"
 #include <array>
 #include <atomic>
 #include <deque>
@@ -25,7 +27,7 @@ public:
     static constexpr int kEditorSource = -1;
 
     /** MIDI channel 1 (pads and clips on SliceLab's own track) plays what's on screen: the program
-        in Sample edit, the track shown on the Tracks page, the bass on the Bass page.
+        on the Edit page, the track shown on the Tracks page, the bass or drums on their pages.
         Tracks use channels 2-16, for separate MIDI tracks in Live. */
     static constexpr int kScreenChannel = 1;
     static constexpr int kFirstTrackChannel = 2;
@@ -281,7 +283,7 @@ public:
     // remembered UI state
     slicelab::ChopSettings chopSettings;
     std::atomic<int> padBank { 0 };
-    std::atomic<int> viewMode { 0 };   // 0 = sample edit, 1 = tracks, 2 = sampler, 3 = bass
+    std::atomic<int> viewMode { 0 };   // 0 = sample edit, 1 = tracks, 2 = sampler, 3 = bass, 4 = drums, 5 = sequencer
     std::atomic<int> currentTrack { 0 };   // read by the audio thread: channel 1 plays the track on screen
     int selectedTrackPad = 0;
 
@@ -297,6 +299,29 @@ public:
     int getBassNote() const noexcept { return bassNoteShown.load (std::memory_order_relaxed); }
     /** Plays the bass from the UI (no pads on the Bass page, but handy for tests). */
     void bassUiNote (int note, float velocity) { bassUiEvent.store (velocity > 0.0f ? note + 1 : -(note + 1)); }
+
+    //==============================================================================
+    // Drums page
+    static constexpr int kDrumPage = 4;
+    /** MIDI channel the drums always listen on, with the RD-8 note map (1..16, 0 = off). */
+    std::atomic<int> drumChannel { 10 };
+    /** Plays a drum voice from the page (clicking its name). */
+    void drumUiHit (int voice) noexcept { if (voice >= 0 && voice < DrumSynth::numVoices) drumUiHits.fetch_or (1u << voice); }
+    uint32_t getDrumHitCount (int voice) const noexcept { return drums.getHitCount (voice); }
+    bool isDrumAlt (int voice) const noexcept { return drums.isAlt (voice); }
+
+    //==============================================================================
+    // Sequencer (Drums and Sequencer pages). The message thread changes it only through
+    // editSequencer, which holds the lock the audio thread plays it under.
+    static constexpr int kSeqPage = 5;
+    /** Voices the sequencer starts use this channel (past MIDI's 16) so their note-offs stay apart. */
+    static constexpr int kSeqChannel = 17;
+    const seq::Sequencer& getSequencer() const noexcept { return sequencer; }
+    seq::Sequencer& getSequencerUnlocked() noexcept { return sequencer; }   // atomics only (transport, groove)
+    void editSequencer (const std::function<void (seq::Sequencer&)>& fn);
+    int getSequencerVersion() const noexcept { return seqVersion.load(); }
+    /** Track index for a uid, -1 = gone. */
+    int trackIndexForUid (int uid) const noexcept;
 
 private:
     struct Voice
@@ -416,6 +441,15 @@ private:
     std::atomic<float>* masterParam = nullptr;
 
     BassSynth bass;
+    DrumSynth drums;
+    std::atomic<uint32_t> drumUiHits { 0 };
+    seq::Sequencer sequencer;
+    std::atomic<int> seqVersion { 0 };
+    std::array<seq::Event, 256> seqEvents;
+    struct PendingOff { int64_t due = 0; int source = 0, note = 0; bool used = false; };
+    std::array<PendingOff, 128> pendingOffs;
+    int64_t sampleClock = 0;
+    void fireSequencerEvent (const seq::Event&);
     std::array<std::array<uint8_t, 128>, 17> bassMap {};   // per channel and key: bass note + 1 it started (0 = none)
     std::atomic<int> bassNoteShown { -1 }, bassUiEvent { 0 };
     juce::AudioFormatManager formatManager;

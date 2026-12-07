@@ -1,0 +1,961 @@
+#include "DrumView.h"
+
+using seq_ui::EditMode;
+
+//==============================================================================
+int seq_ui::findDrumLane (const seq::Pattern& p, int voice)
+{
+    for (int i = 0; i < (int) p.lanes.size(); ++i)
+        if (p.lanes[(size_t) i].kind == seq::LaneKind::drum && p.lanes[(size_t) i].index == voice) return i;
+    return -1;
+}
+
+int seq_ui::findAccentLane (const seq::Pattern& p)
+{
+    for (int i = 0; i < (int) p.lanes.size(); ++i)
+        if (p.lanes[(size_t) i].kind == seq::LaneKind::accent) return i;
+    return -1;
+}
+
+juce::String seq_ui::padName (int pad)
+{
+    return juce::String::charToString ((juce::juce_wchar) ('A' + pad / 16)) + juce::String (pad % 16 + 1).paddedLeft ('0', 2);
+}
+
+juce::String seq_ui::laneName (const SliceLabProcessor& p, const seq::Lane& l)
+{
+    switch (l.kind)
+    {
+        case seq::LaneKind::accent: return "Accent";
+        case seq::LaneKind::drum:   return DrumSynth::voiceName (l.index, p.isDrumAlt (l.index));
+        case seq::LaneKind::chop:   return "Chop " + juce::String (l.index + 1);
+        case seq::LaneKind::trackPad:
+        {
+            const int t = p.trackIndexForUid (l.trackUid);
+            if (t < 0) return "(track removed)";
+            return p.getTrack (t).name + juce::String::fromUTF8 (" \xc2\xb7 ") + padName (l.index);
+        }
+    }
+    return {};
+}
+
+namespace
+{
+    /** Applies one click (or one cell of a drag) to a step. */
+    void applyStepEdit (seq::Pattern& pat, int laneIndex, int step, EditMode mode, bool paintOn)
+    {
+        if (mode == EditMode::accent)
+        {
+            int a = seq_ui::findAccentLane (pat);
+            if (a < 0)
+            {
+                seq::Lane l;
+                l.kind = seq::LaneKind::accent;
+                pat.lanes.insert (pat.lanes.begin(), l);
+                a = 0;
+            }
+            pat.lanes[(size_t) a].steps[(size_t) step].on = paintOn;
+            return;
+        }
+        if (laneIndex < 0 || laneIndex >= (int) pat.lanes.size()) return;
+        auto& st = pat.lanes[(size_t) laneIndex].steps[(size_t) step];
+        switch (mode)
+        {
+            case EditMode::steps:  st.on = paintOn; break;
+            case EditMode::prob:   st.prob = ! st.prob; st.on = st.on || st.prob; break;
+            case EditMode::flam:   st.flam = ! st.flam; st.on = st.on || st.flam; break;
+            case EditMode::repeat: st.repeat = (uint8_t) (st.repeat >= 8 ? 1 : st.repeat * 2); st.on = true; break;
+            default: break;
+        }
+    }
+
+    void styleSmall (juce::TextButton& b, juce::Colour on)
+    {
+        b.setClickingTogglesState (false);
+        b.setColour (juce::TextButton::buttonOnColourId, on);
+        b.setColour (juce::TextButton::textColourOnId, theme::paleText);
+    }
+
+    void layoutPages (std::array<juce::TextButton, 4>& pages, juce::Rectangle<int> r)
+    {
+        const int w = r.getWidth() / 4;
+        for (auto& p : pages) p.setBounds (r.removeFromLeft (w).reduced (2, 0));
+    }
+
+    void refreshPages (std::array<juce::TextButton, 4>& pages, int page, int length)
+    {
+        for (int i = 0; i < 4; ++i)
+        {
+            pages[(size_t) i].setEnabled (i * 16 < length);
+            pages[(size_t) i].setToggleState (i == page, juce::dontSendNotification);
+        }
+    }
+}
+
+//==============================================================================
+SeqTransport::SeqTransport (SliceLabProcessor& p) : proc (p)
+{
+    prev.setTooltip ("Previous pattern (Left arrow key)");
+    next.setTooltip ("Next pattern (Right arrow key)");
+    prev.onClick = [this] { stepPattern (-1); };
+    next.onClick = [this] { stepPattern (1); };
+    patternBox.setTooltip ("The pattern playing and on screen (16 of them). Click to copy or clear it.");
+    patternBox.onClick = [this] { showPatternMenu(); };
+    play.setTooltip ("Runs the sequencer when Live is stopped, at Live's tempo.\n"
+                     "When Live plays, the sequencer follows Live's song position by itself.");
+    play.setColour (juce::TextButton::buttonOnColourId, theme::marker);
+    play.setColour (juce::TextButton::textColourOnId, theme::markerText);
+    play.onClick = [this]
+    {
+        auto& s = proc.getSequencerUnlocked();
+        s.setInternalPlay (! s.isInternalPlay());
+        refresh();
+    };
+    for (auto* b : { &prev, &next, &patternBox, &play }) addAndMakeVisible (b);
+    refresh();
+}
+
+void SeqTransport::stepPattern (int delta)
+{
+    proc.editSequencer ([delta] (seq::Sequencer& s)
+    {
+        s.current = juce::jlimit (0, seq::kNumPatterns - 1, s.current.load() + delta);
+    });
+    refresh();
+}
+
+void SeqTransport::showPatternMenu()
+{
+    const int cur = proc.getSequencer().current.load();
+    juce::PopupMenu copy;
+    for (int i = 0; i < seq::kNumPatterns; ++i)
+        copy.addItem (100 + i, "Pattern " + juce::String (i + 1), i != cur);
+    juce::PopupMenu m;
+    m.addSubMenu ("Copy this pattern to", copy);
+    m.addItem (1, "Clear all steps");
+    m.addItem (2, "Reset lanes (accent and the 11 drums, no steps)");
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (patternBox), [this, cur] (int r)
+    {
+        if (r <= 0) return;
+        proc.editSequencer ([r, cur] (seq::Sequencer& s)
+        {
+            auto& p = s.patterns[(size_t) cur];
+            if (r >= 100) s.patterns[(size_t) (r - 100)] = p;
+            else if (r == 1) for (auto& l : p.lanes) l.clear();
+            else if (r == 2) p.lanes = seq::Sequencer::defaultLanes();
+        });
+    });
+}
+
+void SeqTransport::refresh()
+{
+    const auto& s = proc.getSequencer();
+    patternBox.setButtonText ("Pattern " + juce::String (s.current.load() + 1));
+    prev.setEnabled (s.current.load() > 0);
+    next.setEnabled (s.current.load() < seq::kNumPatterns - 1);
+    const bool host = s.isHostDriven() && s.isRunning();
+    play.setToggleState (s.isRunning(), juce::dontSendNotification);
+    play.setButtonText (host ? "Live" : s.isInternalPlay() ? "Stop" : "Play");
+    lastRunning = s.isRunning();
+    lastHost = host;
+}
+
+void SeqTransport::tick()
+{
+    const auto& s = proc.getSequencer();
+    if (s.isRunning() != lastRunning || (s.isHostDriven() && s.isRunning()) != lastHost) refresh();
+}
+
+void SeqTransport::paint (juce::Graphics& g)
+{
+    g.setColour (theme::textDim);
+    g.setFont (theme::font (12.0f, true));
+    g.drawText ("PATTERN", patternBox.getBounds().translated (0, -patternBox.getHeight()).withHeight (patternBox.getY()),
+                juce::Justification::bottomLeft);
+}
+
+void SeqTransport::resized()
+{
+    auto r = getLocalBounds();
+    play.setBounds (r.removeFromRight (64).reduced (0, 6));
+    r.removeFromRight (8);
+    prev.setBounds (r.removeFromLeft (30).reduced (0, 6));
+    r.removeFromLeft (4);
+    next.setBounds (r.removeFromRight (30).reduced (0, 6));
+    r.removeFromRight (4);
+    patternBox.setBounds (r.reduced (0, 6));
+}
+
+//==============================================================================
+GrooveControls::GrooveControls (SliceLabProcessor& p) : proc (p)
+{
+    swing.setRange (25, 75, 1);
+    swing.textFromValue = [] (double v) { return juce::roundToInt (v) == 50 ? juce::String ("Off") : juce::String (juce::roundToInt (v)) + "%"; };
+    swing.setTooltip ("Swing: pushes every second step later (50% = straight, 66% = triplet feel)");
+    prob.setRange (0, 100, 1);
+    prob.textFromValue = [] (double v) { return juce::String (juce::roundToInt (v)) + "%"; };
+    prob.setTooltip ("How often steps marked Prob play");
+    flam.setRange (0, 24, 1);
+    flam.textFromValue = [] (double v) { return juce::String (juce::roundToInt (v) * 2) + " ms"; };
+    flam.setTooltip ("How far before the beat the grace hit of a Flam step comes");
+    juce::StringArray sizes;
+    for (int i = 0; i < seq::numStepSizes; ++i) sizes.add (seq::stepSizeName (i));
+    stepSize.setChoices (sizes);
+    stepSize.setTooltip ("How long each step is, for this pattern");
+    length.setRange (1, seq::kMaxSteps, 1);
+    length.setTooltip ("Steps in this pattern (up to 64). A lane can have its own length on the Sequencer page.");
+
+    swing.onChange = [this] { proc.editSequencer ([v = juce::roundToInt (swing.getValue())] (seq::Sequencer& s) { s.swing = v; }); };
+    prob.onChange = [this] { proc.editSequencer ([v = juce::roundToInt (prob.getValue())] (seq::Sequencer& s) { s.probability = v; }); };
+    flam.onChange = [this] { proc.editSequencer ([v = juce::roundToInt (flam.getValue())] (seq::Sequencer& s) { s.flam = v; }); };
+    stepSize.onChange = [this] { proc.editSequencer ([v = juce::roundToInt (stepSize.getValue())] (seq::Sequencer& s) { s.pattern().stepSize = v; }); };
+    length.onChange = [this] { proc.editSequencer ([v = juce::roundToInt (length.getValue())] (seq::Sequencer& s) { s.pattern().length = v; }); };
+    for (auto* f : { &swing, &prob, &flam, &stepSize, &length }) addAndMakeVisible (f);
+    refresh();
+}
+
+void GrooveControls::refresh()
+{
+    const auto& s = proc.getSequencer();
+    if (! swing.isDragging()) swing.setValue (s.swing.load());
+    if (! prob.isDragging()) prob.setValue (s.probability.load());
+    if (! flam.isDragging()) flam.setValue (s.flam.load());
+    stepSize.setValue (s.pattern().stepSize);
+    if (! length.isDragging()) length.setValue (s.pattern().length);
+}
+
+void GrooveControls::resized()
+{
+    auto r = getLocalBounds();
+    const int w = r.getWidth() / 5;
+    for (auto* f : { &swing, &prob, &flam, &stepSize, &length })
+        f->setBounds (r.removeFromLeft (w).reduced (3, 0));
+}
+
+//==============================================================================
+StepCells::StepCells (SliceLabProcessor& p) : proc (p) {}
+
+juce::Rectangle<float> StepCells::cellBounds (int i) const
+{
+    auto r = getLocalBounds().toFloat();
+    if (showNumbers) r.removeFromBottom (16.0f);
+    const float groupGap = 8.0f, gap = 3.0f;
+    const float w = (r.getWidth() - 3 * groupGap - 12 * gap) / 16.0f;
+    const float x = r.getX() + i * (w + gap) + (i / 4) * (groupGap - gap);
+    return { x, r.getY(), w, r.getHeight() };
+}
+
+int StepCells::cellAt (juce::Point<int> pt) const
+{
+    for (int i = 0; i < 16; ++i)
+        if (cellBounds (i).expanded (2.0f, 0.0f).contains (pt.toFloat())) return i;
+    return -1;
+}
+
+void StepCells::paint (juce::Graphics& g)
+{
+    const auto& sq = proc.getSequencer();
+    const auto& pat = sq.pattern();
+    const int patLen = juce::jlimit (1, seq::kMaxSteps, pat.length);
+    auto& patMutable = const_cast<seq::Pattern&> (pat);   // laneOf with create = false only reads
+    const int li = laneOf ? laneOf (patMutable, false) : -1;
+    const seq::Lane* lane = li >= 0 && li < (int) pat.lanes.size() ? &pat.lanes[(size_t) li] : nullptr;
+    const int ai = seq_ui::findAccentLane (pat);
+    const seq::Lane* acc = ai >= 0 ? &pat.lanes[(size_t) ai] : nullptr;
+    const bool isAccentLane = lane != nullptr && ! lane->isSound();
+    const int laneLen = lane != nullptr ? juce::jlimit (1, seq::kMaxSteps, lane->lengthIn (patLen)) : patLen;
+    const int playStep = sq.getStep();
+    const int playing = playStep >= 0 ? playStep % laneLen : -1;
+    const auto m = mode ? mode() : EditMode::steps;
+
+    for (int i = 0; i < 16; ++i)
+    {
+        const int step = page * 16 + i;
+        const auto r = cellBounds (i);
+        const bool inLane = step < laneLen;
+        const auto st = lane != nullptr ? lane->steps[(size_t) step] : seq::Step{};
+        const bool accented = acc != nullptr && acc->steps[(size_t) (step % juce::jlimit (1, seq::kMaxSteps, acc->lengthIn (patLen)))].on;
+
+        juce::Colour fill = ! inLane ? theme::bar : (i / 4) % 2 == 0 ? theme::control : theme::control.brighter (0.08f);
+        if (inLane && st.on) fill = isAccentLane ? theme::orange : theme::red;
+        g.setColour (fill);
+        g.fillRoundedRectangle (r, 3.0f);
+        g.setColour (theme::outline.withAlpha (inLane ? 1.0f : 0.4f));
+        g.drawRoundedRectangle (r.reduced (0.5f), 3.0f, 1.0f);
+
+        // accented hits get an orange bar (in Accent mode, every accented step shows it)
+        if (inLane && ! isAccentLane && accented && (st.on || m == EditMode::accent))
+        {
+            g.setColour (st.on ? theme::orange : theme::orange.withAlpha (0.6f));
+            g.fillRoundedRectangle (r.reduced (4.0f, 0.0f).withHeight (4.0f).translated (0.0f, 4.0f), 2.0f);
+        }
+
+        if (inLane && st.on)
+        {
+            g.setColour (juce::Colours::white);
+            g.setFont (theme::font (juce::jmin (13.0f, r.getHeight() * 0.38f), true));
+            juce::String tags;
+            if (st.prob) tags << "%";
+            if (st.flam) tags << "F";
+            if (st.repeat > 1) tags << "x" << (int) st.repeat;
+            if (tags.isNotEmpty())
+                g.drawText (tags, r.reduced (2.0f), juce::Justification::centredBottom, false);
+        }
+
+        if (step == playing && inLane)
+        {
+            g.setColour (juce::Colours::white);
+            g.drawRoundedRectangle (r.reduced (1.0f), 3.0f, 2.0f);
+        }
+
+        if (showNumbers)
+        {
+            g.setColour (step == playing ? theme::text : theme::textDim);
+            g.setFont (theme::font (12.0f));
+            g.drawText (juce::String (step + 1), juce::Rectangle<float> (r.getX(), r.getBottom(), r.getWidth(), 16.0f),
+                        juce::Justification::centred);
+        }
+    }
+}
+
+void StepCells::edit (int step, bool first)
+{
+    const auto m = mode ? mode() : EditMode::steps;
+    if (first)
+    {
+        // the first cell decides whether a drag paints steps on or off
+        const auto& pat = proc.getSequencer().pattern();
+        auto& pm = const_cast<seq::Pattern&> (pat);
+        const int li = m == EditMode::accent ? seq_ui::findAccentLane (pat) : (laneOf ? laneOf (pm, false) : -1);
+        const bool on = li >= 0 && li < (int) pat.lanes.size() && pat.lanes[(size_t) li].steps[(size_t) step].on;
+        paintValue = ! on;
+    }
+    proc.editSequencer ([this, step, m] (seq::Sequencer& s)
+    {
+        auto& pat = s.pattern();
+        const int li = laneOf ? laneOf (pat, true) : -1;
+        applyStepEdit (pat, li, step, m, paintValue);
+    });
+    repaint();
+}
+
+void StepCells::mouseDown (const juce::MouseEvent& e)
+{
+    lastCell = cellAt (e.getPosition());
+    if (lastCell < 0) return;
+    const auto& pat = proc.getSequencer().pattern();
+    auto& pm = const_cast<seq::Pattern&> (pat);
+    const int li = laneOf ? laneOf (pm, false) : -1;
+    const int patLen = juce::jlimit (1, seq::kMaxSteps, pat.length);
+    const int laneLen = li >= 0 ? pat.lanes[(size_t) li].lengthIn (patLen) : patLen;
+    if (page * 16 + lastCell >= laneLen) return;
+    edit (page * 16 + lastCell, true);
+}
+
+void StepCells::mouseDrag (const juce::MouseEvent& e)
+{
+    const auto m = mode ? mode() : EditMode::steps;
+    if (m != EditMode::steps && m != EditMode::accent) return;
+    const int c = cellAt (e.getPosition());
+    if (c < 0 || c == lastCell) return;
+    lastCell = c;
+    const auto& pat = proc.getSequencer().pattern();
+    if (page * 16 + c >= pat.length) return;
+    edit (page * 16 + c, false);
+}
+
+void StepCells::tick()
+{
+    const int st = proc.getSequencer().getStep();
+    if (st != lastShown)
+    {
+        lastShown = st;
+        repaint();
+    }
+}
+
+//==============================================================================
+DrumView::DrumView (SliceLabProcessor& p)
+    : proc (p), s (p.apvts), fltType (p.apvts, "drum_flt_hp", { "LP", "HP" }), groove (p), cells (p)
+{
+    struct K { juce::String id, label; };
+    for (int c = 0; c <= DrumSynth::numVoices; ++c)
+    {
+        auto col = std::make_unique<Column>();
+        col->voice = c - 1;
+        std::vector<K> knobs;
+        if (col->voice < 0)
+        {
+            knobs = { { "drum_accent", "Level" }, { "drum_volume", "Volume" } };
+            col->name.setButtonText ("Accent");
+            col->name.setTooltip ("Accent: steps on the Accent lane, and notes with velocity 110 or more, play louder by this level");
+        }
+        else
+        {
+            const int v = col->voice;
+            const juce::String base = "drum_" + DrumSynth::voiceId (v) + "_";
+            knobs.push_back ({ base + "level", "Level" });
+            for (auto [suffix, label] : { std::pair { "tune", "Tune" }, std::pair { "tone", "Tone" }, std::pair { "decay", "Decay" } })
+                if (s.getParameter (base + suffix) != nullptr) knobs.push_back ({ base + suffix, label });
+            if (v == DrumSynth::snare) knobs.push_back ({ "drum_sd_snappy", "Snappy" });
+            if (v == DrumSynth::clap)  knobs.push_back ({ "drum_cp_length", "Length" });
+            col->name.setTooltip ("Click to hear it and to edit its steps below.\nMIDI note "
+                                  + juce::String (DrumSynth::midiNote (v)) + " on the drum channel, pad "
+                                  + seq_ui::padName (v) + " on this page.");
+            if (DrumSynth::hasAltSound (v))
+            {
+                const juce::StringArray items = v == DrumSynth::rim ? juce::StringArray { "Rim", "Claves" }
+                                              : v == DrumSynth::clap ? juce::StringArray { "Clap", "Maracas" }
+                                                                     : juce::StringArray { "Tom", "Conga" };
+                col->alt = std::make_unique<ParamChoice> (s, base + "alt", items);
+                col->alt->setTooltip ("Switches this voice to its second sound");
+                addAndMakeVisible (*col->alt);
+            }
+            col->send = std::make_unique<ParamToggle> (s, base + "send", "Send");
+            col->send->setTooltip ("Sends this voice through the FX bus (Wave Designer, then the filter). "
+                                   "Voices not sent go straight out.");
+            addAndMakeVisible (*col->send);
+        }
+        for (const auto& k : knobs)
+        {
+            col->knobs.push_back (std::make_unique<ParamKnob> (s, k.id, k.label));
+            addAndMakeVisible (*col->knobs.back());
+        }
+        col->name.setClickingTogglesState (false);
+        col->name.setColour (juce::TextButton::buttonOnColourId, theme::pale);
+        col->name.setColour (juce::TextButton::textColourOnId, theme::paleText);
+        col->name.onClick = [this, c] { selectColumn (c); if (cols[(size_t) c]->voice >= 0) proc.drumUiHit (cols[(size_t) c]->voice); };
+        styleSmall (col->mute, theme::orange);
+        styleSmall (col->solo, theme::marker);
+        col->mute.setTooltip ("Mute this voice's lane in the pattern");
+        col->solo.setTooltip ("Solo this voice's lane in the pattern");
+        col->mute.onClick = [this, c] { toggleLaneFlag (c, false); };
+        col->solo.onClick = [this, c] { toggleLaneFlag (c, true); };
+        addAndMakeVisible (col->name);
+        addAndMakeVisible (col->mute);
+        if (col->voice >= 0) addAndMakeVisible (col->solo);
+        cols.push_back (std::move (col));
+    }
+
+    wdAttack.setTooltip ("Wave Designer: more or less punch at the start of each hit");
+    wdSustain.setTooltip ("Wave Designer: longer or shorter ring after each hit");
+    fltOn.setTooltip ("Turns the FX bus filter on");
+    fltType.setTooltip ("Low-pass or high-pass");
+    for (juce::Component* c : { (juce::Component*) &wdAttack, (juce::Component*) &wdSustain, (juce::Component*) &cutoff,
+                                (juce::Component*) &reso, (juce::Component*) &fltOn, (juce::Component*) &fltType,
+                                (juce::Component*) &groove })
+        addAndMakeVisible (c);
+
+    editMode.setTooltip ("What clicking a step does: turn it on/off, accent it, make it play by chance (Prob), "
+                         "add a grace hit (Flam), or repeat it 2, 4 or 8 times");
+    editMode.onChange = [this] (int) { cells.repaint(); };
+    addAndMakeVisible (editMode);
+    const char* pageNames[] { "1-16", "17-32", "33-48", "49-64" };
+    for (int i = 0; i < 4; ++i)
+    {
+        pages[(size_t) i].setButtonText (pageNames[i]);
+        pages[(size_t) i].setColour (juce::TextButton::buttonOnColourId, theme::pale);
+        pages[(size_t) i].setColour (juce::TextButton::textColourOnId, theme::paleText);
+        pages[(size_t) i].onClick = [this, i] { cells.page = i; refresh(); };
+        addAndMakeVisible (pages[(size_t) i]);
+    }
+    cells.showNumbers = true;
+    cells.mode = [this] { return (EditMode) editMode.getSelected(); };
+    cells.laneOf = [this] (seq::Pattern& pat, bool create) { return laneForColumn (pat, selected, create); };
+    addAndMakeVisible (cells);
+    clearLane.setTooltip ("Clears this voice's steps in the pattern");
+    clearLane.onClick = [this]
+    {
+        proc.editSequencer ([this] (seq::Sequencer& sq)
+        {
+            const int li = laneForColumn (sq.pattern(), selected, false);
+            if (li >= 0) sq.pattern().lanes[(size_t) li].clear();
+        });
+    };
+    addAndMakeVisible (clearLane);
+
+    juce::StringArray chans { "Off" };
+    for (int i = 1; i <= 16; ++i) chans.add (juce::String (i));
+    channel.setChoices (chans);
+    channel.setTooltip ("The drums always play from this MIDI channel (kick 36, snare 40, toms 45/47/50, rim 37,\n"
+                        "clap 39, cowbell 56, cymbal 51, open hat 46, closed hat 42), on any page.\n"
+                        "On the Drums page, every channel no track uses plays them from the pads too.\n"
+                        "If a SliceLab track uses this channel, the track plays instead.");
+    channel.onChange = [this] { proc.drumChannel = juce::roundToInt (channel.getValue()); };
+    selectColumn (1);
+}
+
+int DrumView::laneForColumn (seq::Pattern& pat, int column, bool create) const
+{
+    const int v = cols[(size_t) column]->voice;
+    if (v < 0)
+    {
+        int a = seq_ui::findAccentLane (pat);
+        if (a < 0 && create)
+        {
+            seq::Lane l;
+            l.kind = seq::LaneKind::accent;
+            pat.lanes.insert (pat.lanes.begin(), l);
+            a = 0;
+        }
+        return a;
+    }
+    int li = seq_ui::findDrumLane (pat, v);
+    if (li < 0 && create && pat.lanes.size() < (size_t) seq::kMaxLanes)
+    {
+        seq::Lane l;
+        l.kind = seq::LaneKind::drum;
+        l.index = v;
+        pat.lanes.push_back (l);
+        li = (int) pat.lanes.size() - 1;
+    }
+    return li;
+}
+
+void DrumView::toggleLaneFlag (int column, bool solo)
+{
+    proc.editSequencer ([this, column, solo] (seq::Sequencer& sq)
+    {
+        const int li = laneForColumn (sq.pattern(), column, true);
+        if (li < 0) return;
+        auto& l = sq.pattern().lanes[(size_t) li];
+        if (solo) l.solo = ! l.solo;
+        else l.mute = ! l.mute;
+    });
+}
+
+void DrumView::selectColumn (int column)
+{
+    selected = juce::jlimit (0, (int) cols.size() - 1, column);
+    for (int c = 0; c < (int) cols.size(); ++c)
+        cols[(size_t) c]->name.setToggleState (c == selected, juce::dontSendNotification);
+    cells.repaint();
+    repaint (stepTitleArea);
+}
+
+void DrumView::refresh()
+{
+    const auto& pat = proc.getSequencer().pattern();
+    for (int c = 0; c < (int) cols.size(); ++c)
+    {
+        auto& col = *cols[(size_t) c];
+        if (col.voice >= 0) col.name.setButtonText (DrumSynth::voiceName (col.voice, proc.isDrumAlt (col.voice)));
+        auto& pm = const_cast<seq::Pattern&> (pat);
+        const int li = laneForColumn (pm, c, false);
+        col.mute.setToggleState (li >= 0 && pat.lanes[(size_t) li].mute, juce::dontSendNotification);
+        col.solo.setToggleState (li >= 0 && pat.lanes[(size_t) li].solo, juce::dontSendNotification);
+    }
+    if (cells.page * 16 >= pat.length) cells.page = 0;
+    refreshPages (pages, cells.page, pat.length);
+    groove.refresh();
+    channel.setValue (proc.drumChannel.load());
+    cells.repaint();
+    repaint (stepTitleArea);
+}
+
+void DrumView::tick()
+{
+    if (const int v = proc.getSequencerVersion(); v != lastVersion)
+    {
+        lastVersion = v;
+        refresh();
+    }
+    for (auto& col : cols)
+    {
+        if (col->voice < 0) continue;
+        const uint32_t h = proc.getDrumHitCount (col->voice);
+        if (h != col->lastHits) { col->lastHits = h; col->flash = 5; repaint (col->area); }
+        else if (col->flash > 0 && --col->flash == 0) repaint (col->area);
+        // the alt switch renames the voice
+        const auto name = DrumSynth::voiceName (col->voice, proc.isDrumAlt (col->voice));
+        if (col->name.getButtonText() != name) { col->name.setButtonText (name); repaint (stepTitleArea); }
+    }
+    cells.tick();
+}
+
+juce::Rectangle<int> DrumView::addSection (juce::Rectangle<int> area, const juce::String& title)
+{
+    sections.push_back ({ area, title });
+    return area.reduced (10, 0).withTrimmedTop (26).withTrimmedBottom (8);
+}
+
+void DrumView::resized()
+{
+    sections.clear();
+    auto r = getLocalBounds().reduced (10, 8);
+    constexpr int gap = 8;
+
+    // bottom: the step row for the voice selected
+    auto stepsArea = r.removeFromBottom (juce::jlimit (150, 220, r.getHeight() * 24 / 100));
+    r.removeFromBottom (gap);
+    {
+        auto inner = addSection (stepsArea, {});
+        stepTitleArea = stepsArea.withHeight (26);
+        auto top = stepsArea.reduced (10, 0).withHeight (26).withTrimmedTop (3).withTrimmedBottom (1);
+        top.removeFromLeft (230);
+        clearLane.setBounds (top.removeFromRight (64));
+        top.removeFromRight (10);
+        layoutPages (pages, top.removeFromRight (juce::jmin (260, top.getWidth() / 2)));
+        top.removeFromRight (10);
+        editMode.setBounds (top.removeFromRight (juce::jmin (360, top.getWidth())));
+        inner.removeFromTop (6);
+        cells.setBounds (inner);
+    }
+
+    // middle: FX bus and groove
+    auto fxRow = r.removeFromBottom (juce::jlimit (112, 150, r.getHeight() * 26 / 100));
+    r.removeFromBottom (gap);
+    {
+        const int unit = (fxRow.getWidth() - 2 * gap) / 11;
+        auto wd = fxRow.removeFromLeft (unit * 3);
+        fxRow.removeFromLeft (gap);
+        auto flt = fxRow.removeFromLeft (unit * 3);
+        fxRow.removeFromLeft (gap);
+        {
+            auto inner = addSection (wd, "Wave Designer");
+            auto a = inner.removeFromLeft (inner.getWidth() / 2);
+            wdAttack.setBounds (a.withSizeKeepingCentre (juce::jmin (a.getWidth(), 100), juce::jmin (a.getHeight(), 110)));
+            wdSustain.setBounds (inner.withSizeKeepingCentre (juce::jmin (inner.getWidth(), 100), juce::jmin (inner.getHeight(), 110)));
+        }
+        {
+            auto inner = addSection (flt, "Filter");
+            fltOn.setBounds (flt.getRight() - 10 - 50, flt.getY() + 4, 50, 20);
+            fltType.setBounds (flt.getRight() - 10 - 50 - 8 - 80, flt.getY() + 4, 80, 20);
+            auto a = inner.removeFromLeft (inner.getWidth() / 2);
+            cutoff.setBounds (a.withSizeKeepingCentre (juce::jmin (a.getWidth(), 100), juce::jmin (a.getHeight(), 110)));
+            reso.setBounds (inner.withSizeKeepingCentre (juce::jmin (inner.getWidth(), 100), juce::jmin (inner.getHeight(), 110)));
+        }
+        auto inner = addSection (fxRow, "Groove");
+        groove.setBounds (inner.withSizeKeepingCentre (inner.getWidth(), juce::jmin (inner.getHeight(), 52)));
+    }
+
+    // top: the voices
+    {
+        auto inner = addSection (r, "Voices");
+        const int n = (int) cols.size();
+        const int w = inner.getWidth() / n;
+        for (int c = 0; c < n; ++c)
+        {
+            auto& col = *cols[(size_t) c];
+            auto a = c == n - 1 ? inner : inner.removeFromLeft (w);
+            col.area = a;
+            a = a.reduced (3, 0);
+            col.name.setBounds (a.removeFromTop (26));
+            a.removeFromTop (4);
+            auto ms = a.removeFromBottom (22);
+            col.mute.setBounds (ms.removeFromLeft (ms.getWidth() / 2).reduced (1, 0));
+            col.solo.setBounds (ms.reduced (1, 0));
+            a.removeFromBottom (4);
+            if (col.send != nullptr) col.send->setBounds (a.removeFromBottom (22));
+            a.removeFromBottom (4);
+            auto altArea = a.removeFromBottom (22);
+            if (col.alt != nullptr) col.alt->setBounds (altArea);
+            a.removeFromBottom (4);
+            const int kh = juce::jmin (a.getHeight() / 4, 96);
+            for (auto& k : col.knobs) k->setBounds (a.removeFromTop (kh));
+        }
+    }
+}
+
+void DrumView::paint (juce::Graphics& g)
+{
+    for (const auto& sec : sections)
+    {
+        g.setColour (theme::header);
+        g.fillRoundedRectangle (sec.area.toFloat(), 5.0f);
+        g.setColour (theme::divider);
+        g.drawRoundedRectangle (sec.area.toFloat().reduced (0.5f), 5.0f, 1.0f);
+        g.setColour (theme::textSoft);
+        g.setFont (theme::font (14.0f, true));
+        g.drawText (sec.title.toUpperCase(), sec.area.reduced (10, 0).withHeight (26), juce::Justification::centredLeft);
+    }
+
+    // step row title: whose steps these are
+    const auto& col = *cols[(size_t) selected];
+    g.setColour (theme::textSoft);
+    g.setFont (theme::font (14.0f, true));
+    g.drawText ("STEPS  " + juce::String::fromUTF8 ("\xc2\xb7  ") + col.name.getButtonText().toUpperCase(),
+                stepTitleArea.reduced (10, 0), juce::Justification::centredLeft);
+
+    // voice column dividers and hit lights
+    for (int c = 0; c < (int) cols.size(); ++c)
+    {
+        const auto& cl = *cols[(size_t) c];
+        if (c > 0)
+        {
+            g.setColour (theme::divider);
+            g.drawVerticalLine (cl.area.getX(), (float) cl.area.getY(), (float) cl.area.getBottom());
+        }
+        if (cl.voice >= 0)
+        {
+            const auto led = juce::Rectangle<float> (6.0f, 6.0f).withCentre ({ (float) cl.area.getRight() - 9.0f, (float) cl.area.getY() - 13.0f });
+            g.setColour (cl.flash > 0 ? theme::marker : theme::control);
+            g.fillEllipse (led);
+        }
+    }
+}
+
+//==============================================================================
+SequencerView::Row::Row (SequencerView& o, int l) : owner (o), lane (l), cells (o.proc), length ({})
+{
+    name.setTooltip ("Click to change the sound, clear the steps or remove the lane");
+    name.onClick = [this] { owner.showLaneMenu (lane); };
+    styleSmall (mute, theme::orange);
+    styleSmall (solo, theme::marker);
+    mute.setTooltip ("Mute this lane");
+    solo.setTooltip ("Solo this lane (only soloed lanes play)");
+    mute.onClick = [this] { owner.proc.editSequencer ([this] (seq::Sequencer& s) { if (lane < (int) s.pattern().lanes.size()) { auto& l = s.pattern().lanes[(size_t) lane]; l.mute = ! l.mute; } }); };
+    solo.onClick = [this] { owner.proc.editSequencer ([this] (seq::Sequencer& s) { if (lane < (int) s.pattern().lanes.size()) { auto& l = s.pattern().lanes[(size_t) lane]; l.solo = ! l.solo; } }); };
+    cells.mode = [this] { return (EditMode) owner.editMode.getSelected(); };
+    cells.laneOf = [this] (seq::Pattern& p, bool) { return lane < (int) p.lanes.size() ? lane : -1; };
+    length.setRange (0, seq::kMaxSteps, 1);
+    length.textFromValue = [] (double v) { return v < 0.5 ? juce::String ("Pat") : juce::String (juce::roundToInt (v)); };
+    length.setTooltip ("This lane's own length in steps (Pat = the pattern's). Shorter lanes loop on their own, for polyrhythms.");
+    length.onChange = [this]
+    {
+        owner.proc.editSequencer ([this, v = juce::roundToInt (length.getValue())] (seq::Sequencer& s)
+        {
+            if (lane < (int) s.pattern().lanes.size()) s.pattern().lanes[(size_t) lane].length = v;
+        });
+    };
+    for (juce::Component* c : { (juce::Component*) &name, (juce::Component*) &mute, (juce::Component*) &solo, (juce::Component*) &cells })
+        addAndMakeVisible (c);
+    addAndMakeVisible (length);
+}
+
+void SequencerView::Row::resized()
+{
+    auto r = getLocalBounds().reduced (0, 3);
+    name.setBounds (r.removeFromLeft (nameWidth - 8));
+    r.removeFromLeft (8);
+    auto ms = r.removeFromLeft (msWidth);
+    mute.setBounds (ms.removeFromLeft (msWidth / 2).reduced (1, 0));
+    solo.setBounds (ms.reduced (1, 0));
+    length.setBounds (r.removeFromRight (lengthWidth - 8));
+    r.removeFromRight (8);
+    r.removeFromLeft (8);
+    cells.setBounds (r);
+}
+
+void SequencerView::Row::paint (juce::Graphics& g)
+{
+    g.setColour (theme::divider.withAlpha (0.5f));
+    g.drawHorizontalLine (getHeight() - 1, 0.0f, (float) getWidth());
+}
+
+SequencerView::SequencerView (SliceLabProcessor& p) : proc (p), groove (p)
+{
+    viewport.setViewedComponent (&content, false);
+    viewport.setScrollBarsShown (true, false);
+    addAndMakeVisible (viewport);
+    addLane.setTooltip ("Adds a lane: a drum voice, a chop of the program on screen (Edit page), or a pad of one of your tracks");
+    addLane.onClick = [this]
+    {
+        juce::PopupMenu m;
+        addSoundItems (m);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (addLane), [this] (int r) { if (r > 0) applySound (-1, r); });
+    };
+    addAndMakeVisible (addLane);
+    editMode.setTooltip ("What clicking a step does: turn it on/off, accent it, make it play by chance (Prob), "
+                         "add a grace hit (Flam), or repeat it 2, 4 or 8 times");
+    editMode.onChange = [this] (int) { for (auto& r : rows) r->cells.repaint(); };
+    addAndMakeVisible (editMode);
+    const char* pageNames[] { "1-16", "17-32", "33-48", "49-64" };
+    for (int i = 0; i < 4; ++i)
+    {
+        pages[(size_t) i].setButtonText (pageNames[i]);
+        pages[(size_t) i].setColour (juce::TextButton::buttonOnColourId, theme::pale);
+        pages[(size_t) i].setColour (juce::TextButton::textColourOnId, theme::paleText);
+        pages[(size_t) i].onClick = [this, i] { page = i; refresh(); };
+        addAndMakeVisible (pages[(size_t) i]);
+    }
+    addAndMakeVisible (groove);
+}
+
+void SequencerView::addSoundItems (juce::PopupMenu& m)
+{
+    juce::PopupMenu drums;
+    for (int v = 0; v < DrumSynth::numVoices; ++v)
+        drums.addItem (100 + v, DrumSynth::voiceName (v, proc.isDrumAlt (v)));
+    m.addSubMenu ("Drums", drums);
+
+    juce::PopupMenu chops;
+    const int numChops = juce::jmin ((int) proc.getData().slices.size(), SliceLabProcessor::kMaxSlices);
+    for (int i = 0; i < numChops; ++i) chops.addItem (1000 + i, "Chop " + juce::String (i + 1) + "  (pad " + seq_ui::padName (i) + ")");
+    const auto progName = proc.getProgramInfo (proc.getCurrentProgramIndex()).name;
+    m.addSubMenu ("Chops of " + (progName.isNotEmpty() ? progName : juce::String ("the program on screen")), chops, numChops > 0);
+
+    for (int t = 0; t < proc.getNumTracks(); ++t)
+    {
+        juce::PopupMenu pads;
+        const auto& tr = proc.getTrack (t);
+        for (int pad = 0; pad < slicelab::Track::numPads; ++pad)
+            if (tr.padHasChop (pad))
+                pads.addItem (10000 + t * 200 + pad, "Pad " + seq_ui::padName (pad) + "  (chop " + juce::String (tr.padChop[(size_t) pad] + 1) + ")");
+        m.addSubMenu ("Track: " + tr.name, pads, pads.getNumItems() > 0);
+    }
+}
+
+void SequencerView::applySound (int lane, int id)
+{
+    seq::Lane proto;
+    if (id >= 10000)
+    {
+        const int t = (id - 10000) / 200;
+        if (t >= proc.getNumTracks()) return;
+        proto.kind = seq::LaneKind::trackPad;
+        proto.trackUid = proc.getTrack (t).uid;
+        proto.index = (id - 10000) % 200;
+    }
+    else if (id >= 1000) { proto.kind = seq::LaneKind::chop; proto.index = id - 1000; }
+    else if (id >= 100)  { proto.kind = seq::LaneKind::drum; proto.index = id - 100; }
+    else return;
+
+    proc.editSequencer ([lane, proto] (seq::Sequencer& s)
+    {
+        auto& lanes = s.pattern().lanes;
+        if (lane < 0)
+        {
+            if (lanes.size() < (size_t) seq::kMaxLanes) lanes.push_back (proto);
+        }
+        else if (lane < (int) lanes.size())
+        {
+            auto& l = lanes[(size_t) lane];
+            l.kind = proto.kind;
+            l.index = proto.index;
+            l.trackUid = proto.trackUid;
+        }
+    });
+}
+
+void SequencerView::showLaneMenu (int lane)
+{
+    const auto& lanes = proc.getSequencer().pattern().lanes;
+    if (lane >= (int) lanes.size()) return;
+    const bool sound = lanes[(size_t) lane].isSound();
+    juce::PopupMenu m, change;
+    if (sound)
+    {
+        addSoundItems (change);
+        m.addSubMenu ("Change sound", change);
+    }
+    m.addItem (1, "Clear steps");
+    m.addItem (2, "Remove lane");
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (rows[(size_t) lane]->name), [this, lane] (int r)
+    {
+        if (r >= 100) { applySound (lane, r); return; }
+        if (r <= 0) return;
+        proc.editSequencer ([lane, r] (seq::Sequencer& s)
+        {
+            auto& lanes = s.pattern().lanes;
+            if (lane >= (int) lanes.size()) return;
+            if (r == 1) lanes[(size_t) lane].clear();
+            else lanes.erase (lanes.begin() + lane);
+        });
+    });
+}
+
+void SequencerView::rebuildRows()
+{
+    const int n = (int) proc.getSequencer().pattern().lanes.size();
+    while ((int) rows.size() > n) rows.pop_back();
+    while ((int) rows.size() < n)
+    {
+        rows.push_back (std::make_unique<Row> (*this, (int) rows.size()));
+        content.addAndMakeVisible (*rows.back());
+    }
+    layoutRows();
+}
+
+void SequencerView::layoutRows()
+{
+    const int w = viewport.getMaximumVisibleWidth();
+    content.setSize (w, (int) rows.size() * rowHeight + 4);
+    for (int i = 0; i < (int) rows.size(); ++i)
+        rows[(size_t) i]->setBounds (0, i * rowHeight, w, rowHeight);
+}
+
+void SequencerView::refresh()
+{
+    const auto& pat = proc.getSequencer().pattern();
+    if (rows.size() != pat.lanes.size()) rebuildRows();
+    if (page * 16 >= pat.length) page = 0;
+    for (int i = 0; i < (int) rows.size(); ++i)
+    {
+        auto& row = *rows[(size_t) i];
+        const auto& l = pat.lanes[(size_t) i];
+        row.name.setButtonText (seq_ui::laneName (proc, l));
+        row.mute.setToggleState (l.mute, juce::dontSendNotification);
+        row.solo.setToggleState (l.solo, juce::dontSendNotification);
+        row.solo.setVisible (l.isSound());
+        if (! row.length.isDragging()) row.length.setValue (l.length);
+        row.cells.page = page;
+        row.cells.repaint();
+    }
+    addLane.setEnabled (pat.lanes.size() < (size_t) seq::kMaxLanes);
+    refreshPages (pages, page, pat.length);
+    groove.refresh();
+    repaint (gridHeader);
+}
+
+void SequencerView::tick()
+{
+    if (const int v = proc.getSequencerVersion(); v != lastVersion || proc.getProgramSwitchCount() != lastProgramSwitch)
+    {
+        lastVersion = v;
+        lastProgramSwitch = proc.getProgramSwitchCount();
+        refresh();
+    }
+    for (auto& r : rows) r->cells.tick();
+}
+
+void SequencerView::resized()
+{
+    auto r = getLocalBounds().reduced (10, 8);
+    bottomArea = r.removeFromBottom (64);
+    r.removeFromBottom (8);
+    {
+        auto b = bottomArea.reduced (10, 6);
+        auto top = b;
+        editMode.setBounds (top.removeFromLeft (juce::jmin (360, top.getWidth() / 3)).withSizeKeepingCentre (juce::jmin (360, top.getWidth() / 3), 30));
+        top.removeFromLeft (12);
+        layoutPages (pages, top.removeFromLeft (240).withSizeKeepingCentre (240, 30));
+        top.removeFromLeft (16);
+        groove.setBounds (top);
+    }
+    gridHeader = r.removeFromTop (22);
+    auto addRow = r.removeFromBottom (36);
+    r.removeFromBottom (4);
+    addLane.setBounds (addRow.removeFromLeft (nameWidth - 8).reduced (0, 3));
+    viewport.setBounds (r);
+    layoutRows();
+}
+
+void SequencerView::paint (juce::Graphics& g)
+{
+    g.setColour (theme::bar);
+    g.fillRoundedRectangle (bottomArea.toFloat(), 5.0f);
+
+    // step numbers above the grid, lined up with the cells
+    if (! rows.empty())
+    {
+        const auto& cells = rows.front()->cells;
+        const auto origin = getLocalPoint (&cells, juce::Point<int> (0, 0));
+        g.setFont (theme::font (12.0f));
+        for (int i = 0; i < 16; ++i)
+        {
+            auto cr = cells.getLocalBounds().toFloat();
+            const float groupGap = 8.0f, gap = 3.0f;
+            const float w = (cr.getWidth() - 3 * groupGap - 12 * gap) / 16.0f;
+            const float x = (float) origin.x + i * (w + gap) + (i / 4) * (groupGap - gap);
+            g.setColour (i % 4 == 0 ? theme::textSoft : theme::textDim);
+            g.drawText (juce::String (page * 16 + i + 1), juce::Rectangle<float> (x, (float) gridHeader.getY(), w, (float) gridHeader.getHeight()),
+                        juce::Justification::centred);
+        }
+        g.setColour (theme::textDim);
+        g.setFont (theme::font (12.0f, true));
+        g.drawText ("LANE", gridHeader.withWidth (nameWidth), juce::Justification::centredLeft);
+        g.drawText ("LENGTH", gridHeader.withLeft (gridHeader.getRight() - lengthWidth - viewport.getScrollBarThickness()),
+                    juce::Justification::centredLeft);
+    }
+}

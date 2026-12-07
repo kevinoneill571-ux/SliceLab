@@ -1,0 +1,178 @@
+#pragma once
+
+#include "BassView.h"   // ParamKnob, ParamToggle, ParamChoice
+
+/** Shared bits of the Drums and Sequencer pages. */
+namespace seq_ui
+{
+    enum class EditMode { steps = 0, accent, prob, flam, repeat };
+
+    int findDrumLane (const seq::Pattern&, int voice);   // -1 = none
+    int findAccentLane (const seq::Pattern&);            // -1 = none
+    /** "Kick", "Chop 3", "Drums 2 - A05" ... */
+    juce::String laneName (const SliceLabProcessor&, const seq::Lane&);
+    /** Pad names as on the pads: A01 .. H16. */
+    juce::String padName (int pad);
+}
+
+/** Header strip of the Drums and Sequencer pages: the pattern (arrows, menu) and Play. */
+class SeqTransport : public juce::Component
+{
+public:
+    explicit SeqTransport (SliceLabProcessor&);
+    void resized() override;
+    void paint (juce::Graphics&) override;
+    void refresh();
+    void tick();
+    void stepPattern (int delta);
+
+private:
+    void showPatternMenu();
+    SliceLabProcessor& proc;
+    juce::TextButton prev { juce::String::fromUTF8 ("\xe2\x97\x80") }, next { juce::String::fromUTF8 ("\xe2\x96\xb6") },
+                     patternBox, play { "Play" };
+    bool lastRunning = false, lastHost = false;
+};
+
+/** Swing, probability, flam, step size and pattern length. */
+class GrooveControls : public juce::Component
+{
+public:
+    explicit GrooveControls (SliceLabProcessor&);
+    void resized() override;
+    void refresh();
+
+private:
+    SliceLabProcessor& proc;
+    DataField swing { "Swing" }, prob { "Prob" }, flam { "Flam" }, stepSize { "Step size" }, length { "Length" };
+};
+
+/** A row of 16 steps of one lane (the page of the pattern chosen). Click to edit in the chosen
+    mode; in Steps mode drag across to paint several on or off. */
+class StepCells : public juce::Component
+{
+public:
+    explicit StepCells (SliceLabProcessor&);
+
+    /** The lane's index in the pattern; when `create` is set it may add the lane (called under the lock). */
+    std::function<int (seq::Pattern&, bool create)> laneOf;
+    std::function<seq_ui::EditMode()> mode;
+    int page = 0;
+    bool showNumbers = false;
+
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void tick();
+
+private:
+    int cellAt (juce::Point<int>) const;
+    juce::Rectangle<float> cellBounds (int i) const;
+    void edit (int step, bool first);
+
+    SliceLabProcessor& proc;
+    bool paintValue = true;
+    int lastCell = -1, lastShown = -2;
+};
+
+/** The Drums page: an analog-style drum machine (11 voices plus Accent), its FX bus and the
+    step row for the voice selected. Fills the window; the pads on your controller play the voices. */
+class DrumView : public juce::Component
+{
+public:
+    explicit DrumView (SliceLabProcessor&);
+
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void tick();
+    void refresh();
+    void selectColumn (int column);
+
+    /** Shown in the header by the editor. */
+    DataField channel { "Drum MIDI ch" };
+
+private:
+    struct Column
+    {
+        int voice = -1;   // -1 = Accent
+        juce::TextButton name;
+        std::vector<std::unique_ptr<ParamKnob>> knobs;
+        std::unique_ptr<ParamChoice> alt;
+        std::unique_ptr<ParamToggle> send;
+        juce::TextButton mute { "M" }, solo { "S" };
+        juce::Rectangle<int> area;
+        uint32_t lastHits = 0;
+        int flash = 0;
+    };
+    struct Section { juce::Rectangle<int> area; juce::String title; };
+    juce::Rectangle<int> addSection (juce::Rectangle<int> area, const juce::String& title);
+    void toggleLaneFlag (int column, bool solo);
+    int laneForColumn (seq::Pattern&, int column, bool create) const;
+
+    SliceLabProcessor& proc;
+    juce::AudioProcessorValueTreeState& s;
+    std::vector<std::unique_ptr<Column>> cols;
+    int selected = 1;
+
+    ParamKnob wdAttack { s, "drum_wd_attack", "Attack" }, wdSustain { s, "drum_wd_sustain", "Sustain" },
+              cutoff { s, "drum_flt_cutoff", "Cutoff" }, reso { s, "drum_flt_reso", "Reso" };
+    ParamToggle fltOn { s, "drum_flt_on", "On" };
+    ParamChoice fltType;
+    GrooveControls groove;
+    SegmentedControl editMode { { "Steps", "Accent", "Prob", "Flam", "Repeat" } };
+    std::array<juce::TextButton, 4> pages;
+    StepCells cells;
+    juce::TextButton clearLane { "Clear" };
+
+    std::vector<Section> sections;
+    juce::Rectangle<int> stepTitleArea;
+    int lastVersion = -1;
+};
+
+/** The Sequencer page: every lane of the pattern - drum voices, chops of the program on screen
+    and pads of your tracks - on one grid. */
+class SequencerView : public juce::Component
+{
+public:
+    explicit SequencerView (SliceLabProcessor&);
+
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void tick();
+    void refresh();
+
+private:
+    struct Row : public juce::Component
+    {
+        Row (SequencerView&, int lane);
+        void resized() override;
+        void paint (juce::Graphics&) override;
+        SequencerView& owner;
+        int lane;
+        juce::TextButton name, mute { "M" }, solo { "S" };
+        StepCells cells;
+        DataField length;
+    };
+
+    void rebuildRows();
+    void layoutRows();
+    void showLaneMenu (int lane);
+    /** Menu of sounds: drums, chops of the program on screen, pads of tracks. */
+    void addSoundItems (juce::PopupMenu&);
+    void applySound (int lane, int menuId);   // lane -1 = add a new lane
+
+    SliceLabProcessor& proc;
+    juce::Viewport viewport;
+    juce::Component content;
+    std::vector<std::unique_ptr<Row>> rows;
+    juce::TextButton addLane { "+ Add lane" };
+    SegmentedControl editMode { { "Steps", "Accent", "Prob", "Flam", "Repeat" } };
+    std::array<juce::TextButton, 4> pages;
+    GrooveControls groove;
+    int page = 0;
+    juce::Rectangle<int> gridHeader, bottomArea;
+    int lastVersion = -1, lastProgramSwitch = -1;
+
+    static constexpr int rowHeight = 34, nameWidth = 190, msWidth = 64, lengthWidth = 76;
+    friend struct Row;
+};

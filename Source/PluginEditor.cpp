@@ -5,7 +5,8 @@ using namespace slicelab;
 SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
     : AudioProcessorEditor (p), proc (p),
       wave (p), tuneStrip (p), chopPanel (p, wave), trimPanel (p, wave), slicePanel (p), processPanel (p, wave), trackWave (p), trackPanel (p),
-      library (p), samplerScreen (p), samplerPanel (p), bassView (p), pads (p)
+      library (p), samplerScreen (p), samplerPanel (p), bassView (p), drumView (p), seqView (p),
+      transport (p), pads (p)
 {
     setLookAndFeel (&lnf);
 
@@ -85,6 +86,10 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
     };
     addChildComponent (bassView);
     addChildComponent (bassView.presetBar);
+    addChildComponent (drumView);
+    addChildComponent (drumView.channel);
+    addChildComponent (seqView);
+    addChildComponent (transport);
     bassView.onStatus = [this] (const juce::String& s, bool err)
     {
         setStatus (s, err);
@@ -212,7 +217,7 @@ void SliceLabEditor::paint (juce::Graphics& g)
     g.setColour (theme::screen);
     g.fillRoundedRectangle (screenArea.toFloat(), 6.0f);
 
-    if (bassMode())
+    if (fullPage())
     {
         g.saveState();
         g.reduceClipRegion (screenArea);
@@ -261,7 +266,7 @@ void SliceLabEditor::resized()
 {
     auto r = getLocalBounds().reduced (10);
     const int padH = juce::jlimit (280, 480, (int) (getHeight() * 0.42));
-    if (bassMode()) padArea = {};   // the Bass page has the whole window
+    if (fullPage()) padArea = {};   // the Bass, Drums and Sequencer pages have the whole window
     else
     {
         padArea = r.removeFromBottom (padH);
@@ -272,6 +277,8 @@ void SliceLabEditor::resized()
     auto s = screenArea;
     headerArea = s.removeFromTop (58);
     bassView.setBounds (s);
+    drumView.setBounds (s);
+    seqView.setBounds (s);
     barArea = s.removeFromBottom (46);
     panelArea = s.removeFromBottom (132);
     trackWave.setBounds (s);
@@ -282,8 +289,22 @@ void SliceLabEditor::resized()
 
     // header
     auto h = headerArea.reduced (10, 7);
-    viewSwitch.setBounds (h.removeFromLeft (390).reduced (0, 4));
+    viewSwitch.setBounds (h.removeFromLeft (440).reduced (0, 4));
     h.removeFromLeft (10);
+    if (drumMode() || seqMode())
+    {
+        master.setBounds (h.removeFromRight (104));
+        h.removeFromRight (10);
+        if (drumMode())
+        {
+            drumView.channel.setBounds (h.removeFromRight (110));
+            h.removeFromRight (10);
+        }
+        transport.setBounds (h.removeFromLeft (juce::jmin (h.getWidth(), 290)));
+        h.removeFromLeft (14);
+        statusLabel.setBounds (h);
+        return;
+    }
     if (bassMode())
     {
         master.setBounds (h.removeFromRight (104));
@@ -357,8 +378,9 @@ void SliceLabEditor::resized()
 void SliceLabEditor::setViewMode (int mode)
 {
     stopPlayButton();
-    proc.viewMode = juce::jlimit (0, (int) SliceLabProcessor::kBassPage, mode);
-    const bool ed = editMode(), tr = tracksMode(), sm = samplerMode(), bm = bassMode();
+    proc.viewMode = juce::jlimit (0, (int) SliceLabProcessor::kSeqPage, mode);
+    const bool ed = editMode(), tr = tracksMode(), sm = samplerMode(), bm = bassMode(), dm = drumMode(), qm = seqMode();
+    const bool full = fullPage();
     viewSwitch.setSelected (proc.viewMode);
 
     for (juce::Component* c : { (juce::Component*) &wave, (juce::Component*) &tuneStrip, (juce::Component*) &chopTab,
@@ -376,12 +398,19 @@ void SliceLabEditor::setViewMode (int mode)
     for (juce::Component* c : { (juce::Component*) &samplerScreen, (juce::Component*) &samplerPanel })
         c->setVisible (sm);
     for (juce::Component* c : { (juce::Component*) &sampleBox, (juce::Component*) &prevArrow, (juce::Component*) &nextArrow })
-        c->setVisible (! sm && ! bm);
-    playButton.setVisible (! sm && ! bm);
+        c->setVisible (! sm && ! full);
+    playButton.setVisible (! sm && ! full);
     bassView.setVisible (bm);
     bassView.presetBar.setVisible (bm);
-    pads.setVisible (! bm);
+    drumView.setVisible (dm);
+    drumView.channel.setVisible (dm);
+    seqView.setVisible (qm);
+    transport.setVisible (dm || qm);
+    pads.setVisible (! full);
     if (bm) bassView.refresh();
+    if (dm) drumView.refresh();
+    if (qm) seqView.refresh();
+    if (dm || qm) transport.refresh();
 
     if (ed)
     {
@@ -564,6 +593,15 @@ void SliceLabEditor::refreshAll()
         trackPanel.refresh();
         trackWave.repaint();
     }
+    else if (drumMode() || seqMode())
+    {
+        if (statusTicks == 0)
+        {
+            statusLabel.setColour (juce::Label::textColourId, theme::textDim);
+            statusLabel.setText (seqMode() ? "Lanes play drums, chops and track pads" : juce::String(), juce::dontSendNotification);
+        }
+        transport.refresh();
+    }
     else if (bassMode())
     {
         if (statusTicks == 0)
@@ -645,6 +683,8 @@ void SliceLabEditor::timerCallback()
 
     pads.tick();
     if (bassMode()) bassView.tick();
+    else if (drumMode()) { drumView.tick(); transport.tick(); }
+    else if (seqMode()) { seqView.tick(); transport.tick(); }
     else if (tracksMode()) trackWave.repaint();
     else if (samplerMode())
     {
@@ -666,6 +706,12 @@ bool SliceLabEditor::keyPressed (const juce::KeyPress& key)
         return false;
     }
     if (samplerMode()) return false;
+    if (drumMode() || seqMode())
+    {
+        if (key == juce::KeyPress::leftKey)  { transport.stepPattern (-1); return true; }
+        if (key == juce::KeyPress::rightKey) { transport.stepPattern (1); return true; }
+        return false;
+    }
     if (bassMode())
     {
         if (key == juce::KeyPress::leftKey)  { bassView.presetBar.step (-1); return true; }

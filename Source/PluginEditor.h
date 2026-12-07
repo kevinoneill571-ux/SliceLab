@@ -9,6 +9,7 @@
 #include "LibraryPanel.h"
 #include "SamplerView.h"
 #include "BassView.h"
+#include "DrumView.h"
 #include "Widgets.h"
 #include "Theme.h"
 
@@ -56,6 +57,10 @@ private:
     bool samplerMode() const noexcept { return proc.viewMode == 2; }
     bool editMode() const noexcept { return proc.viewMode == 0; }
     bool bassMode() const noexcept { return proc.viewMode == SliceLabProcessor::kBassPage; }
+    bool drumMode() const noexcept { return proc.viewMode == SliceLabProcessor::kDrumPage; }
+    bool seqMode() const noexcept { return proc.viewMode == SliceLabProcessor::kSeqPage; }
+    /** Pages that fill the window (no pads on screen). */
+    bool fullPage() const noexcept { return bassMode() || drumMode() || seqMode(); }
     void gotoTrack (int index);
     void gotoProgram (int index);
     void programChanged();
@@ -71,7 +76,7 @@ private:
     juce::TooltipWindow tooltips { this, 700 };
 
     // header
-    SegmentedControl viewSwitch { { "Sample edit", "Tracks", "Sampler", "Bass" } };
+    SegmentedControl viewSwitch { { "Edit", "Tracks", "Sampler", "Bass", "Drums", "Sequencer" } };
     SampleBox sampleBox;
     juce::TextButton prevArrow { juce::String::fromUTF8 ("\xe2\x97\x80") }, nextArrow { juce::String::fromUTF8 ("\xe2\x96\xb6") };
     juce::Label statusLabel;
@@ -92,6 +97,9 @@ private:
     SamplerScreen samplerScreen;
     SamplerPanel samplerPanel;
     BassView bassView;
+    DrumView drumView;
+    SequencerView seqView;
+    SeqTransport transport;
     juce::TextButton libraryButton { "Library" };
 
     // bottom bar

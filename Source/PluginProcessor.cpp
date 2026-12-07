@@ -56,6 +56,7 @@ SliceLabProcessor::SliceLabProcessor()
     formatManager.registerBasicFormats();
     masterParam = apvts.getRawParameterValue ("master");
     bass.attach (apvts);
+    drums.attach (apvts);
     for (auto& p : voicePlayheads) p.store (-1);
     for (auto& p : voiceSources) p.store (kEditorSource);
 
@@ -80,6 +81,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout SliceLabProcessor::createLay
         juce::NormalisableRange<float> (-48.0f, 12.0f, 0.1f), 0.0f,
         juce::AudioParameterFloatAttributes().withLabel ("dB")));
     BassSynth::addParameters (layout);
+    DrumSynth::addParameters (layout);
     return layout;
 }
 
@@ -101,6 +103,8 @@ void SliceLabProcessor::prepareToPlay (double sampleRate, int)
     for (auto& v : voices) v.active = false;
     bass.prepare (sampleRate);
     for (auto& ch : bassMap) ch.fill (0);
+    drums.prepare (sampleRate);
+    for (auto& o : pendingOffs) o.used = false;
 }
 
 //==============================================================================
@@ -142,10 +146,22 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
 
     handleUiEvents();
 
+    double hostBpm = 120.0, hostPpq = 0.0;
+    bool hostPlaying = false;
     if (auto* ph = getPlayHead())
         if (const auto info = ph->getPosition())
+        {
             if (const auto bpm = info->getBpm())
+            {
                 bass.setTempo (*bpm);
+                hostBpm = *bpm;
+            }
+            if (const auto ppq = info->getPpqPosition(); ppq && info->getIsPlaying())
+            {
+                hostPlaying = true;
+                hostPpq = *ppq;
+            }
+        }
     if (const int e = bassUiEvent.exchange (0); e != 0)
     {
         if (e > 0) bass.noteOn (e - 1, 0.8f);
@@ -169,16 +185,64 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             }
         }
         else bass.render (outL + start, outR + start, n);
+        if (monoOut)
+        {
+            float scratch[512];
+            for (int done = 0; done < n; done += 512)
+            {
+                const int m = juce::jmin (512, n - done);
+                std::fill (scratch, scratch + m, 0.0f);
+                drums.render (outL + start + done, scratch, m);
+            }
+        }
+        else drums.render (outL + start, outR + start, n);
     };
 
-    int pos = 0;
+    // drum names clicked on the page
+    if (const uint32_t hits = drumUiHits.exchange (0); hits != 0)
+        for (int v = 0; v < DrumSynth::numVoices; ++v)
+            if ((hits >> v) & 1u) drums.trigger (v, false);
+
+    // the sequencer's hits and the note-offs due in this block, in time order, between the MIDI
+    struct Timed { int offset; int event; int off; };
+    std::array<Timed, 384> timed;
+    int numTimed = 0;
+    const int numSeq = sequencer.process (numSamples, hostRate, hostBpm, hostPlaying, hostPpq,
+                                          seqEvents.data(), (int) seqEvents.size());
+    for (int i = 0; i < numSeq && numTimed < (int) timed.size(); ++i)
+        timed[(size_t) numTimed++] = { seqEvents[(size_t) i].offset, i, -1 };
+    for (int i = 0; i < (int) pendingOffs.size() && numTimed < (int) timed.size(); ++i)
+        if (pendingOffs[(size_t) i].used && pendingOffs[(size_t) i].due < sampleClock + numSamples)
+            timed[(size_t) numTimed++] = { (int) juce::jlimit ((int64_t) 0, (int64_t) numSamples - 1, pendingOffs[(size_t) i].due - sampleClock), -1, i };
+    std::stable_sort (timed.begin(), timed.begin() + numTimed,
+                      [] (const Timed& a, const Timed& b) { return a.offset < b.offset || (a.offset == b.offset && a.off >= 0 && b.off < 0); });
+
+    int pos = 0, ti = 0;
+    auto fireTimedBefore = [&] (int t)
+    {
+        for (; ti < numTimed && timed[(size_t) ti].offset < t; ++ti)
+        {
+            const auto& x = timed[(size_t) ti];
+            if (x.offset > pos) { renderAll (pos, x.offset - pos); pos = x.offset; }
+            if (x.event >= 0) fireSequencerEvent (seqEvents[(size_t) x.event]);
+            else
+            {
+                auto& o = pendingOffs[(size_t) x.off];
+                releaseVoices (o.source, o.note, kSeqChannel);
+                o.used = false;
+            }
+        }
+    };
     for (const auto meta : midi)
     {
         const int t = juce::jlimit (0, numSamples, meta.samplePosition);
+        fireTimedBefore (t);
         if (t > pos) { renderAll (pos, t - pos); pos = t; }
         handleMidi (meta.getMessage());
     }
+    fireTimedBefore (numSamples);
     if (pos < numSamples) renderAll (pos, numSamples - pos);
+    sampleClock += numSamples;
     bassNoteShown.store (bass.getCurrentNote(), std::memory_order_relaxed);
 
     buffer.applyGain (juce::Decibels::decibelsToGain (masterParam->load()));
@@ -239,6 +303,25 @@ void SliceLabProcessor::handleMidi (const juce::MidiMessage& m)
         }
     }
 
+    // Drums: their own channel plays the RD-8 note map; on the Drums page, so does every channel no
+    // track uses, with pads 1-11 playing the voices in order (kick .. closed hat)
+    if (ch >= 1 && ch <= 16 && (m.isNoteOn() || m.isNoteOff()))
+    {
+        bool trackChannel = false;
+        for (const auto& t : tracks) trackChannel = trackChannel || (ch != kScreenChannel && t->midiChannel == ch);
+        const bool ownChannel = ! trackChannel && ch == drumChannel.load (std::memory_order_relaxed);
+        const bool pageRoute = ! trackChannel && viewMode.load (std::memory_order_relaxed) == kDrumPage;
+        if (ownChannel || pageRoute)
+        {
+            if (m.isNoteOn())
+            {
+                const int v = ownChannel ? DrumSynth::voiceForNote (note) : note - getRootNote();
+                if (v >= 0 && v < DrumSynth::numVoices) drums.trigger (v, m.getVelocity() >= 110);
+            }
+            return;   // drums ignore note-offs
+        }
+    }
+
     const int rootNote = getRootNote();
     if (m.isNoteOn() && sampler.sliceMethod && recState.load (std::memory_order_relaxed) == (int) RecState::recording)
     {
@@ -284,6 +367,48 @@ void SliceLabProcessor::handleMidi (const juce::MidiMessage& m)
         bass.allNotesOff();
         for (auto& c : bassMap) c.fill (0);
     }
+}
+
+void SliceLabProcessor::fireSequencerEvent (const seq::Event& e)
+{
+    if (e.kind == seq::LaneKind::drum)
+    {
+        drums.trigger (e.index, e.accent, e.level);
+        return;
+    }
+    int source = kEditorSource;
+    if (e.kind == seq::LaneKind::trackPad)
+    {
+        source = trackIndexForUid (e.trackUid);
+        if (source < 0) return;
+    }
+    else if (e.kind != seq::LaneKind::chop) return;
+
+    const int note = 1000 + e.index;   // outside MIDI's range, so only the sequencer lets these go
+    releaseVoices (source, note, kSeqChannel);
+    startVoice (source, e.index, note, kSeqChannel, (e.accent ? 1.0f : 0.85f) * e.level);
+    for (auto& o : pendingOffs)
+        if (! o.used)
+        {
+            o = { sampleClock + e.offset + e.lengthSamples, source, note, true };
+            break;
+        }
+}
+
+int SliceLabProcessor::trackIndexForUid (int uid) const noexcept
+{
+    for (int i = 0; i < (int) tracks.size(); ++i)
+        if (tracks[(size_t) i]->uid == uid) return i;
+    return -1;
+}
+
+void SliceLabProcessor::editSequencer (const std::function<void (seq::Sequencer&)>& fn)
+{
+    {
+        const juce::SpinLock::ScopedLockType lock (dataLock);
+        fn (sequencer);
+    }
+    ++seqVersion;
 }
 
 void SliceLabProcessor::uiNoteOn (int source, int index, float velocity)
@@ -1749,6 +1874,12 @@ void SliceLabProcessor::getStateInformation (juce::MemoryBlock& destData)
         root.appendChild (bt, nullptr);
     }
     {
+        juce::ValueTree dt ("DRUMS");
+        dt.setProperty ("channel", drumChannel.load(), nullptr);
+        root.appendChild (dt, nullptr);
+    }
+    root.appendChild (sequencer.toTree ([this] (int uid) { return trackIndexForUid (uid); }), nullptr);
+    {
         juce::ValueTree sm ("SAMPLER");
         sm.setProperty ("source", (int) sampler.source, nullptr);
         sm.setProperty ("mono", sampler.mono, nullptr);
@@ -1891,7 +2022,15 @@ void SliceLabProcessor::setStateInformation (const void* bytes, int sizeInBytes)
     ++programSwitches;
     loaded.clear();
     lib.clear();
-    viewMode = juce::jlimit (0, kBassPage, (int) root.getProperty ("viewMode", 0));
+    viewMode = juce::jlimit (0, kSeqPage, (int) root.getProperty ("viewMode", 0));
+    drumChannel = juce::jlimit (0, 16, (int) root.getChildWithName ("DRUMS").getProperty ("channel", 10));
+    editSequencer ([this, &root] (seq::Sequencer& sq)
+    {
+        sq.fromTree (root.getChildWithName ("SEQUENCER"), [this] (int index)
+        {
+            return index >= 0 && index < (int) tracks.size() ? tracks[(size_t) index]->uid : 0;
+        });
+    });
     if (auto bt = root.getChildWithName ("BASS"); bt.isValid())
     {
         bassChannel = juce::jlimit (0, 16, (int) bt.getProperty ("channel", 16));

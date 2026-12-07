@@ -1508,6 +1508,430 @@ int main()
         }
     }
 
+    std::cout << "Drums and sequencer\n";
+    {
+        struct TestHead : juce::AudioPlayHead
+        {
+            double ppq = 0.0, bpm = 120.0;
+            bool playing = true;
+            juce::Optional<PositionInfo> getPosition() const override
+            {
+                PositionInfo i;
+                i.setBpm (bpm);
+                i.setPpqPosition (ppq);
+                i.setIsPlaying (playing);
+                return i;
+            }
+        };
+        auto setParam = [] (SliceLabProcessor& p, const juce::String& id, float v)
+        {
+            auto* param = p.apvts.getParameter (id);
+            param->setValueNotifyingHost (param->convertTo0to1 (v));
+        };
+        auto fresh = [] (SliceLabProcessor& p)
+        {
+            p.setPlayConfigDetails (0, 2, SR, 512);
+            auto layout = p.getBusesLayout();
+            layout.inputBuses.getReference (0) = juce::AudioChannelSet::disabled();
+            layout.inputBuses.getReference (1) = juce::AudioChannelSet::disabled();
+            p.setBusesLayout (layout);
+            p.prepareToPlay (SR, 512);
+        };
+        // runs blocks; head (if any) advances with the audio
+        auto run = [] (SliceLabProcessor& p, int blocks, std::function<void (int, juce::MidiBuffer&)> events, TestHead* head = nullptr)
+        {
+            juce::AudioBuffer<float> out (2, 512), all (2, 512 * blocks);
+            for (int k = 0; k < blocks; ++k)
+            {
+                out.clear();
+                juce::MidiBuffer m;
+                if (events) events (k, m);
+                p.processBlock (out, m);
+                if (head != nullptr && head->playing) head->ppq += 512.0 / SR * head->bpm / 60.0;
+                for (int c = 0; c < 2; ++c) all.copyFrom (c, k * 512, out, c, 0, 512);
+            }
+            return all;
+        };
+        auto firstSound = [] (const juce::AudioBuffer<float>& b, int from = 0)
+        {
+            for (int i = from; i < b.getNumSamples(); ++i)
+                if (std::abs (b.getSample (0, i)) > 1.0e-3f) return i;
+            return -1;
+        };
+        auto hitsOf = [] (SliceLabProcessor& p, int v) { return (int) p.getDrumHitCount (v); };
+        auto clearPattern = [] (SliceLabProcessor& p)
+        {
+            p.editSequencer ([] (seq::Sequencer& s) { for (auto& l : s.pattern().lanes) l.clear(); });
+        };
+        auto setStep = [] (SliceLabProcessor& p, int lane, int step, std::function<void (seq::Step&)> fn = nullptr)
+        {
+            p.editSequencer ([=] (seq::Sequencer& s)
+            {
+                auto& st = s.pattern().lanes[(size_t) lane].steps[(size_t) step];
+                st.on = true;
+                if (fn) fn (st);
+            });
+        };
+        constexpr int bdLane = 1, sdLane = 2, accentLane = 0;   // default lanes: Accent, then BD, SD ...
+        const int stepLen = (int) std::lround (0.25 * 60.0 / 120.0 * SR);   // a 1/16 at 120 BPM
+
+        {
+            SliceLabProcessor p;
+            fresh (p);
+            CHECK (p.drumChannel.load() == 10 && p.apvts.getParameter ("drum_bd_decay") != nullptr && p.apvts.getParameter ("drum_flt_cutoff") != nullptr,
+                   "drum parameters exist; drums listen on MIDI ch 10");
+            const auto silent = run (p, 10, nullptr);
+            CHECK (silent.getMagnitude (0, 0, silent.getNumSamples()) == 0.0f, "drums are silent until hit");
+
+            bool allSane = true;
+            juce::String report;
+            for (int v = 0; v < DrumSynth::numVoices; ++v)
+            {
+                const auto out = run (p, 400, [v] (int k, juce::MidiBuffer& m)
+                {
+                    if (k == 0) m.addEvent (juce::MidiMessage::noteOn (10, DrumSynth::midiNote (v), (juce::uint8) 100), 0);
+                });
+                const float peak = out.getMagnitude (0, 0, 40 * 512);
+                const float tail = out.getMagnitude (0, 350 * 512, 50 * 512);
+                report << DrumSynth::voiceId (v) << " " << juce::String (peak, 2) << "  ";
+                allSane = allSane && peak > 0.05f && peak < 2.5f && tail < 1.0e-3f;
+            }
+            CHECK (allSane, "every voice plays from its RD-8 note on ch 10 and dies away (" + report.toStdString() + ")");
+
+            const auto quiet = run (p, 20, [] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOn (10, 36, (juce::uint8) 100), 0); });
+            run (p, 300, nullptr);
+            const auto loud = run (p, 20, [] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOn (10, 36, (juce::uint8) 127), 0); });
+            run (p, 300, nullptr);
+            const float ratio = loud.getRMSLevel (0, 0, 20 * 512) / quiet.getRMSLevel (0, 0, 20 * 512);
+            CHECK (ratio > 1.2f && ratio < 1.7f, "velocity 110+ is an accented hit (" + std::to_string (ratio) + "x)");
+
+            // every Tone knob makes an audible difference: brightness (how fast the wave moves) changes a lot
+            {
+                auto brightness = [&] (int v, float tone)
+                {
+                    setParam (p, "drum_" + DrumSynth::voiceId (v) + "_tone", tone);
+                    const auto o = run (p, 3, [v] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOn (10, DrumSynth::midiNote (v), (juce::uint8) 100), 0); });
+                    run (p, 400, nullptr);
+                    // share of the top end: above 1 kHz for kick and snare, above 8 kHz for the metal voices
+                    juce::IIRFilter hp;
+                    hp.setCoefficients (juce::IIRCoefficients::makeHighPass (SR, v >= DrumSynth::cymbal ? 8000.0 : 1000.0));
+                    double high = 0.0, sum = 0.0;
+                    for (int i = 0; i < o.getNumSamples(); ++i)
+                    {
+                        const double x = o.getSample (0, i), h = hp.processSingleSampleRaw ((float) x);
+                        high += h * h;
+                        sum += x * x;
+                    }
+                    setParam (p, "drum_" + DrumSynth::voiceId (v) + "_tone", 50.0f);
+                    return high / juce::jmax (1.0e-12, sum);
+                };
+                juce::String report;
+                bool allClear = true;
+                for (int v : { (int) DrumSynth::kick, (int) DrumSynth::snare, (int) DrumSynth::cymbal, (int) DrumSynth::openHat, (int) DrumSynth::closedHat })
+                {
+                    const double dark = brightness (v, 0.0f), bright = brightness (v, 100.0f);
+                    const double db = 10.0 * std::log10 (bright / juce::jmax (1.0e-12, dark));
+                    report << DrumSynth::voiceId (v) << " +" << juce::String (db, 1) << " dB (" << juce::String (100.0 * dark, 1)
+                           << "% -> " << juce::String (100.0 * bright, 1) << "%)  ";
+                    // at least 6 dB more top end, and the bright kick has a real share of it (not a hidden tick)
+                    allClear = allClear && db > 6.0 && (v != DrumSynth::kick || bright > 0.03);
+                }
+                CHECK (allClear, "every Tone knob changes the sound clearly (" + report.toStdString() + ")");
+            }
+
+            // closed hat cuts the open hat
+            const auto openAlone = run (p, 40, [] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOn (10, 46, (juce::uint8) 100), 0); });
+            run (p, 300, nullptr);
+            const auto choked = run (p, 40, [] (int k, juce::MidiBuffer& m)
+            {
+                if (k == 0) m.addEvent (juce::MidiMessage::noteOn (10, 46, (juce::uint8) 100), 0);
+                if (k == 5) m.addEvent (juce::MidiMessage::noteOn (10, 42, (juce::uint8) 100), 0);
+            });
+            run (p, 300, nullptr);
+            CHECK (choked.getRMSLevel (0, 20 * 512, 20 * 512) < 0.2f * openAlone.getRMSLevel (0, 20 * 512, 20 * 512),
+                   "the closed hat chokes the open hat");
+
+            // alt sounds
+            setParam (p, "drum_lt_alt", 1.0f);
+            CHECK (p.isDrumAlt (DrumSynth::lowTom) && DrumSynth::voiceName (DrumSynth::lowTom, true) == "Low conga"
+                   && ! DrumSynth::hasAltSound (DrumSynth::kick), "toms switch to congas");
+            const auto conga = run (p, 100, [] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOn (10, 45, (juce::uint8) 100), 0); });
+            CHECK (conga.getMagnitude (0, 0, 20 * 512) > 0.05f && conga.getMagnitude (0, 60 * 512, 40 * 512) < 1.0e-3f, "the conga is short");
+
+            // FX bus: a sent hat through a low-pass at 300 Hz is much quieter; unsent it's not filtered
+            auto hatPeak = [&] ()
+            {
+                const auto o = run (p, 20, [] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOn (10, 42, (juce::uint8) 100), 0); });
+                run (p, 100, nullptr);
+                return o.getRMSLevel (0, 0, o.getNumSamples());
+            };
+            const float dry = hatPeak();
+            setParam (p, "drum_flt_on", 1.0f);
+            setParam (p, "drum_flt_cutoff", 300.0f);
+            const float notSent = hatPeak();
+            setParam (p, "drum_ch_send", 1.0f);
+            run (p, 200, nullptr);   // let the cutoff glide down
+            const float sent = hatPeak();
+            CHECK (std::abs (notSent - dry) < 0.15f * dry && sent < 0.2f * dry, "Send puts a voice through the FX filter; others go straight out (" + std::to_string (dry) + " " + std::to_string (notSent) + " " + std::to_string (sent) + ")");
+            setParam (p, "drum_wd_attack", 100.0f);
+            setParam (p, "drum_wd_sustain", -100.0f);
+            setParam (p, "drum_flt_on", 0.0f);
+            setParam (p, "drum_sd_send", 1.0f);
+            const auto shaped = run (p, 40, [] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOn (10, 40, (juce::uint8) 100), 0); });
+            bool finite = true;
+            for (int i = 0; i < shaped.getNumSamples(); ++i) finite = finite && std::isfinite (shaped.getSample (0, i));
+            CHECK (finite && shaped.getMagnitude (0, 0, shaped.getNumSamples()) < 10.0f, "the Wave Designer at its extremes stays sane");
+        }
+
+        // page routing
+        {
+            SliceLabProcessor p;
+            fresh (p);
+            const int root = p.getRootNote();
+            const auto onEdit = run (p, 10, [root] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOn (1, root + 1, 1.0f), 0); });
+            p.viewMode = SliceLabProcessor::kDrumPage;
+            const int before = hitsOf (p, DrumSynth::snare);
+            const auto onDrums = run (p, 10, [root] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOn (1, root + 1, 1.0f), 0); });
+            CHECK (onEdit.getMagnitude (0, 0, onEdit.getNumSamples()) == 0.0f && hitsOf (p, DrumSynth::snare) == before + 1
+                   && onDrums.getMagnitude (0, 0, onDrums.getNumSamples()) > 0.05f, "on the Drums page pad 2 plays the snare");
+            p.drumUiHit (DrumSynth::cowbell);
+            run (p, 2, nullptr);
+            CHECK (hitsOf (p, DrumSynth::cowbell) == 1, "clicking a voice on the page plays it");
+        }
+
+        // sequencer, its own Play (Live stopped)
+        {
+            SliceLabProcessor p;
+            fresh (p);
+            clearPattern (p);
+            for (int s : { 0, 4, 8, 12 }) setStep (p, bdLane, s);
+            run (p, 4, nullptr);
+            CHECK (hitsOf (p, DrumSynth::kick) == 0 && ! p.getSequencer().isRunning(), "the sequencer waits for Play");
+            p.getSequencerUnlocked().setInternalPlay (true);
+            const auto out = run (p, (int) std::ceil (16.0 * stepLen / 512.0) - 1, nullptr);
+            CHECK (hitsOf (p, DrumSynth::kick) == 4 && firstSound (out) == 0, "Play runs a bar of four kicks from step 1");
+            p.getSequencerUnlocked().setInternalPlay (false);
+            run (p, 40, nullptr);
+            const int afterStop = hitsOf (p, DrumSynth::kick);
+            run (p, 200, nullptr);
+            CHECK (hitsOf (p, DrumSynth::kick) == afterStop, "Stop stops it");
+        }
+
+        // synced to Live, swing, repeat, flam, probability, accent, polymeter, mute / solo
+        {
+            SliceLabProcessor p;
+            fresh (p);
+            TestHead head;
+            p.setPlayHead (&head);
+            clearPattern (p);
+            setStep (p, sdLane, 1);
+            head.ppq = 0.0;
+            auto out = run (p, 30, nullptr, &head);
+            CHECK (std::abs (firstSound (out) - stepLen) <= 1, "steps lock to Live's song position (step 2 at " + std::to_string (firstSound (out)) + ")");
+
+            p.getSequencerUnlocked().swing = 75;
+            head.ppq = 0.0;
+            run (p, 100, nullptr);   // (from where it was) let the snare die
+            head.ppq = 0.0;
+            out = run (p, 30, nullptr, &head);
+            CHECK (std::abs (firstSound (out) - (int) (stepLen * 1.5)) <= 2, "swing 75% pushes the off-beat step half a step late");
+            p.getSequencerUnlocked().swing = 50;
+
+            // starting mid-bar, a step already passed doesn't play
+            run (p, 100, nullptr);
+            head.ppq = 0.3;
+            out = run (p, 30, nullptr, &head);
+            CHECK (firstSound (out) == -1 || firstSound (out) > 3 * stepLen, "jumping in after a step skips it");
+
+            clearPattern (p);
+            setStep (p, bdLane, 0, [] (seq::Step& s) { s.repeat = 4; });
+            head.playing = false;
+            run (p, 2, nullptr, &head);
+            head.playing = true;
+            head.ppq = 0.0;
+            int k0 = hitsOf (p, DrumSynth::kick);
+            run (p, (int) (stepLen / 512) + 1, nullptr, &head);
+            CHECK (hitsOf (p, DrumSynth::kick) - k0 == 4, "repeat 4 plays four hits in the step");
+
+            clearPattern (p);
+            setStep (p, bdLane, 2, [] (seq::Step& s) { s.flam = true; });
+            run (p, 300, nullptr);
+            head.ppq = 0.0;
+            k0 = hitsOf (p, DrumSynth::kick);
+            out = run (p, 25, nullptr, &head);
+            const int flamAt = 2 * stepLen - (int) (8 * 0.002 * SR);
+            CHECK (hitsOf (p, DrumSynth::kick) - k0 == 2 && std::abs (firstSound (out) - flamAt) <= 2, "flam adds a grace hit 16 ms before (" + std::to_string (hitsOf (p, DrumSynth::kick) - k0) + " hits, first at " + std::to_string (firstSound (out)) + " vs " + std::to_string (flamAt) + ")");
+
+            clearPattern (p);
+            for (int s = 0; s < 16; ++s) setStep (p, bdLane, s, [] (seq::Step& st) { st.prob = true; });
+            auto barOfHits = [&]
+            {
+                head.ppq = 0.0;
+                const int h0 = hitsOf (p, DrumSynth::kick);
+                run (p, (int) (16 * stepLen / 512), nullptr, &head);
+                return hitsOf (p, DrumSynth::kick) - h0;
+            };
+            p.getSequencerUnlocked().probability = 0;
+            const int none = barOfHits();
+            p.getSequencerUnlocked().probability = 100;
+            const int every = barOfHits();
+            p.getSequencerUnlocked().probability = 50;
+            int some = 0;
+            for (int i = 0; i < 4; ++i) some += barOfHits();
+            CHECK (none == 0 && every == 16 && some > 12 && some < 52, "Prob steps play by chance (0%, 100%, 50% -> " + std::to_string (some) + "/64)");
+
+            // accent lane
+            clearPattern (p);
+            setStep (p, bdLane, 0);
+            head.ppq = 0.0;
+            const auto plain = run (p, 20, nullptr, &head);
+            run (p, 300, nullptr);
+            setStep (p, accentLane, 0);
+            head.ppq = 0.0;
+            const auto accented = run (p, 20, nullptr, &head);
+            run (p, 300, nullptr);
+            CHECK (accented.getMagnitude (0, 0, 20 * 512) > 1.2f * plain.getMagnitude (0, 0, 20 * 512), "the Accent lane accents its steps");
+
+            // polymeter: a 3-step lane against 16
+            clearPattern (p);
+            p.editSequencer ([] (seq::Sequencer& s) { s.pattern().lanes[bdLane].length = 3; });
+            setStep (p, bdLane, 0);
+            const int poly = barOfHits();
+            CHECK (poly == 6, "a lane of 3 steps plays every 3rd step (" + std::to_string (poly) + " in a bar)");
+
+            // mute / solo
+            p.editSequencer ([] (seq::Sequencer& s) { s.pattern().lanes[bdLane].mute = true; });
+            CHECK (barOfHits() == 0, "a muted lane is silent");
+            p.editSequencer ([] (seq::Sequencer& s)
+            {
+                auto& l = s.pattern().lanes;
+                l[bdLane].mute = false;
+                l[sdLane].solo = true;
+            });
+            CHECK (barOfHits() == 0, "solo on another lane silences the rest");
+            p.editSequencer ([] (seq::Sequencer& s) { s.pattern().lanes[sdLane].solo = false; s.pattern().lanes[bdLane].length = 0; });
+
+            // step size
+            p.editSequencer ([] (seq::Sequencer& s) { s.pattern().stepSize = seq::eighth; });
+            CHECK (barOfHits() == 1, "at 1/8 steps a 16-step bar takes twice as long");
+            p.setPlayHead (nullptr);
+        }
+
+        // lanes for chops and track pads, and saving
+        {
+            SliceLabProcessor p;
+            fresh (p);
+            SampleData d;
+            d.sampleRate = SR;
+            d.audio = makeSine (440.0, (int) SR);
+            p.addProgramFromAudio (d, "tone");
+            p.setSliceParams (0, [] (Slice& s) { s.mode = TriggerMode::noteOn; });
+            juce::String err;
+            const int ti = p.sliceToNewTrack (err);
+            p.editSequencer ([&] (seq::Sequencer& s)
+            {
+                auto& lanes = s.pattern().lanes;
+                for (auto& l : lanes) l.clear();
+                seq::Lane chop;
+                chop.kind = seq::LaneKind::chop;
+                chop.index = 0;
+                chop.steps[0].on = true;
+                lanes.push_back (chop);
+                seq::Lane pad;
+                pad.kind = seq::LaneKind::trackPad;
+                pad.trackUid = p.getTrack (ti).uid;
+                pad.index = 0;
+                pad.steps[8].on = true;
+                pad.steps[9] = { true, true, false, 2 };
+                lanes.push_back (pad);
+                s.current = 3;
+                s.pattern().lanes = lanes;   // pattern 4 too
+            });
+            p.editSequencer ([] (seq::Sequencer& s) { s.current = 0; });
+            const uint32_t chop0 = p.getTriggerCount (SliceLabProcessor::kEditorSource, 0);
+            p.getSequencerUnlocked().setInternalPlay (true);
+            const auto out = run (p, (int) (6 * stepLen / 512), nullptr);
+            CHECK (p.getTriggerCount (SliceLabProcessor::kEditorSource, 0) == chop0 + 1 && out.getRMSLevel (0, 0, stepLen / 2) > 0.05f,
+                   "a chop lane plays the program's chop");
+            CHECK (out.getMagnitude (0, (int) (0.85 * stepLen), stepLen / 20) > 0.1f && out.getMagnitude (0, (int) (1.5 * stepLen), 3 * stepLen) == 0.0f,
+                   "and lets it go near the end of the step (Note on mode)");
+            run (p, (int) (4 * stepLen / 512), nullptr);
+            CHECK (p.getTriggerCount (ti, 0) >= 1, "a track-pad lane plays the track's pad");
+            p.getSequencerUnlocked().setInternalPlay (false);
+            p.getSequencerUnlocked().swing = 61;
+
+            juce::MemoryBlock state;
+            p.getStateInformation (state);
+            SliceLabProcessor q;
+            fresh (q);
+            q.setStateInformation (state.getData(), (int) state.getSize());
+            const auto& s = q.getSequencer();
+            const auto& lanes = s.patterns[3].lanes;
+            CHECK (s.swing.load() == 61 && lanes.size() == 14 && lanes[13].kind == seq::LaneKind::trackPad
+                   && lanes[13].trackUid == q.getTrack (0).uid && (lanes[13].steps[9] == seq::Step { true, true, false, 2 })
+                   && lanes[12].kind == seq::LaneKind::chop && lanes[12].steps[0].on && s.patterns[5].lanes.size() == 12,
+                   "patterns, lanes and steps are saved with the set");
+
+            seq::Lane l;
+            l.steps[0] = { true, false, true, 8 };
+            l.steps[63] = { true, true, true, 1 };
+            seq::Lane back;
+            seq::Sequencer::decodeSteps (back, seq::Sequencer::encodeSteps (l));
+            CHECK (back.steps == l.steps, "step codes round-trip");
+        }
+
+        if (auto snapshotPath = juce::SystemStats::getEnvironmentVariable ("SLICELAB_SNAPSHOT", {}); snapshotPath.isNotEmpty())
+        {
+            SliceLabProcessor sp;
+            fresh (sp);
+            SampleData d;
+            d.sampleRate = SR;
+            d.audio = makeSine (220.0, (int) SR);
+            sp.addProgramFromAudio (d, "Break");
+            sp.editSequencer ([] (seq::Sequencer& s)
+            {
+                auto& l = s.pattern().lanes;
+                for (int st : { 0, 6, 10 }) l[1].steps[(size_t) st].on = true;
+                for (int st : { 4, 12 }) l[2].steps[(size_t) st].on = true;
+                l[2].steps[15] = { true, true, false, 1 };
+                for (int st = 0; st < 16; st += 2) l[11].steps[(size_t) st].on = true;
+                l[11].steps[14].repeat = 4;
+                l[11].steps[7] = { true, false, true, 1 };
+                l[0].steps[0].on = l[0].steps[8].on = true;
+                l[10].steps[2].on = true;
+                l[7].length = 3;
+                l[7].steps[0].on = true;
+                seq::Lane chop;
+                chop.kind = seq::LaneKind::chop;
+                chop.index = 0;
+                chop.steps[0].on = chop.steps[9].on = true;
+                l.push_back (chop);
+                s.swing = 58;
+            });
+            sp.viewMode = SliceLabProcessor::kDrumPage;
+            std::unique_ptr<juce::AudioProcessorEditor> ed (sp.createEditor());
+            ed->setSize (1100, 880);
+            auto snap = [&] (const juce::String& suffix)
+            {
+                const auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+                juce::File f (snapshotPath + suffix + ".png");
+                f.deleteFile();
+                juce::FileOutputStream fos (f);
+                juce::PNGImageFormat().writeImageToStream (img, fos);
+                std::cout << "  wrote snapshot " << f.getFullPathName() << "\n";
+            };
+            snap ("_drums");
+            ed->setSize (1000, 800);
+            snap ("_drums_small");
+            ed->setSize (1100, 880);
+            sp.viewMode = SliceLabProcessor::kSeqPage;
+            ed.reset (sp.createEditor());
+            ed->setSize (1100, 880);
+            snap ("_seq");
+        }
+    }
+
+
     std::cout << (failures == 0 ? "\nALL PASSED\n" : "\nFAILURES: " + std::to_string (failures) + "\n");
     return failures == 0 ? 0 : 1;
 }

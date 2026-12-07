@@ -81,7 +81,7 @@ The **SAMPLER** page (top left) records audio into SliceLab, like the MPC's Samp
 - **ARM** waits for sound over the threshold, then records. **RECORD** starts straight away. **STOP** ends the take.
 - **Method**: *Sample*: drop slice marks with **ADD SLICE**. *Slice*: pads and keys drop slice marks too
   (they don't play while recording).
-- **KEEP AS NEW PROGRAM** adds the take to your library, chopped at your slice marks, and opens it in Sample edit.
+- **KEEP AS NEW PROGRAM** adds the take to your library, chopped at your slice marks, and opens it on the Edit page.
   **DISCARD** throws it away.
 
 ### Pads
@@ -128,6 +128,48 @@ no pads on screen, but your controller's pads play it.
 - Every bass control is a plugin parameter, so Live can automate it.
 - It's modelled on the Bassline's manual, not a copy of its sound: the details of each control's curve are our own.
 
+## Drums (analog-style drum machine)
+The **DRUMS** page is a drum machine in the style of the classic analog drum machines. Its sounds are
+synthesised, not samples. It fills the whole window, like the Bass page.
+
+- **Voices**: Kick, Snare, Low / Mid / Hi tom, Rim shot, Clap, Cowbell, Cymbal, Open hat and Closed hat.
+  Each has its own knobs (Level, Tune, Tone, Decay, Snappy or Length, as the voice has them). The toms switch to
+  **congas**, the rim shot to **claves** and the clap to **maracas**. The closed hat cuts off the open hat.
+- **Click a voice's name** to hear it and to show its steps in the step row at the bottom.
+- **Accent** makes hits louder by its Level: steps on the Accent lane, and notes played with velocity 110 or more.
+  **Volume** is the level of all the drums.
+- **Send** puts a voice through the **FX bus**: the **Wave Designer** (Attack adds or takes away punch, Sustain
+  makes the ring longer or shorter; 12 o'clock leaves it alone), then a **Filter** (low-pass or high-pass, with
+  Cutoff and Reso, when it's **On**). Voices not sent go straight out.
+- **Playing them from MIDI**: the drums always listen on the **Drum MIDI ch** (10 by default) with the usual drum
+  machine map: kick 36, rim 37, clap 39, snare 40, closed hat 42, low tom 45, open hat 46, mid tom 47, hi tom 50,
+  cymbal 51, cowbell 56. On the Drums page, the pads play them too: pad 1 is the kick, pad 2 the snare, and so on
+  in the order on screen. A SliceLab track on the drum channel wins, as with the bass.
+- Every drum control is a plugin parameter, so Live can automate it.
+
+## Sequencer
+A step sequencer runs across the whole plugin: it plays the drums, and also **chops** and **track pads**.
+
+- **16 patterns** of up to **64 steps**. ◀ ▶ (or the Left / Right keys on the Drums and Sequencer pages) change
+  pattern; click the pattern name to copy it to another pattern, clear its steps or reset its lanes.
+- **Timing**: when Live plays, the sequencer follows Live's song position (step 1 on each bar line) and tempo.
+  When Live is stopped, **PLAY** runs it on its own at Live's tempo.
+- **Step row** (Drums page): 16 steps of the voice you clicked. **1-16 / 17-32 / 33-48 / 49-64** pick the page.
+  Click a step to switch it on or off, or drag across to paint several.
+- **Edit mode** decides what a click does: **Steps** (on / off), **Accent** (accents that step for every lane),
+  **Prob** (plays only some of the time, by the Prob amount; shows %), **Flam** (a quieter grace hit just
+  before; shows F) or **Repeat** (2, 4 or 8 quick hits in the step; shows x2, x4, x8; click again to step through).
+- **Groove**: **Swing** pushes every second step later (Off = straight, 66% feels like triplets), **Prob** is the
+  chance for Prob steps, **Flam** is the grace hit's spacing, **Step size** (1/8, 1/8T, 1/16, 1/16T, 1/32) and
+  **Length** (1-64 steps) belong to the pattern.
+- **SEQUENCER page**: every lane of the pattern on one grid. **+ ADD LANE** adds a drum voice, a **chop** of the
+  program on screen (the Edit page's sample) or a **pad of one of your tracks** (up to 24 lanes). Click a lane's
+  name to change its sound, clear it or remove it. **M** mutes a lane, **S** solos it, and **Length** gives a lane
+  its own length (Pat = the pattern's), so lanes of 3 or 5 steps loop against 16 for polyrhythms.
+- Chops and pads play like a pad hit and are let go near the end of the step (Note on slices stop there;
+  One shot slices play out).
+- Not in this version: chaining patterns into songs, fills, live note repeat and recording knob moves.
+
 ## Sample library (programs)
 Like programs on the MPC: keep many chopped samples in one SliceLab and flip between them.
 Each program is one sample with its own chops, pad settings, key / tempo / pitch, chop settings and undo history.
@@ -148,11 +190,11 @@ Tracks are separate: use **Slice to new track** to play a program alongside othe
 
 Once a sample is chopped, press the red **SLICE TO NEW TRACK** button. SliceLab copies the sample
 and its chops into a new track and puts them on pads in order: chop 1 on pad 1, chop 2 on pad 2, and so on.
-The plugin switches to the **TRACKS** view (use the SAMPLE EDIT / TRACKS switch at the top left to go back).
+The plugin switches to the **TRACKS** view (use the EDIT / TRACKS switch at the top left to go back).
 
 - **Your pads play what's on screen.** Pads and clips on SliceLab's own track arrive on MIDI channel 1,
-  which always plays the page you're looking at: the program in Sample edit, the track shown on the
-  Tracks page (page to another track and the pads play that one), or the bass on the Bass page.
+  which always plays the page you're looking at: the program on the Edit page, the track shown on the
+  Tracks page (page to another track and the pads play that one), or the bass or drums on their pages.
 - **Every track also has its own MIDI channel, from 2 to 16**, for separate MIDI tracks in Live:
   track 1 gets channel 2, track 2 gets channel 3, and so on. Change it with **MIDI CH**. On each track,
   pad 1 is C1, pad 2 is C#1, and so on. All tracks can play at once from their own channels.
@@ -212,8 +254,10 @@ ditto "$A/AU/SliceLab.component" ~/Library/Audio/Plug-Ins/Components/SliceLab.co
 - `Source/SampleOps.*`: destructive edits, WSOLA time-stretch, pitch shift
 - `Source/SampleModel.*`: slice and track data, slice remapping after edits, zero-crossing snap
 - `Source/BassSynth.*`: the Bass page's mono synth and its effects; `BassPresets.*`: factory and user presets
+- `Source/DrumSynth.*`: the Drums page's 11 synthesised voices, accent and FX bus (Wave Designer, filter)
+- `Source/Sequencer.*`: patterns, lanes and steps, and the engine that plays them in time with Live
 - `Source/PluginProcessor.*`: 32-voice slice sampler, MIDI-channel routing to tracks, undo, state save/load, `.slicetrack` files
-- `Source/WaveformView.*`, `PadGrid.*`, `Panels.*` (CHOP / TRIM / PAD / PROCESS tabs), `SamplerView.*` (Sampler page), `BassView.*` (Bass page), `TrackView.*` (tracks view waveform and panel), `TuneStrip.*` (key / tempo / pitch strip), `LibraryPanel.*` (sample library list), `Widgets.*` (MPC-style fields and buttons), `Theme.h`, `PluginEditor.*`: UI
+- `Source/WaveformView.*`, `PadGrid.*`, `Panels.*` (CHOP / TRIM / PAD / PROCESS tabs), `SamplerView.*` (Sampler page), `BassView.*` (Bass page), `DrumView.*` (Drums and Sequencer pages), `TrackView.*` (tracks view waveform and panel), `TuneStrip.*` (key / tempo / pitch strip), `LibraryPanel.*` (sample library list), `Widgets.*` (MPC-style fields and buttons), `Theme.h`, `PluginEditor.*`: UI
 
 ## Licence
 SliceLab is free software under the GNU Affero General Public License v3 (see [LICENSE](LICENSE)). It is built with [JUCE](https://juce.com), used here under JUCE's AGPLv3 option.

@@ -85,7 +85,8 @@ void DataField::paint (juce::Graphics& g)
     auto inner = r.reduced (8.0f, 3.0f);
     g.setFont (theme::font (12.5f));
     g.setColour (theme::textDim);
-    g.drawText (label.toUpperCase(), inner.removeFromTop (15.0f), juce::Justification::centredLeft, true);
+    if (label.isNotEmpty())   // fields without a label (in tight rows) use the whole height for the value
+        g.drawText (label.toUpperCase(), inner.removeFromTop (15.0f), juce::Justification::centredLeft, true);
 
     if (editor != nullptr) return;
 

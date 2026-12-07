@@ -42,7 +42,10 @@ set(SLICELAB_ALL_SOURCES
     Source/SamplerView.cpp
     Source/BassSynth.cpp
     Source/BassPresets.cpp
-    Source/BassView.cpp)
+    Source/BassView.cpp
+    Source/DrumSynth.cpp
+    Source/Sequencer.cpp
+    Source/DrumView.cpp)
 
 target_sources(SliceLab PRIVATE ${SLICELAB_ALL_SOURCES})
 
