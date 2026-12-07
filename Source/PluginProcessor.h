@@ -6,6 +6,7 @@
 #include "SampleModel.h"
 #include "Chopper.h"
 #include "Analysis.h"
+#include "BassSynth.h"
 #include <array>
 #include <atomic>
 #include <deque>
@@ -22,6 +23,12 @@ public:
 
     /** "Source" ids: -1 is the sample editor, 0..kMaxTracks-1 are tracks. */
     static constexpr int kEditorSource = -1;
+
+    /** MIDI channel 1 (pads and clips on SliceLab's own track) plays what's on screen: the program
+        in Sample edit, the track shown on the Tracks page, the bass on the Bass page.
+        Tracks use channels 2-16, for separate MIDI tracks in Live. */
+    static constexpr int kScreenChannel = 1;
+    static constexpr int kFirstTrackChannel = 2;
 
     SliceLabProcessor();
     ~SliceLabProcessor() override;
@@ -273,12 +280,23 @@ public:
 
     // remembered UI state
     slicelab::ChopSettings chopSettings;
-    int padBank = 0;
-    int viewMode = 0;          // 0 = sample edit, 1 = tracks
-    int currentTrack = 0;
+    std::atomic<int> padBank { 0 };
+    std::atomic<int> viewMode { 0 };   // 0 = sample edit, 1 = tracks, 2 = sampler, 3 = bass
+    std::atomic<int> currentTrack { 0 };   // read by the audio thread: channel 1 plays the track on screen
     int selectedTrackPad = 0;
 
     juce::AudioProcessorValueTreeState apvts;
+
+    //==============================================================================
+    // Bass page
+    static constexpr int kBassPage = 3;
+    /** MIDI channel the bass always listens on (1..16, 0 = off). */
+    std::atomic<int> bassChannel { 16 };
+    juce::String bassPresetName { "Init Bass" };
+    /** Bass note on screen (for the page's display), -1 = none. */
+    int getBassNote() const noexcept { return bassNoteShown.load (std::memory_order_relaxed); }
+    /** Plays the bass from the UI (no pads on the Bass page, but handy for tests). */
+    void bassUiNote (int note, float velocity) { bassUiEvent.store (velocity > 0.0f ? note + 1 : -(note + 1)); }
 
 private:
     struct Voice
@@ -396,6 +414,10 @@ private:
     std::array<std::atomic<uint32_t>, (kMaxTracks + 1) * kMaxSlices> triggerCounts {};
 
     std::atomic<float>* masterParam = nullptr;
+
+    BassSynth bass;
+    std::array<std::array<uint8_t, 128>, 17> bassMap {};   // per channel and key: bass note + 1 it started (0 = none)
+    std::atomic<int> bassNoteShown { -1 }, bassUiEvent { 0 };
     juce::AudioFormatManager formatManager;
 
     // sampler (written by the audio thread while recording; the take buffer is only resized when idle)

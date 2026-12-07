@@ -8,6 +8,7 @@
 #include "TuneStrip.h"
 #include "LibraryPanel.h"
 #include "SamplerView.h"
+#include "BassView.h"
 #include "Widgets.h"
 #include "Theme.h"
 
@@ -54,6 +55,7 @@ private:
     bool tracksMode() const noexcept { return proc.viewMode == 1; }
     bool samplerMode() const noexcept { return proc.viewMode == 2; }
     bool editMode() const noexcept { return proc.viewMode == 0; }
+    bool bassMode() const noexcept { return proc.viewMode == SliceLabProcessor::kBassPage; }
     void gotoTrack (int index);
     void gotoProgram (int index);
     void programChanged();
@@ -69,7 +71,7 @@ private:
     juce::TooltipWindow tooltips { this, 700 };
 
     // header
-    SegmentedControl viewSwitch { { "Sample edit", "Tracks", "Sampler" } };
+    SegmentedControl viewSwitch { { "Sample edit", "Tracks", "Sampler", "Bass" } };
     SampleBox sampleBox;
     juce::TextButton prevArrow { juce::String::fromUTF8 ("\xe2\x97\x80") }, nextArrow { juce::String::fromUTF8 ("\xe2\x96\xb6") };
     juce::Label statusLabel;
@@ -89,6 +91,7 @@ private:
     LibraryPanel library;
     SamplerScreen samplerScreen;
     SamplerPanel samplerPanel;
+    BassView bassView;
     juce::TextButton libraryButton { "Library" };
 
     // bottom bar

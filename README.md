@@ -103,6 +103,28 @@ also applies to tracks. In Live, the plugin hears your keyboard when its track i
 
 The edited audio and all slices are saved inside the Live set, so the original file isn't needed.
 
+## Bass (mono bass synth)
+The **BASS** page is a mono bass synth modelled on the MPC's Bassline plugin. It fills the whole window: there are
+no pads on screen, but your controller's pads play it.
+- **Playing it**: while the Bass page is open, every MIDI channel that no track uses plays the bass. Pads play the
+  16 notes of the **PAD BANK** chosen at the bottom (bank A: the first pad is C1, bank B starts at E2 and so on; the
+  bank is shared with the sample pages). The bass also always listens on its own **Bass MIDI ch** (16 by default,
+  top right), on any page, so a separate MIDI track in Live set to that channel can play it while the pads play samples
+  (if a SliceLab track uses the same channel, the track plays instead).
+- One note at a time: the newest key wins, and letting go goes back to a key still held. **Glide time** slides between
+  notes; **Retrig** off lets overlapping notes slide without restarting the envelopes. Pitch bend uses **Bend range**.
+- **Oscillator**: drag the name bar to morph Saw octave, Saw, Square and Sine; **Start phase** Free / 0° / 180°;
+  **Sub-octave**, **Fifth**, and **Boost** (a peak that follows the note, at **Boost freq** times its pitch, with
+  **Env gain** and **Env freq** for the envelope's effect on it).
+- **Filter** (24 dB low-pass with **Reso** and **Filter env**, plus a high-pass), **Envelope** (Amp attack from Soft to
+  Hard, Amp decay, Filter decay, Pitch mod), **Drive** (Overdrive or Clip) and **Velocity control** (Amp, Filter, Boost).
+- **SYNTH / FX** (bottom right) swaps in the effects: **Chorus**, **Delay** (synced to Live's tempo or in ms),
+  **Compressor** and **Hype**. The buttons at the bottom left turn each one on or off.
+- **Presets**: the arrows (or the Left / Right keys) step through them, click the name for the list, **SAVE** stores
+  your own in Music / SliceLab / Bass Presets, **LOAD** opens a `.slbass` file.
+- Every bass control is a plugin parameter, so Live can automate it.
+- It's modelled on the Bassline's manual, not a copy of its sound: the details of each control's curve are our own.
+
 ## Sample library (programs)
 Like programs on the MPC: keep many chopped samples in one SliceLab and flip between them.
 Each program is one sample with its own chops, pad settings, key / tempo / pitch, chop settings and undo history.
@@ -125,11 +147,14 @@ Once a sample is chopped, press the red **SLICE TO NEW TRACK** button. SliceLab 
 and its chops into a new track and puts them on pads in order: chop 1 on pad 1, chop 2 on pad 2, and so on.
 The plugin switches to the **TRACKS** view (use the SAMPLE EDIT / TRACKS switch at the top left to go back).
 
-- **Every track has its own MIDI channel.** Track 1 gets channel 1, track 2 gets channel 2, and so on
-  (up to 16 tracks). Change it with **MIDI CH**. On each track, pad 1 is C1, pad 2 is C#1, and so on.
-  All tracks can play at once. Paging only changes which track you see and edit.
-- The sample editor's own slices play on any channel that no track uses. Before you make a track,
-  everything works as it did.
+- **Your pads play what's on screen.** Pads and clips on SliceLab's own track arrive on MIDI channel 1,
+  which always plays the page you're looking at: the program in Sample edit, the track shown on the
+  Tracks page (page to another track and the pads play that one), or the bass on the Bass page.
+- **Every track also has its own MIDI channel, from 2 to 16**, for separate MIDI tracks in Live:
+  track 1 gets channel 2, track 2 gets channel 3, and so on. Change it with **MIDI CH**. On each track,
+  pad 1 is C1, pad 2 is C#1, and so on. All tracks can play at once from their own channels.
+  (Sets saved before this change had track 1 on channel 1: it moves to a free channel when the set opens.)
+- The sample editor's own slices also play on any other channel that no track uses.
 - **Paging**: ◀ ▶ next to the track name, PREV TRACK / NEXT TRACK, the left/right arrow keys,
   or click the track name for a list.
 - **Pads**: click a pad to select it (even an empty one). Its settings show below the waveform:
@@ -144,11 +169,10 @@ The plugin switches to the **TRACKS** view (use the SAMPLE EDIT / TRACKS switch 
 ### Playing tracks from separate MIDI tracks in Live
 1. Put SliceLab on a MIDI track (say "SliceLab").
 2. Make another MIDI track for each SliceLab track. In its **MIDI To** menus, choose the
-   "SliceLab" track, then the channel ("1-SliceLab" for track 1, and so on). If you don't see
-   the In/Out section, turn on Live's View > In/Out.
+   "SliceLab" track, then the track's channel ("2-SliceLab" for track 1, "3-SliceLab" for track 2,
+   and so on: the MIDI CH field shows it). If you don't see the In/Out section, turn on Live's View > In/Out.
 3. Clips on those MIDI tracks now play their own SliceLab track, each from its own pads.
-   Clips on the SliceLab track itself send channel 1, so they play track 1 (or the sample
-   editor if no track is on channel 1).
+   Clips on the SliceLab track itself send channel 1, so they play whatever is on screen.
 
 ## Building
 
@@ -184,8 +208,9 @@ ditto "$A/AU/SliceLab.component" ~/Library/Audio/Plug-Ins/Components/SliceLab.co
 - `Source/Analysis.*`: key detection (chroma + key profiles), tempo detection, key/BPM from file names
 - `Source/SampleOps.*`: destructive edits, WSOLA time-stretch, pitch shift
 - `Source/SampleModel.*`: slice and track data, slice remapping after edits, zero-crossing snap
+- `Source/BassSynth.*`: the Bass page's mono synth and its effects; `BassPresets.*`: factory and user presets
 - `Source/PluginProcessor.*`: 32-voice slice sampler, MIDI-channel routing to tracks, undo, state save/load, `.slicetrack` files
-- `Source/WaveformView.*`, `PadGrid.*`, `Panels.*` (CHOP / TRIM / PAD / PROCESS tabs), `SamplerView.*` (Sampler page), `TrackView.*` (tracks view waveform and panel), `TuneStrip.*` (key / tempo / pitch strip), `LibraryPanel.*` (sample library list), `Widgets.*` (MPC-style fields and buttons), `Theme.h`, `PluginEditor.*`: UI
+- `Source/WaveformView.*`, `PadGrid.*`, `Panels.*` (CHOP / TRIM / PAD / PROCESS tabs), `SamplerView.*` (Sampler page), `BassView.*` (Bass page), `TrackView.*` (tracks view waveform and panel), `TuneStrip.*` (key / tempo / pitch strip), `LibraryPanel.*` (sample library list), `Widgets.*` (MPC-style fields and buttons), `Theme.h`, `PluginEditor.*`: UI
 
 ## Licence
 SliceLab is free software under the GNU Affero General Public License v3 (see [LICENSE](LICENSE)). It is built with [JUCE](https://juce.com), used here under JUCE's AGPLv3 option.

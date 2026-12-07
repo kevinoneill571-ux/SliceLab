@@ -5,7 +5,7 @@ using namespace slicelab;
 SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
     : AudioProcessorEditor (p), proc (p),
       wave (p), tuneStrip (p), chopPanel (p, wave), trimPanel (p, wave), slicePanel (p), processPanel (p, wave), trackWave (p), trackPanel (p),
-      library (p), samplerScreen (p), samplerPanel (p), pads (p)
+      library (p), samplerScreen (p), samplerPanel (p), bassView (p), pads (p)
 {
     setLookAndFeel (&lnf);
 
@@ -82,6 +82,16 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
         chopPanel.loadSettings();
         setStatus ("Take kept as program " + juce::String (idx + 1) + " with "
                    + juce::String (proc.getData().slices.size()) + " slices");
+    };
+    addChildComponent (bassView);
+    addChildComponent (bassView.presetBar);
+    bassView.onStatus = [this] (const juce::String& s, bool err)
+    {
+        setStatus (s, err);
+        if (err && statusLabel.getWidth() < 120)   // no room for the status line next to the preset bar
+            juce::AlertWindow::showAsync (juce::MessageBoxOptions().withIconType (juce::MessageBoxIconType::WarningIcon)
+                                              .withTitle ("Bass preset").withMessage (s).withButton ("OK")
+                                              .withAssociatedComponent (this), nullptr);
     };
     addChildComponent (trackWave);
     addChildComponent (trackPanel);
@@ -202,6 +212,16 @@ void SliceLabEditor::paint (juce::Graphics& g)
     g.setColour (theme::screen);
     g.fillRoundedRectangle (screenArea.toFloat(), 6.0f);
 
+    if (bassMode())
+    {
+        g.saveState();
+        g.reduceClipRegion (screenArea);
+        g.setColour (theme::header);
+        g.fillRect (headerArea);
+        g.restoreState();
+        return;
+    }
+
     g.saveState();
     g.reduceClipRegion (screenArea);
     g.setColour (theme::header);
@@ -241,12 +261,17 @@ void SliceLabEditor::resized()
 {
     auto r = getLocalBounds().reduced (10);
     const int padH = juce::jlimit (280, 480, (int) (getHeight() * 0.42));
-    padArea = r.removeFromBottom (padH);
-    r.removeFromBottom (10);
+    if (bassMode()) padArea = {};   // the Bass page has the whole window
+    else
+    {
+        padArea = r.removeFromBottom (padH);
+        r.removeFromBottom (10);
+    }
     screenArea = r;
 
     auto s = screenArea;
     headerArea = s.removeFromTop (58);
+    bassView.setBounds (s);
     barArea = s.removeFromBottom (46);
     panelArea = s.removeFromBottom (132);
     trackWave.setBounds (s);
@@ -257,8 +282,17 @@ void SliceLabEditor::resized()
 
     // header
     auto h = headerArea.reduced (10, 7);
-    viewSwitch.setBounds (h.removeFromLeft (310).reduced (0, 4));
+    viewSwitch.setBounds (h.removeFromLeft (390).reduced (0, 4));
     h.removeFromLeft (10);
+    if (bassMode())
+    {
+        master.setBounds (h.removeFromRight (104));
+        h.removeFromRight (14);
+        const int statusW = juce::jmax (0, h.getWidth() - 640);
+        statusLabel.setBounds (h.removeFromRight (statusW));
+        bassView.presetBar.setBounds (h);
+        return;
+    }
     prevArrow.setBounds (h.removeFromLeft (34).reduced (0, 6));
     h.removeFromLeft (4);
     // leave the status text at least ~220 px next to the undo / master controls
@@ -323,8 +357,8 @@ void SliceLabEditor::resized()
 void SliceLabEditor::setViewMode (int mode)
 {
     stopPlayButton();
-    proc.viewMode = juce::jlimit (0, 2, mode);
-    const bool ed = editMode(), tr = tracksMode(), sm = samplerMode();
+    proc.viewMode = juce::jlimit (0, (int) SliceLabProcessor::kBassPage, mode);
+    const bool ed = editMode(), tr = tracksMode(), sm = samplerMode(), bm = bassMode();
     viewSwitch.setSelected (proc.viewMode);
 
     for (juce::Component* c : { (juce::Component*) &wave, (juce::Component*) &tuneStrip, (juce::Component*) &chopTab,
@@ -342,8 +376,12 @@ void SliceLabEditor::setViewMode (int mode)
     for (juce::Component* c : { (juce::Component*) &samplerScreen, (juce::Component*) &samplerPanel })
         c->setVisible (sm);
     for (juce::Component* c : { (juce::Component*) &sampleBox, (juce::Component*) &prevArrow, (juce::Component*) &nextArrow })
-        c->setVisible (! sm);
-    playButton.setVisible (! sm);
+        c->setVisible (! sm && ! bm);
+    playButton.setVisible (! sm && ! bm);
+    bassView.setVisible (bm);
+    bassView.presetBar.setVisible (bm);
+    pads.setVisible (! bm);
+    if (bm) bassView.refresh();
 
     if (ed)
     {
@@ -357,7 +395,7 @@ void SliceLabEditor::setViewMode (int mode)
     }
     if (sm) samplerPanel.refresh();
 
-    pads.setSource (tr ? proc.currentTrack : SliceLabProcessor::kEditorSource);
+    pads.setSource (tr ? proc.currentTrack.load() : SliceLabProcessor::kEditorSource);
     resized();
     refreshAll();
     repaint();
@@ -526,6 +564,16 @@ void SliceLabEditor::refreshAll()
         trackPanel.refresh();
         trackWave.repaint();
     }
+    else if (bassMode())
+    {
+        if (statusTicks == 0)
+        {
+            statusLabel.setColour (juce::Label::textColourId, theme::textDim);
+            const int ch = proc.bassChannel.load();
+            statusLabel.setText (ch > 0 ? "Also on MIDI ch " + juce::String (ch) : juce::String(), juce::dontSendNotification);
+        }
+        bassView.refresh();
+    }
     else if (samplerMode())
     {
         if (statusTicks == 0)
@@ -596,7 +644,8 @@ void SliceLabEditor::timerCallback()
     }
 
     pads.tick();
-    if (tracksMode()) trackWave.repaint();
+    if (bassMode()) bassView.tick();
+    else if (tracksMode()) trackWave.repaint();
     else if (samplerMode())
     {
         samplerScreen.tick();
@@ -617,6 +666,12 @@ bool SliceLabEditor::keyPressed (const juce::KeyPress& key)
         return false;
     }
     if (samplerMode()) return false;
+    if (bassMode())
+    {
+        if (key == juce::KeyPress::leftKey)  { bassView.presetBar.step (-1); return true; }
+        if (key == juce::KeyPress::rightKey) { bassView.presetBar.step (1); return true; }
+        return false;
+    }
     if (key == juce::KeyPress::leftKey)  { gotoProgram (proc.getCurrentProgramIndex() - 1); return true; }
     if (key == juce::KeyPress::rightKey) { gotoProgram (proc.getCurrentProgramIndex() + 1); return true; }
     if (key == juce::KeyPress ('z', juce::ModifierKeys::commandModifier, 0)) { proc.undo(); return true; }

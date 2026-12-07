@@ -1,0 +1,666 @@
+#include "BassSynth.h"
+#include <cmath>
+
+namespace
+{
+    constexpr double twoPi = juce::MathConstants<double>::twoPi;
+
+    inline float polyBlep (double t, double dt) noexcept
+    {
+        if (t < dt)       { t /= dt; return (float) (t + t - t * t - 1.0); }
+        if (t > 1.0 - dt) { t = (t - 1.0) / dt; return (float) (t * t + t + t + 1.0); }
+        return 0.0f;
+    }
+
+    inline double wrap (double t) noexcept { return t - std::floor (t); }
+
+    inline float sawBl (double t, double dt) noexcept    { return (float) (2.0 * t - 1.0) - polyBlep (t, dt); }
+    inline float squareBl (double t, double dt) noexcept
+    {
+        return (t < 0.5 ? 1.0f : -1.0f) + polyBlep (t, dt) - polyBlep (wrap (t + 0.5), dt);
+    }
+    inline float sawOctBl (double t, double dt) noexcept
+    {
+        return 0.5f * (sawBl (t, dt) + sawBl (wrap (2.0 * t), juce::jmin (0.49, 2.0 * dt)));
+    }
+
+    /** shape 0 Saw octave, 1 Saw, 2 Square, 3 Sine */
+    inline float shapeBl (int shape, double t, double dt) noexcept
+    {
+        switch (shape)
+        {
+            case 0:  return sawOctBl (t, dt);
+            case 1:  return sawBl (t, dt);
+            case 2:  return squareBl (t, dt);
+            default: return (float) std::sin (twoPi * t);
+        }
+    }
+
+    inline float onePoleCoef (double hz, double sr) noexcept
+    {
+        return (float) (1.0 - std::exp (-twoPi * juce::jlimit (1.0, sr * 0.45, hz) / sr));
+    }
+
+    /** Multiplier per sample that falls to 1% (-40 dB) in `seconds`. */
+    inline float decayCoefFor (double seconds, double sr) noexcept
+    {
+        return (float) std::exp (-4.6 / juce::jmax (1.0, seconds * sr));
+    }
+
+    using Layout = juce::AudioProcessorValueTreeState::ParameterLayout;
+
+    juce::String pctText (float v, int) { return juce::String (juce::roundToInt (v)) + "%"; }
+
+    void addFloat (Layout& l, const juce::String& id, const juce::String& name, float min, float max, float def,
+                   const juce::String& label, float centre = 0.0f,
+                   std::function<juce::String (float, int)> text = {})
+    {
+        juce::NormalisableRange<float> range (min, max);
+        if (centre > 0.0f) range.setSkewForCentre (centre);
+        auto attrs = juce::AudioParameterFloatAttributes().withLabel (label);
+        if (text) attrs = attrs.withStringFromValueFunction (std::move (text));
+        else if (label == "%") attrs = attrs.withStringFromValueFunction (pctText);
+        l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { id, 1 }, "Bass " + name, range, def, attrs));
+    }
+
+    void addBool (Layout& l, const juce::String& id, const juce::String& name, bool def)
+    {
+        l.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { id, 1 }, "Bass " + name, def));
+    }
+
+    void addChoice (Layout& l, const juce::String& id, const juce::String& name, const juce::StringArray& items, int def)
+    {
+        l.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { id, 1 }, "Bass " + name, items, def));
+    }
+}
+
+//==============================================================================
+void BassSynth::addParameters (Layout& l)
+{
+    // velocity control strip
+    addFloat (l, "bass_velAmp", "Vel Amp", 0, 100, 50, "%");
+    addFloat (l, "bass_velFilter", "Vel Filter", 0, 100, 0, "%");
+    addFloat (l, "bass_velBoost", "Vel Boost", 0, 100, 0, "%");
+    l.add (std::make_unique<juce::AudioParameterInt> (juce::ParameterID { "bass_bend", 1 }, "Bass Bend Range", 0, 12, 2));
+    addFloat (l, "bass_glide", "Glide Time", 10, 2000, 10, "ms", 200,
+              [] (float v, int) { return v >= 1000.0f ? juce::String (v / 1000.0f, 2) + " s" : juce::String (v, v < 100.0f ? 1 : 0) + " ms"; });
+    addFloat (l, "bass_level", "Level", -60, 6, 0, "dB", 0,
+              [] (float v, int) { return v <= -59.95f ? juce::String ("-inf dB") : juce::String (v, 1) + " dB"; });
+
+    // oscillator
+    addChoice (l, "bass_phase", "Start Phase", { "Free", "0 deg", "180 deg" }, 1);
+    addFloat (l, "bass_wave", "Waveform", 0, 3, 1, {}, 0, [] (float v, int) { return waveName (v); });
+    addFloat (l, "bass_sub", "Sub-Octave", 0, 100, 0, "%");
+    addFloat (l, "bass_fifth", "Fifth", 0, 100, 0, "%");
+    addFloat (l, "bass_boost", "Boost", 0, 48, 0, "dB", 0, [] (float v, int) { return juce::String (v, 1) + " dB"; });
+    addFloat (l, "bass_boostFreq", "Boost Freq", 1, 240, 4, "x", 16, [] (float v, int) { return "x " + juce::String (v, 1); });
+    addFloat (l, "bass_boostEnvGain", "Boost Env Gain", 0, 100, 0, "%", 0,
+              [] (float v, int) { return v < 0.5f ? juce::String ("Off") : juce::String (juce::roundToInt (v)) + "%"; });
+    addFloat (l, "bass_boostEnvFreq", "Boost Env Freq", 0, 100, 0, "%");
+
+    // filter
+    auto hzText = [] (float v, int) { return v >= 1000.0f ? juce::String (v / 1000.0f, 2) + " kHz" : juce::String (v, v < 100.0f ? 1 : 0) + " Hz"; };
+    addFloat (l, "bass_cutoff", "LP Cutoff", 20, 20000, 1200, "Hz", 1000, hzText);
+    addFloat (l, "bass_reso", "Reso", 0, 100, 20, "%");
+    addFloat (l, "bass_filterEnv", "Filter Env", -100, 100, 40, "%");
+    addFloat (l, "bass_hp", "HP Cutoff", 10, 500, 10, "Hz", 80, hzText);
+
+    // envelope
+    addFloat (l, "bass_attack", "Amp Attack", -100, 100, 0, {}, 0,
+              [] (float v, int) { const int a = juce::roundToInt (std::abs (v));
+                                  return a == 0 ? juce::String ("0") : v < 0 ? "Soft " + juce::String (a) : "Hard " + juce::String (a) + "%"; });
+    addFloat (l, "bass_ampDecay", "Amp Decay", 0, 100, 100, "%");
+    addFloat (l, "bass_filterDecay", "Filter Decay", 0, 100, 40, "%");
+    addFloat (l, "bass_pitchMod", "Pitch Mod", 0, 100, 0, "%");
+    addBool (l, "bass_retrig", "Retrig", true);
+
+    // drive
+    addChoice (l, "bass_driveType", "Drive Type", { "Overdrive", "Clip" }, 0);
+    addFloat (l, "bass_drive", "Drive", 0, 100, 0, "%");
+
+    // effects
+    addBool (l, "bass_chorusOn", "Chorus", false);
+    addFloat (l, "bass_chorusRate", "Chorus Rate", 0.05f, 10, 0.6f, "Hz", 1, [] (float v, int) { return juce::String (v, 2) + " Hz"; });
+    addFloat (l, "bass_chorusDepth", "Chorus Depth", 0, 100, 50, "%");
+    addFloat (l, "bass_chorusMix", "Chorus Mix", -100, 100, 50, "%");
+
+    addBool (l, "bass_delayOn", "Delay", false);
+    addBool (l, "bass_delaySync", "Delay Sync", true);
+    addFloat (l, "bass_delayTime", "Delay Time", 1, 2000, 375, "ms", 300,
+              [] (float v, int) { return v >= 1000.0f ? juce::String (v / 1000.0f, 2) + " s" : juce::String (v, 0) + " ms"; });
+    addChoice (l, "bass_delayNote", "Delay Note", delayNoteNames(), 6);
+    addFloat (l, "bass_delayRatio", "Delay Ratio", -100, 100, 0, {}, 0,
+              [] (float v, int) { const int a = juce::roundToInt (100.0f - std::abs (v) * 0.5f);
+                                  return v < -0.5f ? "L " + juce::String (a) + ":100" : v > 0.5f ? "R 100:" + juce::String (a) : juce::String ("100:100"); });
+    addFloat (l, "bass_delayHpf", "Delay HPF", 20, 1000, 100, "Hz", 200, hzText);
+    addFloat (l, "bass_delayFeedback", "Delay Feedback", 0, 100, 35, "%");
+    addFloat (l, "bass_delayDamp", "Delay Damp", 1000, 20000, 6000, "Hz", 5000, hzText);
+    addFloat (l, "bass_delayReso", "Delay Reso", 0, 100, 0, "%");
+    addFloat (l, "bass_delayResoFreq", "Delay Reso Freq", 100, 10000, 1000, "Hz", 1000, hzText);
+    addFloat (l, "bass_delayWidth", "Delay Width", 0, 100, 60, "%");
+    addFloat (l, "bass_delayMix", "Delay Mix", 0, 100, 25, "%");
+
+    addBool (l, "bass_compOn", "Compressor", false);
+    addFloat (l, "bass_compThresh", "Comp Threshold", -60, 0, -18, "dB", 0, [] (float v, int) { return juce::String (v, 1) + " dB"; });
+    addFloat (l, "bass_compRatio", "Comp Ratio", 1, 100, 4, ":1", 8, [] (float v, int) { return juce::String (v, 1) + ":1"; });
+    addFloat (l, "bass_compKnee", "Comp Knee", 0, 100, 50, "%");
+    addFloat (l, "bass_compAttack", "Comp Attack", 0.1f, 300, 10, "ms", 10,
+              [] (float v, int) { return v < 1.0f ? juce::String (juce::roundToInt (v * 1000.0f)) + " us" : juce::String (v, v < 10.0f ? 1 : 0) + " ms"; });
+    addFloat (l, "bass_compRelease", "Comp Release", 10, 4000, 150, "ms", 300,
+              [] (float v, int) { return v >= 1000.0f ? juce::String (v / 1000.0f, 2) + " s" : juce::String (v, 0) + " ms"; });
+    addFloat (l, "bass_compOutput", "Comp Output", 0, 30, 0, "dB", 0, [] (float v, int) { return juce::String (v, 1) + " dB"; });
+    addFloat (l, "bass_compMix", "Comp Mix", 0, 100, 100, "%");
+
+    addBool (l, "bass_hypeOn", "Hype", false);
+    addFloat (l, "bass_hypeHigh", "Hype High", -100, 100, 0, "%");
+    addFloat (l, "bass_hypeLow", "Hype Low", -100, 100, 0, "%");
+}
+
+void BassSynth::attach (juce::AudioProcessorValueTreeState& s)
+{
+    auto get = [&s] (const char* id)
+    {
+        auto* v = s.getRawParameterValue (id);
+        jassert (v != nullptr);
+        return v;
+    };
+    p.velAmp = get ("bass_velAmp"); p.velFilter = get ("bass_velFilter"); p.velBoost = get ("bass_velBoost");
+    p.bend = get ("bass_bend"); p.glide = get ("bass_glide"); p.level = get ("bass_level");
+    p.phase = get ("bass_phase"); p.wave = get ("bass_wave"); p.sub = get ("bass_sub"); p.fifth = get ("bass_fifth");
+    p.boost = get ("bass_boost"); p.boostFreq = get ("bass_boostFreq");
+    p.boostEnvGain = get ("bass_boostEnvGain"); p.boostEnvFreq = get ("bass_boostEnvFreq");
+    p.cutoff = get ("bass_cutoff"); p.reso = get ("bass_reso"); p.filterEnv = get ("bass_filterEnv"); p.hp = get ("bass_hp");
+    p.attack = get ("bass_attack"); p.ampDecay = get ("bass_ampDecay"); p.filterDecay = get ("bass_filterDecay");
+    p.pitchMod = get ("bass_pitchMod"); p.retrig = get ("bass_retrig");
+    p.driveType = get ("bass_driveType"); p.drive = get ("bass_drive");
+    p.chorusOn = get ("bass_chorusOn"); p.chorusRate = get ("bass_chorusRate"); p.chorusDepth = get ("bass_chorusDepth");
+    p.chorusMix = get ("bass_chorusMix");
+    p.delayOn = get ("bass_delayOn"); p.delaySync = get ("bass_delaySync"); p.delayTime = get ("bass_delayTime");
+    p.delayNote = get ("bass_delayNote"); p.delayRatio = get ("bass_delayRatio"); p.delayHpf = get ("bass_delayHpf");
+    p.delayFeedback = get ("bass_delayFeedback"); p.delayDamp = get ("bass_delayDamp"); p.delayReso = get ("bass_delayReso");
+    p.delayResoFreq = get ("bass_delayResoFreq"); p.delayWidth = get ("bass_delayWidth"); p.delayMix = get ("bass_delayMix");
+    p.compOn = get ("bass_compOn"); p.compThresh = get ("bass_compThresh"); p.compRatio = get ("bass_compRatio");
+    p.compKnee = get ("bass_compKnee"); p.compAttack = get ("bass_compAttack"); p.compRelease = get ("bass_compRelease");
+    p.compOutput = get ("bass_compOutput"); p.compMix = get ("bass_compMix");
+    p.hypeOn = get ("bass_hypeOn"); p.hypeHigh = get ("bass_hypeHigh"); p.hypeLow = get ("bass_hypeLow");
+}
+
+juce::StringArray BassSynth::parameterIds (juce::AudioProcessorValueTreeState& s)
+{
+    juce::StringArray ids;
+    for (auto* param : s.processor.getParameters())
+        if (auto* withId = dynamic_cast<juce::AudioProcessorParameterWithID*> (param))
+            if (withId->paramID.startsWith ("bass_"))
+                ids.add (withId->paramID);
+    return ids;
+}
+
+const juce::StringArray& BassSynth::delayNoteNames()
+{
+    static const juce::StringArray names { "1/32", "1/16T", "1/16", "1/16D", "1/8T", "1/8", "1/8D",
+                                           "1/4T", "1/4", "1/4D", "2/4", "3/4", "4/4", "8/4" };
+    return names;
+}
+
+double BassSynth::delayNoteBeats (int index)
+{
+    static const double beats[] { 0.125, 0.25 * 2.0 / 3.0, 0.25, 0.375, 0.5 * 2.0 / 3.0, 0.5, 0.75,
+                                  2.0 / 3.0, 1.0, 1.5, 2.0, 3.0, 4.0, 8.0 };
+    return beats[juce::jlimit (0, 13, index)];
+}
+
+float BassSynth::shapeAt (float m, float t)
+{
+    auto shape = [t] (int s)
+    {
+        switch (s)
+        {
+            case 0:  { const float a = 2.0f * t - 1.0f, b = 2.0f * (float) wrap (2.0 * t) - 1.0f; return 0.5f * (a + b); }
+            case 1:  return 2.0f * t - 1.0f;
+            case 2:  return t < 0.5f ? 1.0f : -1.0f;
+            default: return std::sin (juce::MathConstants<float>::twoPi * t);
+        }
+    };
+    m = juce::jlimit (0.0f, 3.0f, m);
+    const int i = juce::jmin (2, (int) m);
+    const float f = m - (float) i;
+    return shape (i) * (1.0f - f) + shape (i + 1) * f;
+}
+
+juce::String BassSynth::waveName (float m)
+{
+    static const char* names[] { "Saw Octave", "Saw", "Square", "Sine" };
+    m = juce::jlimit (0.0f, 3.0f, m);
+    const int nearest = juce::roundToInt (m);
+    if (std::abs (m - (float) nearest) < 0.04f) return names[nearest];
+    const int i = juce::jmin (2, (int) m);
+    return juce::String (names[i]) + " > " + names[i + 1] + " " + juce::String (juce::roundToInt ((m - (float) i) * 100.0f)) + "%";
+}
+
+//==============================================================================
+void BassSynth::Biquad::setPeak (double fs, double f, double q, double gainDb) noexcept
+{
+    const double A = std::pow (10.0, gainDb / 40.0), w = twoPi * f / fs, alpha = std::sin (w) / (2.0 * q), c = std::cos (w);
+    const double a0 = 1.0 + alpha / A;
+    b0 = (float) ((1.0 + alpha * A) / a0); b1 = (float) (-2.0 * c / a0); b2 = (float) ((1.0 - alpha * A) / a0);
+    a1 = (float) (-2.0 * c / a0); a2 = (float) ((1.0 - alpha / A) / a0);
+}
+
+void BassSynth::Biquad::setLowShelf (double fs, double f, double gainDb) noexcept
+{
+    const double A = std::pow (10.0, gainDb / 40.0), w = twoPi * f / fs, c = std::cos (w);
+    const double alpha = std::sin (w) / 2.0 * std::sqrt (2.0), sq = 2.0 * std::sqrt (A) * alpha;
+    const double a0 = (A + 1) + (A - 1) * c + sq;
+    b0 = (float) (A * ((A + 1) - (A - 1) * c + sq) / a0);
+    b1 = (float) (2 * A * ((A - 1) - (A + 1) * c) / a0);
+    b2 = (float) (A * ((A + 1) - (A - 1) * c - sq) / a0);
+    a1 = (float) (-2 * ((A - 1) + (A + 1) * c) / a0);
+    a2 = (float) (((A + 1) + (A - 1) * c - sq) / a0);
+}
+
+void BassSynth::Biquad::setHighShelf (double fs, double f, double gainDb) noexcept
+{
+    const double A = std::pow (10.0, gainDb / 40.0), w = twoPi * f / fs, c = std::cos (w);
+    const double alpha = std::sin (w) / 2.0 * std::sqrt (2.0), sq = 2.0 * std::sqrt (A) * alpha;
+    const double a0 = (A + 1) - (A - 1) * c + sq;
+    b0 = (float) (A * ((A + 1) + (A - 1) * c + sq) / a0);
+    b1 = (float) (-2 * A * ((A - 1) + (A + 1) * c) / a0);
+    b2 = (float) (A * ((A + 1) + (A - 1) * c - sq) / a0);
+    a1 = (float) (2 * ((A - 1) - (A + 1) * c) / a0);
+    a2 = (float) (((A + 1) - (A - 1) * c - sq) / a0);
+}
+
+void BassSynth::Biquad::setBandPass (double fs, double f, double q) noexcept
+{
+    const double w = twoPi * f / fs, alpha = std::sin (w) / (2.0 * q), c = std::cos (w), a0 = 1.0 + alpha;
+    b0 = (float) (alpha / a0); b1 = 0.0f; b2 = (float) (-alpha / a0);
+    a1 = (float) (-2.0 * c / a0); a2 = (float) ((1.0 - alpha) / a0);
+}
+
+//==============================================================================
+void BassSynth::prepare (double sampleRate)
+{
+    sr = sampleRate > 0.0 ? sampleRate : 44100.0;
+    for (auto& b : chorusBuf) b.assign ((size_t) (sr * 0.05) + 4, 0.0f);
+    for (auto& b : delayBuf)  b.assign ((size_t) (sr * 10.0) + 4, 0.0f);
+    lastHypeLow = lastHypeHigh = 1000.0f;
+    lastResoFreq = -1.0f;
+    reset();
+}
+
+void BassSynth::reset()
+{
+    numHeld = 0;
+    voiceOn = false;
+    ampStage = 0;
+    ampEnv = modEnv = punch = 0.0f;
+    phase = subPhase = fifthPhase = 0.0;
+    for (auto& s : lp) s = 0.0f;
+    hpState = 0.0f;
+    boostEq.clear();
+    for (auto& b : chorusBuf) std::fill (b.begin(), b.end(), 0.0f);
+    for (auto& b : delayBuf)  std::fill (b.begin(), b.end(), 0.0f);
+    for (int c = 0; c < 2; ++c)
+    {
+        delayHpState[c] = delayDampState[c] = 0.0f;
+        delayResoBp[c].clear(); hypeLowShelf[c].clear(); hypeHighShelf[c].clear();
+    }
+    delayTimeL = delayTimeR = 0.0f;
+    compEnvDb = 0.0f;
+    tailLeft = 0;
+}
+
+//==============================================================================
+void BassSynth::noteOn (int note, float vel)
+{
+    // move it to the top of the held stack
+    for (int i = 0; i < numHeld; ++i)
+        if (held[(size_t) i] == note)
+        {
+            for (int j = i; j < numHeld - 1; ++j) held[(size_t) j] = held[(size_t) j + 1];
+            --numHeld;
+            break;
+        }
+    if (numHeld == (int) held.size())
+    {
+        for (int j = 0; j < numHeld - 1; ++j) held[(size_t) j] = held[(size_t) j + 1];
+        --numHeld;
+    }
+    held[(size_t) numHeld++] = note;
+    startNote (note, vel, numHeld > 1 && ampStage != 0);
+}
+
+void BassSynth::noteOff (int note)
+{
+    bool found = false;
+    for (int i = 0; i < numHeld; ++i)
+        if (held[(size_t) i] == note)
+        {
+            for (int j = i; j < numHeld - 1; ++j) held[(size_t) j] = held[(size_t) j + 1];
+            --numHeld;
+            found = true;
+            break;
+        }
+    if (! found || note != currentNote || ! voiceOn) return;
+
+    if (numHeld > 0)
+        startNote (held[(size_t) numHeld - 1], velocity, ampStage != 0);   // back to the key still held
+    else
+    {
+        voiceOn = false;
+        if (ampStage != 0) ampStage = 3;
+    }
+}
+
+void BassSynth::allNotesOff()
+{
+    numHeld = 0;
+    voiceOn = false;
+    if (ampStage != 0) ampStage = 3;
+}
+
+void BassSynth::pitchBend (int value)
+{
+    bendSemis = (float) juce::jlimit (-1.0, 1.0, (value - 8192) / 8192.0);   // scaled by the bend range per sample
+}
+
+void BassSynth::startNote (int note, float vel, bool legato)
+{
+    currentNote = note;
+    targetPitch = note;
+    if (ampStage == 0) pitch = note;          // nothing sounding: no glide
+
+    const bool retrigger = ! legato || p.retrig->load() > 0.5f;
+    if (retrigger)
+    {
+        velocity = vel;
+        const int startPhase = juce::roundToInt (p.phase->load());
+        if (startPhase != 0)
+        {
+            const double ph = startPhase == 1 ? 0.0 : 0.5;
+            phase = subPhase = fifthPhase = ph;
+        }
+        ampStage = 1;
+        modEnv = 1.0f;
+        punch = 1.0f;
+    }
+    voiceOn = true;
+}
+
+//==============================================================================
+void BassSynth::updateBlockSettings()
+{
+    velAmp = p.velAmp->load() / 100.0f;
+    velFilter = p.velFilter->load() / 100.0f;
+    velBoost = p.velBoost->load() / 100.0f;
+    morph = p.wave->load();
+    subAmt = p.sub->load() / 100.0f;
+    fifthAmt = p.fifth->load() / 100.0f;
+    boostDb = p.boost->load();
+    boostFreqMul = p.boostFreq->load();
+    boostEnvGain = p.boostEnvGain->load() / 100.0f;
+    boostEnvFreq = p.boostEnvFreq->load() / 100.0f;
+    cutoffHz = p.cutoff->load();
+    resoK = p.reso->load() / 100.0f * 3.9f;
+    filterEnvAmt = p.filterEnv->load() / 100.0f;
+    hpG = onePoleCoef (p.hp->load(), sr);
+    pitchModSt = p.pitchMod->load() / 100.0f * 24.0f;
+
+    glideCoef = (float) (1.0 - std::exp (-4.6 / (p.glide->load() * 0.001 * sr)));
+
+    const float lvl = p.level->load();
+    levelGain = lvl <= -59.95f ? 0.0f : juce::Decibels::decibelsToGain (lvl);
+
+    const float drv = p.drive->load() / 100.0f;
+    driveAmt = drv;
+    driveGain = juce::Decibels::decibelsToGain (drv * 36.0f);
+    clipDrive = p.driveType->load() > 0.5f;
+
+    // amp envelope
+    const float a = p.attack->load() / 100.0f;
+    const float soft = juce::jmax (0.0f, -a), hard = juce::jmax (0.0f, a);
+    const double attackSeconds = 0.0008 + (double) (soft * soft) * 0.6;
+    attackCoef = (float) (1.0 / (attackSeconds * sr));
+    punchAmt = hard * 1.5f;
+    punchCoef = decayCoefFor (0.03, sr);
+
+    const float d = p.ampDecay->load() / 100.0f;
+    holdSustain = d >= 0.999f;
+    decayCoef = decayCoefFor (0.03 * std::pow (10.0 / 0.03, (double) d), sr);
+    releaseCoef = decayCoefFor (0.025, sr);
+
+    const float fd = p.filterDecay->load() / 100.0f;
+    modDecayCoef = decayCoefFor (0.02 * std::pow (4.0 / 0.02, (double) fd), sr);
+}
+
+float BassSynth::oscillator (double& ph, double dt) const noexcept
+{
+    const float m = juce::jlimit (0.0f, 3.0f, morph);
+    const int i = juce::jmin (2, (int) m);
+    const float f = m - (float) i;
+    float out = shapeBl (i, ph, dt);
+    if (f > 0.0001f) out += (shapeBl (i + 1, ph, dt) - out) * f;
+    ph += dt;
+    if (ph >= 1.0) ph -= 1.0;
+    return out;
+}
+
+float BassSynth::renderVoiceSample()
+{
+    pitch += (targetPitch - pitch) * glideCoef;
+    const double semis = pitch + bendSemis * p.bend->load() + pitchModSt * modEnv;
+    const double freq = 440.0 * std::exp2 ((semis - 69.0) / 12.0);
+    const double dt = juce::jlimit (1.0e-6, 0.45, freq / sr);
+
+    float x = oscillator (phase, dt);
+    if (subAmt > 0.0f)
+    {
+        x += subAmt * squareBl (subPhase, dt * 0.5);
+    }
+    subPhase += dt * 0.5;
+    if (subPhase >= 1.0) subPhase -= 1.0;
+    if (fifthAmt > 0.0f)
+        x += fifthAmt * 0.8f * oscillator (fifthPhase, juce::jmin (0.45, dt * 1.4983));
+    else
+        fifthPhase = wrap (fifthPhase + dt * 1.4983);
+    x /= 1.0f + 0.5f * (subAmt + fifthAmt);
+
+    // Boost: a peak that follows the note
+    if (--boostCountdown <= 0)
+    {
+        boostCountdown = 32;
+        const float velF = 1.0f - velBoost + velBoost * velocity;
+        float gain = boostDb * velF;
+        if (boostEnvGain > 0.0f) gain *= (1.0f - boostEnvGain) + boostEnvGain * modEnv;
+        const double f = freq * boostFreqMul * (1.0 + boostEnvFreq * 3.0 * modEnv);
+        boostEq.setPeak (sr, juce::jlimit (20.0, sr * 0.45, f), 1.4, gain);
+    }
+    x = boostEq.process (x);
+
+    // 24 dB low-pass (ladder style, saturating input)
+    const float velF = 1.0f - velFilter + velFilter * velocity;
+    const double cut = juce::jlimit (20.0, sr * 0.42, (double) cutoffHz * std::exp2 ((double) (filterEnvAmt * velF * 7.0f * modEnv)));
+    const float g = (float) (1.0 - std::exp (-twoPi * cut / sr));
+    const float in = std::tanh (0.8f * x - resoK * lp[3]);
+    lp[0] += g * (in - lp[0]);
+    lp[1] += g * (lp[0] - lp[1]);
+    lp[2] += g * (lp[1] - lp[2]);
+    lp[3] += g * (lp[2] - lp[3]);
+    x = lp[3] * (1.0f + resoK * 0.35f);
+
+    // high-pass
+    hpState += hpG * (x - hpState);
+    x -= hpState;
+
+    // drive
+    if (driveAmt > 0.0f)
+    {
+        const float driven = x * driveGain;
+        x = clipDrive ? juce::jlimit (-0.9f, 0.9f, driven) : std::tanh (driven);
+    }
+
+    // envelopes
+    switch (ampStage)
+    {
+        case 1:
+            ampEnv += attackCoef;
+            if (ampEnv >= 1.0f) { ampEnv = 1.0f; ampStage = 2; }
+            break;
+        case 2:
+            if (! holdSustain)
+            {
+                ampEnv *= decayCoef;
+                if (ampEnv < 1.0e-4f) { ampEnv = 0.0f; ampStage = 0; }
+            }
+            break;
+        case 3:
+            ampEnv *= releaseCoef;
+            if (ampEnv < 1.0e-4f) { ampEnv = 0.0f; ampStage = 0; }
+            break;
+        default: break;
+    }
+    modEnv *= modDecayCoef;
+    punch *= punchCoef;
+
+    const float vel = 1.0f - velAmp + velAmp * velocity;
+    return x * ampEnv * (1.0f + punchAmt * punch) * vel;
+}
+
+//==============================================================================
+void BassSynth::render (float* left, float* right, int numSamples)
+{
+    if (chorusBuf[0].empty()) return;   // not prepared
+    updateBlockSettings();
+
+    const bool chorusOn = p.chorusOn->load() > 0.5f, delayOn = p.delayOn->load() > 0.5f,
+               compOn = p.compOn->load() > 0.5f, hypeOn = p.hypeOn->load() > 0.5f;
+
+    // chorus
+    const double lfoInc = p.chorusRate->load() / sr;
+    const float chDepth = p.chorusDepth->load() / 100.0f, chMix = p.chorusMix->load() / 100.0f;
+    const int chSize = (int) chorusBuf[0].size();
+
+    // delay
+    const int dSize = (int) delayBuf[0].size();
+    double delaySeconds = p.delaySync->load() > 0.5f ? delayNoteBeats (juce::roundToInt (p.delayNote->load())) * 60.0 / tempo
+                                                      : p.delayTime->load() * 0.001;
+    const float ratio = p.delayRatio->load() / 100.0f;
+    const double baseSamples = juce::jlimit (1.0, (double) dSize - 4.0, delaySeconds * sr);
+    const float targetL = (float) (baseSamples * (ratio < 0.0f ? 1.0f + ratio * 0.5f : 1.0f));
+    const float targetR = (float) (baseSamples * (ratio > 0.0f ? 1.0f - ratio * 0.5f : 1.0f));
+    if (delayTimeL <= 0.0f) { delayTimeL = targetL; delayTimeR = targetR; }
+    const float dHp = onePoleCoef (p.delayHpf->load(), sr), dDamp = onePoleCoef (p.delayDamp->load(), sr);
+    const float dFb = p.delayFeedback->load() / 100.0f * 0.97f, dReso = p.delayReso->load() / 100.0f;
+    const float dWidth = p.delayWidth->load() / 100.0f, dMix = p.delayMix->load() / 100.0f;
+    if (const float rf = p.delayResoFreq->load(); std::abs (rf - lastResoFreq) > 0.5f)
+    {
+        lastResoFreq = rf;
+        for (auto& b : delayResoBp) b.setBandPass (sr, juce::jmin ((double) rf, sr * 0.45), 4.0);
+    }
+
+    // compressor
+    const float thresh = p.compThresh->load(), cRatio = juce::jmax (1.0f, p.compRatio->load());
+    const float knee = juce::jmax (0.01f, (1.0f - p.compKnee->load() / 100.0f) * 24.0f);
+    const float attC = (float) std::exp (-1.0 / (p.compAttack->load() * 0.001 * sr));
+    const float relC = (float) std::exp (-1.0 / (p.compRelease->load() * 0.001 * sr));
+    const float cOut = p.compOutput->load(), cMix = p.compMix->load() / 100.0f;
+
+    // hype
+    if (hypeOn)
+    {
+        const float lo = p.hypeLow->load(), hi = p.hypeHigh->load();
+        if (std::abs (lo - lastHypeLow) > 0.01f)
+        {
+            lastHypeLow = lo;
+            for (auto& b : hypeLowShelf) b.setLowShelf (sr, 120.0, lo / 100.0 * 12.0);
+        }
+        if (std::abs (hi - lastHypeHigh) > 0.01f)
+        {
+            lastHypeHigh = hi;
+            for (auto& b : hypeHighShelf) b.setHighShelf (sr, juce::jmin (5000.0, sr * 0.4), hi / 100.0 * 12.0);
+        }
+    }
+
+    for (int i = 0; i < numSamples; ++i)
+    {
+        smoothedLevel += (levelGain - smoothedLevel) * 0.002f;
+        const float v = (ampStage != 0 ? renderVoiceSample() : 0.0f) * smoothedLevel;
+        float l = v, r = v;
+
+        if (chorusOn)
+        {
+            chorusBuf[0][(size_t) chorusWrite] = v;
+            chorusLfo += lfoInc;
+            if (chorusLfo >= 1.0) chorusLfo -= 1.0;
+            auto tap = [&] (double mod)
+            {
+                const double delay = (0.007 + chDepth * 0.005 * (0.5 + 0.5 * mod)) * sr;
+                double rp = chorusWrite - delay;
+                while (rp < 0) rp += chSize;
+                const int i0 = (int) rp, i1 = (i0 + 1) % chSize;
+                const float fr = (float) (rp - i0);
+                return chorusBuf[0][(size_t) i0] * (1.0f - fr) + chorusBuf[0][(size_t) i1] * fr;
+            };
+            const float wl = tap (std::sin (twoPi * chorusLfo)), wr = tap (std::cos (twoPi * chorusLfo));
+            chorusWrite = (chorusWrite + 1) % chSize;
+            const float dry = 1.0f - std::abs (chMix);
+            l = v * dry + wl * chMix;
+            r = v * dry + wr * chMix;
+        }
+
+        if (delayOn)
+        {
+            delayTimeL += (targetL - delayTimeL) * 0.0005f;
+            delayTimeR += (targetR - delayTimeR) * 0.0005f;
+            float wet[2];
+            const float t[2] { delayTimeL, delayTimeR }, in[2] { l, r };
+            for (int c = 0; c < 2; ++c)
+            {
+                auto& buf = delayBuf[c];
+                double rp = delayWrite - (double) t[c];
+                while (rp < 0) rp += dSize;
+                const int i0 = (int) rp, i1 = (i0 + 1) % dSize;
+                const float fr = (float) (rp - i0);
+                float y = buf[(size_t) i0] * (1.0f - fr) + buf[(size_t) i1] * fr;
+                wet[c] = y;
+                delayHpState[c] += dHp * (y - delayHpState[c]);
+                y -= delayHpState[c];
+                delayDampState[c] += dDamp * (y - delayDampState[c]);
+                y = delayDampState[c];
+                if (dReso > 0.0f) y = std::tanh (y + dReso * 3.0f * delayResoBp[c].process (y));
+                buf[(size_t) delayWrite] = in[c] + y * dFb;
+            }
+            delayWrite = (delayWrite + 1) % dSize;
+            const float mid = 0.5f * (wet[0] + wet[1]), side = 0.5f * (wet[0] - wet[1]) * dWidth;
+            l = l * (1.0f - dMix) + (mid + side) * dMix;
+            r = r * (1.0f - dMix) + (mid - side) * dMix;
+        }
+
+        if (compOn)
+        {
+            const float peak = juce::jmax (std::abs (l), std::abs (r));
+            const float inDb = 20.0f * std::log10 (peak + 1.0e-9f);
+            const float over = inDb - thresh;
+            float gr = 0.0f;
+            if (2.0f * over >= -knee)
+            {
+                if (2.0f * std::abs (over) <= knee) gr = (1.0f / cRatio - 1.0f) * (over + knee * 0.5f) * (over + knee * 0.5f) / (2.0f * knee);
+                else gr = (1.0f / cRatio - 1.0f) * over;
+            }
+            const float c = gr < compEnvDb ? attC : relC;
+            compEnvDb = c * compEnvDb + (1.0f - c) * gr;
+            const float gain = juce::Decibels::decibelsToGain (compEnvDb + cOut);
+            l = l * (1.0f - cMix) + l * gain * cMix;
+            r = r * (1.0f - cMix) + r * gain * cMix;
+        }
+
+        if (hypeOn)
+        {
+            l = hypeHighShelf[0].process (hypeLowShelf[0].process (l));
+            r = hypeHighShelf[1].process (hypeLowShelf[1].process (r));
+        }
+
+        left[i] += l;
+        right[i] += r;
+    }
+}

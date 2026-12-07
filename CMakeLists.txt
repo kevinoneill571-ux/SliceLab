@@ -39,7 +39,10 @@ set(SLICELAB_ALL_SOURCES
     Source/TrackView.cpp
     Source/TuneStrip.cpp
     Source/LibraryPanel.cpp
-    Source/SamplerView.cpp)
+    Source/SamplerView.cpp
+    Source/BassSynth.cpp
+    Source/BassPresets.cpp
+    Source/BassView.cpp)
 
 target_sources(SliceLab PRIVATE ${SLICELAB_ALL_SOURCES})
 

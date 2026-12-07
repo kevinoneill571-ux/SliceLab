@@ -55,6 +55,7 @@ SliceLabProcessor::SliceLabProcessor()
 {
     formatManager.registerBasicFormats();
     masterParam = apvts.getRawParameterValue ("master");
+    bass.attach (apvts);
     for (auto& p : voicePlayheads) p.store (-1);
     for (auto& p : voiceSources) p.store (kEditorSource);
 
@@ -78,6 +79,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout SliceLabProcessor::createLay
         juce::ParameterID { "master", 1 }, "Master",
         juce::NormalisableRange<float> (-48.0f, 12.0f, 0.1f), 0.0f,
         juce::AudioParameterFloatAttributes().withLabel ("dB")));
+    BassSynth::addParameters (layout);
     return layout;
 }
 
@@ -97,6 +99,8 @@ void SliceLabProcessor::prepareToPlay (double sampleRate, int)
     hostRate = sampleRate;
     if (recState.load() == (int) RecState::idle) recRate = sampleRate;
     for (auto& v : voices) v.active = false;
+    bass.prepare (sampleRate);
+    for (auto& ch : bassMap) ch.fill (0);
 }
 
 //==============================================================================
@@ -138,14 +142,44 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
 
     handleUiEvents();
 
+    if (auto* ph = getPlayHead())
+        if (const auto info = ph->getPosition())
+            if (const auto bpm = info->getBpm())
+                bass.setTempo (*bpm);
+    if (const int e = bassUiEvent.exchange (0); e != 0)
+    {
+        if (e > 0) bass.noteOn (e - 1, 0.8f);
+        else bass.noteOff (-e - 1);
+    }
+
+    float* outL = buffer.getWritePointer (0);
+    float* outR = buffer.getWritePointer (juce::jmin (1, buffer.getNumChannels() - 1));
+    const bool monoOut = buffer.getNumChannels() < 2;
+    auto renderAll = [&] (int start, int n)
+    {
+        renderVoices (buffer, start, n);
+        if (monoOut)
+        {
+            float scratch[512];
+            for (int done = 0; done < n; done += 512)
+            {
+                const int m = juce::jmin (512, n - done);
+                std::fill (scratch, scratch + m, 0.0f);
+                bass.render (outL + start + done, scratch, m);
+            }
+        }
+        else bass.render (outL + start, outR + start, n);
+    };
+
     int pos = 0;
     for (const auto meta : midi)
     {
         const int t = juce::jlimit (0, numSamples, meta.samplePosition);
-        if (t > pos) { renderVoices (buffer, pos, t - pos); pos = t; }
+        if (t > pos) { renderAll (pos, t - pos); pos = t; }
         handleMidi (meta.getMessage());
     }
-    if (pos < numSamples) renderVoices (buffer, pos, numSamples - pos);
+    if (pos < numSamples) renderAll (pos, numSamples - pos);
+    bassNoteShown.store (bass.getCurrentNote(), std::memory_order_relaxed);
 
     buffer.applyGain (juce::Decibels::decibelsToGain (masterParam->load()));
 
@@ -172,6 +206,39 @@ void SliceLabProcessor::handleMidi (const juce::MidiMessage& m)
         return;
     }
 
+    // Bass: its own channel always plays it; on the Bass page, so does every channel no track uses
+    // (pads play the notes of the pad bank selected there: note + 16 per bank)
+    if (ch >= 1 && ch <= 16 && (m.isNoteOn() || m.isNoteOff() || m.isPitchWheel()))
+    {
+        bool trackChannel = false;
+        for (const auto& t : tracks) trackChannel = trackChannel || (ch != kScreenChannel && t->midiChannel == ch);
+        const bool ownChannel = ! trackChannel && ch == bassChannel.load (std::memory_order_relaxed);   // a track on it wins
+        const bool pageRoute = ! trackChannel && viewMode.load (std::memory_order_relaxed) == kBassPage;
+
+        if (m.isNoteOn() && (ownChannel || pageRoute))
+        {
+            const int played = ownChannel ? note : juce::jlimit (0, 127, note + 16 * padBank.load (std::memory_order_relaxed));
+            if (const int old = bassMap[(size_t) ch][(size_t) note]; old > 0) bass.noteOff (old - 1);
+            bassMap[(size_t) ch][(size_t) note] = (uint8_t) (played + 1);
+            bass.noteOn (played, m.getFloatVelocity());
+            return;
+        }
+        if (m.isNoteOff())
+        {
+            if (const int old = bassMap[(size_t) ch][(size_t) note]; old > 0)
+            {
+                bassMap[(size_t) ch][(size_t) note] = 0;
+                bass.noteOff (old - 1);
+                if (ownChannel || pageRoute) return;
+            }
+        }
+        if (m.isPitchWheel() && (ownChannel || pageRoute))
+        {
+            bass.pitchBend (m.getPitchWheelValue());
+            if (ownChannel) return;
+        }
+    }
+
     const int rootNote = getRootNote();
     if (m.isNoteOn() && sampler.sliceMethod && recState.load (std::memory_order_relaxed) == (int) RecState::recording)
     {
@@ -180,7 +247,15 @@ void SliceLabProcessor::handleMidi (const juce::MidiMessage& m)
     }
     if (m.isNoteOn())
     {
-        // Every track listening on this channel plays; channels no track uses play the sample editor.
+        // Channel 1 plays what's on screen; on other channels every track listening there plays,
+        // and channels no track uses play the sample editor.
+        if (ch == kScreenChannel)
+        {
+            const int shown = currentTrack.load (std::memory_order_relaxed);
+            const bool trackShown = viewMode.load (std::memory_order_relaxed) == 1 && shown >= 0 && shown < (int) tracks.size();
+            startVoice (trackShown ? shown : kEditorSource, note - rootNote, note, ch, m.getFloatVelocity());
+            return;
+        }
         bool anyTrack = false;
         for (int t = 0; t < (int) tracks.size(); ++t)
             if (tracks[(size_t) t]->midiChannel == ch)
@@ -200,12 +275,14 @@ void SliceLabProcessor::handleMidi (const juce::MidiMessage& m)
     {
         // like notes, program changes on a channel a track uses belong to that track
         for (const auto& t : tracks)
-            if (t->midiChannel == ch) return;
+            if (ch != kScreenChannel && t->midiChannel == ch) return;
         pendingProgramChange.store (m.getProgramChangeNumber(), std::memory_order_relaxed);
     }
     else if (m.isAllNotesOff() || m.isAllSoundOff())
     {
         for (auto& v : voices) if (v.active) v.choking = true;
+        bass.allNotesOff();
+        for (auto& c : bassMap) c.fill (0);
     }
 }
 
@@ -1039,13 +1116,13 @@ void SliceLabProcessor::setRootNote (int note)
 
 int SliceLabProcessor::nextFreeChannel() const
 {
-    for (int ch = 1; ch <= 16; ++ch)
+    for (int ch = kFirstTrackChannel; ch <= 16; ++ch)
     {
         bool used = false;
         for (const auto& t : tracks) used |= t->midiChannel == ch;
         if (! used) return ch;
     }
-    return 1;
+    return kFirstTrackChannel;
 }
 
 void SliceLabProcessor::addTrack (std::unique_ptr<Track> t)
@@ -1099,7 +1176,7 @@ void SliceLabProcessor::deleteTrack (int index)
         tracks.erase (tracks.begin() + index);
         killAllVoices = true;   // track indices have shifted
     }
-    currentTrack = juce::jlimit (0, juce::jmax (0, (int) tracks.size() - 1), currentTrack);
+    currentTrack = juce::jlimit (0, juce::jmax (0, (int) tracks.size() - 1), currentTrack.load());
     ++dataVersion;
     // `removed` (and its audio) is freed here, outside the lock
 }
@@ -1115,7 +1192,7 @@ void SliceLabProcessor::setTrackChannel (int index, int channel)
 {
     if (index < 0 || index >= (int) tracks.size()) return;
     const juce::SpinLock::ScopedLockType lock (dataLock);
-    tracks[(size_t) index]->midiChannel = juce::jlimit (1, 16, channel);
+    tracks[(size_t) index]->midiChannel = juce::jlimit (kFirstTrackChannel, 16, channel);
     ++dataVersion;
 }
 
@@ -1661,10 +1738,16 @@ void SliceLabProcessor::getStateInformation (juce::MemoryBlock& destData)
     root.setProperty ("name", data.name, nullptr);
     root.setProperty ("sampleRate", data.sampleRate, nullptr);
     root.setProperty ("selected", selectedSlice, nullptr);
-    root.setProperty ("padBank", padBank, nullptr);
+    root.setProperty ("padBank", padBank.load(), nullptr);
     root.setProperty ("rootNote", getRootNote(), nullptr);
     root.appendChild (tuneToTree (tune), nullptr);
-    root.setProperty ("viewMode", viewMode, nullptr);
+    root.setProperty ("viewMode", viewMode.load(), nullptr);
+    {
+        juce::ValueTree bt ("BASS");
+        bt.setProperty ("channel", bassChannel.load(), nullptr);
+        bt.setProperty ("preset", bassPresetName, nullptr);
+        root.appendChild (bt, nullptr);
+    }
     {
         juce::ValueTree sm ("SAMPLER");
         sm.setProperty ("source", (int) sampler.source, nullptr);
@@ -1674,7 +1757,7 @@ void SliceLabProcessor::getStateInformation (juce::MemoryBlock& destData)
         sm.setProperty ("slice", sampler.sliceMethod, nullptr);
         root.appendChild (sm, nullptr);
     }
-    root.setProperty ("currentTrack", currentTrack, nullptr);
+    root.setProperty ("currentTrack", currentTrack.load(), nullptr);
     root.setProperty ("selectedTrackPad", selectedTrackPad, nullptr);
 
     juce::ValueTree tracksTree ("TRACKS");
@@ -1726,7 +1809,7 @@ void SliceLabProcessor::setStateInformation (const void* bytes, int sizeInBytes)
     if (params.isValid()) apvts.replaceState (params);
 
     chopSettings = chopFromTree (root.getChildWithName ("CHOP"));
-    padBank = root.getProperty ("padBank", 0);
+    padBank = juce::jlimit (0, 7, (int) root.getProperty ("padBank", 0));
     rootNote.store (juce::jlimit (0, 127, (int) root.getProperty ("rootNote", 36)));
     tune = tuneFromTree (root.getChildWithName ("TUNE"));
 
@@ -1751,6 +1834,20 @@ void SliceLabProcessor::setStateInformation (const void* bytes, int sizeInBytes)
         {
             t->uid = nextTrackUid++;
             loaded.push_back (std::move (t));
+        }
+
+    // channel 1 now plays what's on screen: tracks saved on it move to the first free channel
+    for (auto& t : loaded)
+        if (t->midiChannel < kFirstTrackChannel)
+        {
+            int free = kFirstTrackChannel;
+            for (int ch = kFirstTrackChannel; ch <= 16; ++ch)
+            {
+                bool used = false;
+                for (const auto& o : loaded) used |= o->midiChannel == ch;
+                if (! used) { free = ch; break; }
+            }
+            t->midiChannel = free;
         }
 
     // library (sets saved before it existed have just the one program)
@@ -1794,7 +1891,12 @@ void SliceLabProcessor::setStateInformation (const void* bytes, int sizeInBytes)
     ++programSwitches;
     loaded.clear();
     lib.clear();
-    viewMode = juce::jlimit (0, 2, (int) root.getProperty ("viewMode", 0));
+    viewMode = juce::jlimit (0, kBassPage, (int) root.getProperty ("viewMode", 0));
+    if (auto bt = root.getChildWithName ("BASS"); bt.isValid())
+    {
+        bassChannel = juce::jlimit (0, 16, (int) bt.getProperty ("channel", 16));
+        bassPresetName = bt.getProperty ("preset", "Init Bass").toString();
+    }
     if (auto sm = root.getChildWithName ("SAMPLER"); sm.isValid())
     {
         sampler.source = (int) sm.getProperty ("source", 0) == 1 ? RecSource::resample : RecSource::sidechain;

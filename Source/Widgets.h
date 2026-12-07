@@ -57,7 +57,8 @@ private:
 };
 
 /** Row of mutually exclusive options (MANUAL | THRESHOLD | REGIONS | BPM). */
-class SegmentedControl : public juce::Component
+class SegmentedControl : public juce::Component,
+                         public juce::SettableTooltipClient
 {
 public:
     explicit SegmentedControl (const juce::StringArray& items);

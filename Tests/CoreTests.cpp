@@ -7,6 +7,8 @@
 #include "../Source/SampleModel.h"
 #include "../Source/PadGrid.h"
 #include "../Source/TuneStrip.h"
+#include "../Source/BassView.h"
+#include "../Source/BassPresets.h"
 #include <cmath>
 #include <algorithm>
 #include <iostream>
@@ -501,8 +503,8 @@ int main()
                 inOrder = inOrder && t0.padChop[(size_t) i] == i && t0.pads[(size_t) i].start == tp.getData().slices[(size_t) i].start;
             CHECK (inOrder && ! t0.padHasChop (4), "chops go on pads 1-4 in order, pad 5 empty");
             CHECK (t0.pads[1].tuneSemis == 5.0f, "pads keep each chop's settings");
-            CHECK (t0.midiChannel == 1, "track 1 listens on MIDI channel 1");
-            CHECK (tp.sliceToNewTrack (terr) == 1 && tp.getTrack (1).midiChannel == 2, "track 2 gets MIDI channel 2");
+            CHECK (t0.midiChannel == 2, "track 1 listens on MIDI channel 2 (channel 1 plays what's on screen)");
+            CHECK (tp.sliceToNewTrack (terr) == 1 && tp.getTrack (1).midiChannel == 3, "track 2 gets MIDI channel 3");
 
             juce::AudioBuffer<float> tout (2, 512);
             auto play = [&] (int ch, int note)
@@ -515,18 +517,30 @@ int main()
                 tp.processBlock (tout, off);
             };
             const auto c0 = tp.getTriggerCount (0, 2), c1 = tp.getTriggerCount (1, 2), ce = tp.getTriggerCount (-1, 2);
-            play (1, 38);
-            CHECK (tp.getTriggerCount (0, 2) == c0 + 1 && tp.getTriggerCount (1, 2) == c1 && tp.getTriggerCount (-1, 2) == ce,
-                   "note on ch 1 plays track 1 pad 3 only");
             play (2, 38);
-            CHECK (tp.getTriggerCount (1, 2) == c1 + 1 && tp.getTriggerCount (0, 2) == c0 + 1, "note on ch 2 plays track 2");
+            CHECK (tp.getTriggerCount (0, 2) == c0 + 1 && tp.getTriggerCount (1, 2) == c1 && tp.getTriggerCount (-1, 2) == ce,
+                   "note on ch 2 plays track 1 pad 3 only");
+            play (3, 38);
+            CHECK (tp.getTriggerCount (1, 2) == c1 + 1 && tp.getTriggerCount (0, 2) == c0 + 1, "note on ch 3 plays track 2");
             play (5, 38);
             CHECK (tp.getTriggerCount (-1, 2) == ce + 1, "an unused channel plays the sample editor");
+            play (1, 38);
+            CHECK (tp.getTriggerCount (-1, 2) == ce + 2 && tp.getTriggerCount (0, 2) == c0 + 1,
+                   "in Sample edit, your pads (ch 1) play the program on screen, not track 1");
+            tp.viewMode = 1;
+            tp.currentTrack = 1;
+            play (1, 38);
+            CHECK (tp.getTriggerCount (1, 2) == c1 + 2 && tp.getTriggerCount (0, 2) == c0 + 1,
+                   "on the Tracks page, your pads play the track shown (track 2)");
+            tp.currentTrack = 0;
+            play (1, 38);
+            CHECK (tp.getTriggerCount (0, 2) == c0 + 2, "and track 1 when it's shown");
+            tp.viewMode = 0;
 
             {
                 juce::MidiBuffer m;
-                m.addEvent (juce::MidiMessage::noteOn (1, 36, 1.0f), 0);
                 m.addEvent (juce::MidiMessage::noteOn (2, 36, 1.0f), 0);
+                m.addEvent (juce::MidiMessage::noteOn (3, 36, 1.0f), 0);
                 tout.clear();
                 tp.processBlock (tout, m);
                 int s0 = 0, s1 = 0;
@@ -535,7 +549,7 @@ int main()
                     { if (tp.voiceSources[v].load() == 0) ++s0; if (tp.voiceSources[v].load() == 1) ++s1; }
                 CHECK (s0 >= 1 && s1 >= 1 && tout.getMagnitude (0, 512) > 0.01f, "both tracks play at the same time");
                 juce::MidiBuffer off;
-                off.addEvent (juce::MidiMessage::allNotesOff (1), 0);
+                off.addEvent (juce::MidiMessage::allNotesOff (2), 0);
                 tp.processBlock (tout, off);
             }
 
@@ -573,6 +587,19 @@ int main()
                 CHECK (b.midiChannel == 10 && b.name == "Drums B" && b.sample.numSamples() == 44100,
                        "state restores track name, channel and audio");
             }
+            {
+                // sets saved before channel 1 played the screen: a track on channel 1 moves to a free one
+                auto root = juce::ValueTree::readFromData (st.getData(), st.getSize());
+                root.getChildWithName ("TRACKS").getChild (0).setProperty ("channel", 1, nullptr);
+                juce::MemoryBlock old;
+                juce::MemoryOutputStream mos (old, false);
+                root.writeToStream (mos);
+                mos.flush();
+                SliceLabProcessor to;
+                to.setStateInformation (old.getData(), (int) old.getSize());
+                CHECK (to.getNumTracks() == 2 && to.getTrack (0).midiChannel == 2 && to.getTrack (1).midiChannel == 10,
+                       "an older set's track on channel 1 moves to channel 2");
+            }
 
             const auto tf = tmp.getSiblingFile ("slicelab_test.slicetrack");
             tf.deleteFile();
@@ -585,7 +612,7 @@ int main()
                 CHECK (l.padChop[0] == 3 && l.pads[7].reverse && l.sample.slices.size() == 4
                        && std::abs (l.sample.audio.getSample (0, 12000) - tp.getTrack (0).sample.audio.getSample (0, 12000)) < 1e-5f,
                        "loaded track matches the saved one");
-                CHECK (l.midiChannel == 2, "loaded track takes the next free channel (2)");
+                CHECK (l.midiChannel == 3, "loaded track takes the next free channel (3)");
             }
             const auto junk = tmp.getSiblingFile ("slicelab_junk.slicetrack");
             junk.replaceWithText ("nope");
@@ -1274,6 +1301,191 @@ int main()
             ed.reset (sp.createEditor());
             ed->setSize (1100, 880);
             snap ("_sampler");
+        }
+    }
+
+
+    std::cout << "Bass synth\n";
+    {
+        auto setParam = [] (SliceLabProcessor& p, const char* id, float v)
+        {
+            auto* param = p.apvts.getParameter (id);
+            param->setValueNotifyingHost (param->convertTo0to1 (v));
+        };
+        auto getParam = [] (SliceLabProcessor& p, const char* id) { return p.apvts.getRawParameterValue (id)->load(); };
+        auto run = [] (SliceLabProcessor& p, int blocks, std::function<void (int, juce::MidiBuffer&)> events)
+        {
+            juce::AudioBuffer<float> out (2, 512), all (2, 512 * blocks);
+            for (int k = 0; k < blocks; ++k)
+            {
+                out.clear();
+                juce::MidiBuffer m;
+                if (events) events (k, m);
+                p.processBlock (out, m);
+                for (int c = 0; c < 2; ++c) all.copyFrom (c, k * 512, out, c, 0, 512);
+            }
+            return all;
+        };
+        auto rmsOf = [] (const juce::AudioBuffer<float>& b, int fromBlock, int numBlocks)
+        {
+            return b.getRMSLevel (0, fromBlock * 512, numBlocks * 512);
+        };
+        auto fresh = [] (SliceLabProcessor& p)
+        {
+            p.setPlayConfigDetails (0, 2, SR, 512);
+            auto layout = p.getBusesLayout();
+            layout.inputBuses.getReference (0) = juce::AudioChannelSet::disabled();
+            layout.inputBuses.getReference (1) = juce::AudioChannelSet::disabled();
+            p.setBusesLayout (layout);
+            p.prepareToPlay (SR, 512);
+        };
+
+        {
+            SliceLabProcessor p;
+            fresh (p);
+            CHECK (BassSynth::parameterIds (p.apvts).size() >= 50 && p.bassChannel.load() == 16, "bass parameters exist; it listens on MIDI ch 16");
+            const auto silent = run (p, 10, nullptr);
+            CHECK (silent.getMagnitude (0, 0, silent.getNumSamples()) == 0.0f, "silent until it gets a note");
+
+            const auto out = run (p, 60, [] (int k, juce::MidiBuffer& m)
+            {
+                if (k == 0)  m.addEvent (juce::MidiMessage::noteOn (16, 36, 1.0f), 0);
+                if (k == 40) m.addEvent (juce::MidiMessage::noteOff (16, 36), 0);
+            });
+            CHECK (rmsOf (out, 5, 30) > 0.05f, "a note on ch 16 plays the bass on any page");
+            CHECK (rmsOf (out, 50, 10) < 1.0e-4f, "and it stops after note off");
+
+            // pitch: a plain sine (filter open) at A4 should be 440 Hz
+            setParam (p, "bass_wave", 3.0f);
+            setParam (p, "bass_cutoff", 20000.0f);
+            setParam (p, "bass_filterEnv", 0.0f);
+            setParam (p, "bass_reso", 0.0f);
+            const auto tone = run (p, 100, [] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOn (16, 69, 1.0f), 0); });
+            int crossings = 0;
+            for (int i = 10 * 512 + 1; i < 10 * 512 + (int) SR; ++i)
+                if (tone.getSample (0, i - 1) < 0.0f && tone.getSample (0, i) >= 0.0f) ++crossings;
+            CHECK (std::abs (crossings - 440) <= 2, "note 69 plays at 440 Hz (" + std::to_string (crossings) + ")");
+            run (p, 1, [] (int, juce::MidiBuffer& m) { m.addEvent (juce::MidiMessage::noteOff (16, 69), 0); });
+
+            // mono, last note priority, back to the held note
+            run (p, 2, [] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOn (16, 40, 1.0f), 0); });
+            run (p, 2, [] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOn (16, 45, 1.0f), 0); });
+            CHECK (p.getBassNote() == 45, "mono: the newest key wins");
+            run (p, 2, [] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOff (16, 45), 0); });
+            CHECK (p.getBassNote() == 40, "letting go goes back to the key still held");
+            run (p, 2, [] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOff (16, 40), 0); });
+            CHECK (p.getBassNote() == -1, "and off when no key is held");
+
+            // pad routing: only on the Bass page, offset by the pad bank
+            run (p, 2, [] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOn (1, 36, 1.0f), 0); });
+            CHECK (p.getBassNote() == -1, "pads (ch 1) don't play the bass on the sample pages");
+            run (p, 2, [] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOff (1, 36), 0); });
+            p.viewMode = SliceLabProcessor::kBassPage;
+            p.padBank = 1;
+            run (p, 2, [] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOn (1, 36, 1.0f), 0); });
+            CHECK (p.getBassNote() == 52, "on the Bass page, pad 1 in bank B plays E2 (" + std::to_string (p.getBassNote()) + ")");
+            p.padBank = 0;
+            run (p, 2, [] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOff (1, 36), 0); });
+            CHECK (p.getBassNote() == -1, "note off still stops it after the bank changed");
+
+            // amp decay below 100% fades a held note
+            setParam (p, "bass_ampDecay", 10.0f);
+            const auto dec = run (p, 120, [] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOn (16, 48, 1.0f), 0); });
+            CHECK (rmsOf (dec, 1, 4) > 0.05f && rmsOf (dec, 110, 10) < 1.0e-3f, "Amp decay fades out a held note");
+            run (p, 1, [] (int, juce::MidiBuffer& m) { m.addEvent (juce::MidiMessage::noteOff (16, 48), 0); });
+
+            // state
+            setParam (p, "bass_cutoff", 321.0f);
+            p.bassChannel = 9;
+            p.bassPresetName = "My bass";
+            juce::MemoryBlock st;
+            p.getStateInformation (st);
+            SliceLabProcessor q;
+            q.setStateInformation (st.getData(), (int) st.getSize());
+            CHECK (std::abs (getParam (q, "bass_cutoff") - 321.0f) < 1.0f && q.bassChannel.load() == 9 && q.bassPresetName == "My bass"
+                   && q.viewMode.load() == SliceLabProcessor::kBassPage, "bass settings, channel, preset name and the page are saved");
+        }
+
+        // worst-case settings stay finite and bounded
+        {
+            SliceLabProcessor p;
+            fresh (p);
+            for (auto id : { "bass_chorusOn", "bass_delayOn", "bass_compOn", "bass_hypeOn" }) setParam (p, id, 1.0f);
+            setParam (p, "bass_boost", 48.0f); setParam (p, "bass_reso", 100.0f); setParam (p, "bass_drive", 100.0f);
+            setParam (p, "bass_delayFeedback", 100.0f); setParam (p, "bass_delayReso", 100.0f); setParam (p, "bass_hypeLow", 100.0f);
+            setParam (p, "bass_hypeHigh", 100.0f); setParam (p, "bass_compOutput", 30.0f); setParam (p, "bass_level", 6.0f);
+            setParam (p, "bass_sub", 100.0f); setParam (p, "bass_fifth", 100.0f); setParam (p, "bass_pitchMod", 100.0f);
+            const auto out = run (p, 600, [] (int k, juce::MidiBuffer& m)
+            {
+                if (k % 40 == 0) m.addEvent (juce::MidiMessage::noteOn (16, 24 + (k / 40) * 5, 1.0f), 0);
+                if (k % 40 == 30) m.addEvent (juce::MidiMessage::noteOff (16, 24 + (k / 40) * 5), 0);
+            });
+            bool finite = true;
+            for (int c = 0; c < 2; ++c)
+                for (int i = 0; i < out.getNumSamples(); ++i) finite = finite && std::isfinite (out.getSample (c, i));
+            // every gain at full adds up to about +48 dB, so it's loud, but it mustn't run away
+            const float early = out.getMagnitude (0, 100 * 512), late = out.getMagnitude (500 * 512, 100 * 512);
+            CHECK (finite && late < early * 2.0f + 1.0f && late < 300.0f,
+                   "every effect at full stays finite and doesn't run away (peak " + std::to_string (out.getMagnitude (0, out.getNumSamples())) + ")");
+        }
+
+        // presets
+        {
+            SliceLabProcessor p;
+            fresh (p);
+            int good = 0, total = 0;
+            for (const auto& e : bass_presets::list())
+            {
+                if (! e.factory) continue;
+                ++total;
+                bass_presets::apply (p.apvts, e);
+                const auto out = run (p, 40, [] (int k, juce::MidiBuffer& m)
+                {
+                    if (k == 0)  m.addEvent (juce::MidiMessage::noteOn (16, 36, 0.9f), 0);
+                    if (k == 20) m.addEvent (juce::MidiMessage::noteOff (16, 36), 0);
+                });
+                const float peak = out.getMagnitude (0, out.getNumSamples());
+                if (peak > 0.02f && peak < 4.0f) ++good;
+                else std::cout << "    preset " << e.name << " peak " << peak << "\n";
+                run (p, 200, nullptr);   // let the delay die away
+            }
+            CHECK (total >= 10 && good == total, "all " + std::to_string (total) + " factory presets play at a sane level");
+
+            bass_presets::apply (p.apvts, { "Acid Line", true, {} });
+            CHECK (getParam (p, "bass_reso") > 80.0f && getParam (p, "bass_retrig") < 0.5f && std::abs (getParam (p, "bass_hp") - 10.0f) < 0.01f,
+                   "a preset sets its values and resets the rest");
+
+            auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("slicelab_bass_test");
+            dir.createDirectory();
+            auto f = dir.getChildFile ("Wobble.slbass");
+            f.replaceWithText ("<SLICELAB_BASS name=\"Wobble\" bass_cutoff=\"555\" bass_wave=\"2\"/>");
+            CHECK (bass_presets::loadFile (p.apvts, f) == "Wobble" && std::abs (getParam (p, "bass_cutoff") - 555.0f) < 1.0f
+                   && std::abs (getParam (p, "bass_reso") - 20.0f) < 0.01f, "a preset file loads (missing values go to defaults)");
+            dir.deleteRecursively();
+        }
+
+        if (auto snapshotPath = juce::SystemStats::getEnvironmentVariable ("SLICELAB_SNAPSHOT", {}); snapshotPath.isNotEmpty())
+        {
+            SliceLabProcessor sp;
+            fresh (sp);
+            sp.viewMode = SliceLabProcessor::kBassPage;
+            sp.padBank = 0;
+            setParam (sp, "bass_sub", 30.0f);
+            std::unique_ptr<juce::AudioProcessorEditor> ed (sp.createEditor());
+            ed->setSize (1100, 880);
+            auto snap = [&] (const juce::String& suffix)
+            {
+                const auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+                juce::File f (snapshotPath + suffix + ".png");
+                f.deleteFile();
+                juce::FileOutputStream fos (f);
+                juce::PNGImageFormat().writeImageToStream (img, fos);
+                std::cout << "  wrote snapshot " << f.getFullPathName() << "\n";
+            };
+            snap ("_bass");
+            for (auto* c : ed->getChildren())
+                if (auto* bv = dynamic_cast<BassView*> (c)) bv->showFx (true);
+            snap ("_bassfx");
         }
     }
 

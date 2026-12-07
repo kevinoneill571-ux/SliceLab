@@ -82,9 +82,10 @@ void TrackWaveView::paint (juce::Graphics& g)
         g.setFont (theme::font (16.0f));
         g.setColour (theme::textDim);
         g.drawFittedText ("Chop a sample in SAMPLE EDIT, then press SLICE TO NEW TRACK.\n"
-                          "Each track plays on its own MIDI channel. You can also LOAD FILE to open a saved track.",
+                          "Your pads play the track on screen. Each track also has its own MIDI channel (2-16)\n"
+                          "for separate MIDI tracks in Live. You can also LOAD FILE to open a saved track.",
                           waveArea.withTrimmedTop (waveArea.getHeight() / 2 + 8).reduced (20, 0),
-                          juce::Justification::centredTop, 3);
+                          juce::Justification::centredTop, 4);
         return;
     }
 
@@ -252,14 +253,14 @@ TrackPanel::TrackPanel (SliceLabProcessor& p) : proc (p)
     addAndMakeVisible (mute);
 
     juce::StringArray channels;
-    for (int i = 1; i <= 16; ++i) channels.add (juce::String (i));
+    for (int i = SliceLabProcessor::kFirstTrackChannel; i <= 16; ++i) channels.add (juce::String (i));
     channel.setChoices (channels);
     channel.onChange = [this]
     {
         if (! hasTrack()) return;
-        proc.setTrackChannel (proc.currentTrack, (int) channel.getValue() + 1);
+        proc.setTrackChannel (proc.currentTrack, (int) channel.getValue() + SliceLabProcessor::kFirstTrackChannel);
         status ("Track " + juce::String (proc.currentTrack + 1) + " now listens on MIDI channel "
-                + juce::String ((int) channel.getValue() + 1));
+                + juce::String ((int) channel.getValue() + SliceLabProcessor::kFirstTrackChannel));
     };
     addAndMakeVisible (channel);
 
@@ -330,7 +331,7 @@ void TrackPanel::refresh()
     set (attack, s.attackMs);
     set (decay, s.decayMs);
     mute.setValue (s.muteGroup);
-    channel.setValue (t.midiChannel - 1);
+    channel.setValue (t.midiChannel - SliceLabProcessor::kFirstTrackChannel);
     reverse.setToggleState (s.reverse, juce::dontSendNotification);
     trigger.setSelected (s.mode == TriggerMode::noteOn ? 1 : 0);
     decay.setLabel (s.mode == TriggerMode::noteOn ? "Release" : "Decay");
