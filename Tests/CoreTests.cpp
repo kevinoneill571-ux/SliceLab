@@ -7,6 +7,7 @@
 #include "../Source/SampleOps.h"
 #include "../Source/Analysis.h"
 #include "../Source/PluginProcessor.h"
+#include "../Source/Calibration.h"
 #include "../Source/SampleModel.h"
 #include "../Source/PadGrid.h"
 #include "../Source/TuneStrip.h"
@@ -3023,6 +3024,72 @@ int main()
             CHECK (ms < 800.0, "Hybrid CPU: 10 s of all 11 voices in " + std::to_string ((int) ms) + " ms");
         }
         setP ("drum_hybrid", 0.0f);
+    }
+
+    // Calibration kit: measurements, the kit, and a comparison of SliceLab with itself and with a changed take
+    {
+        std::cout << "Calibration kit\n";
+        {
+            constexpr double fs = 48000.0;
+            std::vector<float> x ((size_t) fs);
+            for (size_t i = 0; i < x.size(); ++i) x[i] = (float) (std::sin (2.0 * juce::MathConstants<double>::pi * 110.0 * (double) i / fs) * std::exp (-(double) i / fs / 0.1));
+            const auto h = calib::measure (x.data(), (int) x.size(), fs, true);
+            // a 0.1 s exponential reaches 1/10 after 230 ms
+            CHECK (std::abs (h.pitchHz - 110.0) < 1.0 && std::abs (h.decayMs - 230.0) < 15.0,
+                   "measure: pitch and decay of a test tone (" + juce::String (h.pitchHz, 1).toStdString() + " Hz, " + juce::String (h.decayMs, 0).toStdString() + " ms)");
+        }
+        const auto dir = juce::File::createTempFile ("slicelab_calib");
+        CHECK (calib::writeKit (dir).wasOk() && dir.getChildFile ("bd.mid").existsAsFile() && dir.getChildFile ("TAKES.md").existsAsFile()
+               && dir.getChildFile ("TAKES.md").loadFileAsString().contains ("bd_decay_100.wav"), "the kit writes MIDI files and the list of takes");
+        {
+            juce::MidiFile mf;
+            juce::FileInputStream in (dir.getChildFile ("sd.mid"));
+            mf.readFrom (in);
+            mf.convertTimestampTicksToSeconds();
+            int notes = 0, accented = 0;
+            double first = -1.0;
+            if (const auto* tr = mf.getTrack (0))
+                for (const auto* e : *tr)
+                    if (e->message.isNoteOn()) { ++notes; accented += e->message.getVelocity() >= 110 ? 1 : 0; if (first < 0) first = e->message.getTimeStamp(); }
+            CHECK (notes == 16 && accented == 8 && std::abs (first - 1.0) < 0.001, "kit MIDI: 16 hits a second apart, the last 8 accented");
+        }
+
+        // "recordings" made by SliceLab itself: the same settings must match, a changed knob must show
+        auto writeWav = [] (const juce::File& f, const juce::AudioBuffer<float>& b, double sr)
+        {
+            f.deleteFile();
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (f), sr, 1, 24, {}, 0));
+            if (w != nullptr) w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+        };
+        auto pad = [] (const juce::AudioBuffer<float>& b, double sr)   // as a recording: silence before the first hit
+        {
+            juce::AudioBuffer<float> out (1, b.getNumSamples() + (int) (0.3 * sr));
+            out.clear();
+            out.copyFrom (0, (int) (0.3 * sr), b, 0, 0, b.getNumSamples());
+            out.applyGain (0.25f);   // (quieter, so the file does not clip)
+            return out;
+        };
+        constexpr double sr = 48000.0;
+        const auto all = calib::takes();
+        auto find = [&] (const char* name) { for (const auto& t : all) if (t.file == name) return t; return calib::Take{}; };
+        writeWav (dir.getChildFile ("lt_center.wav"), pad (calib::renderTake (find ("lt_center.wav"), sr), sr), sr);
+        writeWav (dir.getChildFile ("bd_center.wav"), pad (calib::renderTake (find ("bd_center.wav"), sr), sr), sr);
+        auto wrong = find ("bd_decay_100.wav");                  // recorded at full decay, labelled 3 o'clock
+        auto label = find ("bd_decay_080.wav");
+        writeWav (dir.getChildFile (label.file), pad (calib::renderTake (wrong, sr), sr), sr);
+        const auto report = calib::compare (dir);
+        auto lineOf = [&] (const juce::String& file, const juce::String& what)
+        {
+            for (const auto& l : juce::StringArray::fromLines (report)) if (l.startsWith ("| " + file + " | " + what)) return l;
+            return juce::String();
+        };
+        CHECK (lineOf ("lt_center.wav", "Pitch").isNotEmpty() && ! lineOf ("lt_center.wav", "Pitch").contains ("!")
+               && ! lineOf ("lt_center.wav", "Decay").contains ("!") && ! lineOf ("bd_center.wav", "Accent").contains ("!"),
+               "compare: SliceLab matches itself\n" + lineOf ("lt_center.wav", "Pitch").toStdString() + "\n" + lineOf ("lt_center.wav", "Decay").toStdString() + "\n" + lineOf ("bd_center.wav", "Accent").toStdString());
+        CHECK (lineOf ("bd_decay_080.wav", "Decay").contains ("!"), "compare: a take at the wrong setting shows up (" + lineOf ("bd_decay_080.wav", "Decay").toStdString() + ")");
+        CHECK (dir.getChildFile ("REPORT.md").existsAsFile(), "compare writes REPORT.md");
+        dir.deleteRecursively();
     }
 
     std::cout << (failures == 0 ? "\nALL PASSED\n" : "\nFAILURES: " + std::to_string (failures) + "\n");

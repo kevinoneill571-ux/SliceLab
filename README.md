@@ -170,6 +170,13 @@ keep ringing between hits, as the circuit does, so fast repeats don't restart fr
   cymbal 51, cowbell 56. On the Drums page, the pads play them too: pad 1 is the kick, pad 2 the snare, and so on
   in the order on screen. A SliceLab track on the drum channel wins, as with the bass.
 - Every drum control is a plugin parameter, so Live can automate it.
+- **Checking the Analog drums against a real machine**: the hardware makes its sound with analog circuits (its
+  firmware only runs the sequencer), so the way to check the sound is to record it. `Calibration/kit` holds a
+  MIDI file per voice (8 normal hits, then 8 accented, a second apart) and `TAKES.md`, the list of 66 takes:
+  every voice with its knobs centred, then each of its knobs at 5 positions. Record the takes you can, name them
+  as listed, then run `build/SliceLabCalibrate_artefacts/Release/SliceLabCalibrate compare <folder>`. It renders
+  SliceLab at the same settings and writes `REPORT.md`: pitch, decay (to -20 dB), brightness, accent and level
+  for each take, with anything outside the tolerances marked. `SliceLabCalibrate kit <folder>` writes a fresh kit.
 
 ## Sequencer
 A step sequencer runs across the whole plugin: it plays the drums, and also **chops** and **track pads**.
@@ -331,6 +338,7 @@ ditto "$A/AU/SliceLab.component" ~/Library/Audio/Plug-Ins/Components/SliceLab.co
 - `Source/SampleModel.*`: slice and track data, slice remapping after edits, zero-crossing snap
 - `Source/BassSynth.*`: the Bass page's mono synth and its effects; `BassPresets.*`: factory and user presets
 - `Source/DrumSynth.*`: the Drums page's 11 voices (circuit models; the parts are listed in the code), accent and FX bus (Wave Designer, filter)
+- `Source/Calibration.*`, `Tools/CalibrateMain.cpp`: the recording kit and the comparison with recordings (the `SliceLabCalibrate` tool)
 - `Source/HybridDrums.*`: the Drums page's Hybrid machine (circuit models from the schematic; the hi-hat and cymbal samples are synthesised at start-up)
 - `Source/Sequencer.*`: patterns, lanes and steps, the song (rows of pattern blocks), recording, and the engine that plays them in time with Live
 - `Source/StemExport.*`: stem export (offline pattern and song render, recording from Live, WAV files); `ExportPanel.*`: its panel
