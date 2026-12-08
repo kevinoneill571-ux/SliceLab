@@ -5,7 +5,7 @@
 /** Shared bits of the Drums and Sequencer pages. */
 namespace seq_ui
 {
-    enum class EditMode { steps = 0, accent, prob, flam, repeat };
+    enum class EditMode { steps = 0, accent, prob, flam, repeat, rand };
 
     int findDrumLane (const seq::Pattern&, int voice);   // -1 = none
     int findAccentLane (const seq::Pattern&);            // -1 = none
@@ -132,7 +132,7 @@ private:
     bool shownHybrid = false;
     ParamChoice fltType;
     GrooveControls groove;
-    SegmentedControl editMode { { "Steps", "Accent", "Prob", "Flam", "Repeat" } };
+    SegmentedControl editMode { { "Steps", "Accent", "Prob", "Flam", "Repeat", "Rand" } };
     std::array<juce::TextButton, 4> pages;
     StepCells cells;
     juce::TextButton clearLane { "Clear" };
@@ -179,7 +179,7 @@ private:
     juce::Component content;
     std::vector<std::unique_ptr<Row>> rows;
     juce::TextButton addLane { "+ Add lane" };
-    SegmentedControl editMode { { "Steps", "Accent", "Prob", "Flam", "Repeat" } };
+    SegmentedControl editMode { { "Steps", "Accent", "Prob", "Flam", "Repeat", "Rand" } };
     std::array<juce::TextButton, 4> pages;
     GrooveControls groove;
     int page = 0;

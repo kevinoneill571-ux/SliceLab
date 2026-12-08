@@ -2023,6 +2023,47 @@ int main()
             for (int i = 0; i < 4; ++i) some += barOfHits();
             CHECK (none == 0 && every == 16 && some > 12 && some < 52, "Prob steps play by chance (0%, 100%, 50% -> " + std::to_string (some) + "/64)");
 
+            // Rand: of the voices with Rand on a step, exactly one plays, and the pick varies
+            {
+                clearPattern (p);
+                constexpr int sdL = sdLane, bdL = bdLane;
+                for (int st = 0; st < 16; ++st)
+                {
+                    setStep (p, bdL, st, [] (seq::Step& x) { x.rand = true; });
+                    setStep (p, sdL, st, [] (seq::Step& x) { x.rand = true; });
+                }
+                head.ppq = 0.0;
+                const int b0 = hitsOf (p, DrumSynth::kick), s0 = hitsOf (p, DrumSynth::snare);
+                run (p, (int) (32 * stepLen / 512), nullptr, &head);
+                const int kicks = hitsOf (p, DrumSynth::kick) - b0, snares = hitsOf (p, DrumSynth::snare) - s0;
+                CHECK (kicks + snares >= 31 && kicks + snares <= 33 && kicks > 4 && snares > 4,
+                       "Rand: one voice per step, picked at random (" + std::to_string (kicks) + " kicks, " + std::to_string (snares) + " snares in 32 steps)");
+
+                // saved and loaded
+                auto& sqr = p.getSequencerUnlocked();
+                const auto tree = sqr.toTree ([] (int u) { return u; });
+                seq::Sequencer copy;
+                copy.fromTree (tree, [] (int i) { return i; });
+                CHECK (copy.patterns[(size_t) sqr.current.load()].lanes[(size_t) bdL].steps[5].rand
+                       && ! copy.patterns[(size_t) sqr.current.load()].lanes[0].steps[5].rand, "Rand flags are saved");
+            }
+
+            // Solo wins over mute (a soloed voice plays even when muted)
+            {
+                clearPattern (p);
+                setStep (p, bdLane, 0);
+                setStep (p, sdLane, 0);
+                auto& pat = p.getSequencerUnlocked().pattern();
+                pat.lanes[(size_t) bdLane].mute = true;
+                pat.lanes[(size_t) bdLane].solo = true;
+                head.ppq = 0.0;
+                const int b0 = hitsOf (p, DrumSynth::kick), s0 = hitsOf (p, DrumSynth::snare);
+                run (p, (int) (stepLen / 512) + 2, nullptr, &head);
+                CHECK (hitsOf (p, DrumSynth::kick) - b0 == 1 && hitsOf (p, DrumSynth::snare) - s0 == 0, "solo wins over mute");
+                pat.lanes[(size_t) bdLane].mute = false;
+                pat.lanes[(size_t) bdLane].solo = false;
+            }
+
             // accent lane
             clearPattern (p);
             setStep (p, bdLane, 0);

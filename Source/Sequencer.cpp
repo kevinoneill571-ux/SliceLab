@@ -211,6 +211,8 @@ void Sequencer::emit (const Pattern& pat, int patIndex, const SongRow* row, doub
         if (l.isSound()) anySolo = anySolo || l.solo;
         else if (accentLane == nullptr && ! l.mute) accentLane = &l;
     }
+    // Solo wins over mute: a soloed lane plays even if it's muted (as on the RD-8)
+    auto audible = [&] (const Lane& l) { return anySolo ? l.solo : ! l.mute; };
 
     const int64_t firstN = juce::jmax ((int64_t) 0, (int64_t) std::floor ((lo - origin) / sb) - 1);
     const int64_t lastN = (int64_t) std::floor ((hi - origin) / sb) + 1;
@@ -225,14 +227,28 @@ void Sequencer::emit (const Pattern& pat, int patIndex, const SongRow* row, doub
         }
         const double base = origin + (double) n * sb + ((n & 1) != 0 ? swingOff : 0.0);
 
+        // Rand: of the lanes with Rand on this step, one plays (the same pick for every row)
+        int randPick = -1;
+        {
+            int candidates = 0;
+            for (const auto& l : pat.lanes)
+            {
+                const auto& st = l.steps[(size_t) (n % juce::jlimit (1, kMaxSteps, l.lengthIn (patLen)))];
+                if (l.isSound() && audible (l) && st.on && st.rand) ++candidates;
+            }
+            if (candidates > 0) randPick = (int) (hashStep (patIndex * kMaxLanes + 977, n, salt) % (uint32_t) candidates);
+        }
+        int randIndex = 0;
+
         for (int li = 0; li < (int) pat.lanes.size(); ++li)
         {
             const auto& lane = pat.lanes[(size_t) li];
-            if (! lane.isSound() || lane.mute || (anySolo && ! lane.solo)) continue;
-            if (row != nullptr && ! row->owns (lane)) continue;
+            if (! lane.isSound() || ! audible (lane)) continue;
             const int len = juce::jlimit (1, kMaxSteps, lane.lengthIn (patLen));
             const auto& st = lane.steps[(size_t) (n % len)];
             if (! st.on) continue;
+            if (st.rand && randIndex++ != randPick) continue;
+            if (row != nullptr && ! row->owns (lane)) continue;
             if (st.prob && (int) (hashStep (patIndex * kMaxLanes + li, n, salt) % 100u) >= chance) continue;
 
             const bool bassLane = lane.kind == LaneKind::bass;
@@ -420,6 +436,12 @@ juce::ValueTree Sequencer::toTree (const std::function<int (int)>& uidToIndex) c
             if (l.mute) lt.setProperty ("mute", true, nullptr);
             if (l.solo) lt.setProperty ("solo", true, nullptr);
             lt.setProperty ("steps", encodeSteps (l), nullptr);
+            {
+                juce::String r;            // Rand flags, one character per step
+                for (const auto& st : l.steps) r += st.rand ? '1' : '0';
+                while (r.endsWithChar ('0')) r = r.dropLastCharacters (1);
+                if (r.isNotEmpty()) lt.setProperty ("rand", r, nullptr);
+            }
             if (l.kind == LaneKind::bass)
             {
                 juce::StringArray notes;   // "step:note:ties" for each note
@@ -535,6 +557,10 @@ void Sequencer::fromTree (const juce::ValueTree& t, const std::function<int (int
             l.mute = lt.getProperty ("mute", false);
             l.solo = lt.getProperty ("solo", false);
             decodeSteps (l, lt.getProperty ("steps").toString());
+            {
+                const auto r = lt.getProperty ("rand").toString();
+                for (int i = 0; i < juce::jmin (kMaxSteps, r.length()); ++i) l.steps[(size_t) i].rand = r[i] == '1';
+            }
             if (l.kind == LaneKind::bass)
             {
                 l.index = 0;
