@@ -9,6 +9,7 @@
 #include "../Source/PluginProcessor.h"
 #include "../Source/Calibration.h"
 #include "../Source/SampleModel.h"
+#include "../Source/Widgets.h"
 #include "../Source/PadGrid.h"
 #include "../Source/TuneStrip.h"
 #include "../Source/BassView.h"
@@ -1170,6 +1171,40 @@ int main()
             CHECK (p.getData().slices[0].tuneSemis == 5.0f && p.getProgramInfo (4).name.endsWith ("3"), "each keeps its slice's pad settings and number");
         }
 
+        // Flip to mono: one channel becomes a new mono program
+        {
+            SliceLabProcessor p;
+            p.setPlayConfigDetails (2, 2, SR, 512);
+            p.prepareToPlay (SR, 512);
+            SampleData d;
+            d.sampleRate = SR;
+            const int n = (int) SR;
+            d.audio.setSize (2, n);
+            for (int i = 0; i < n; ++i)
+            {
+                d.audio.setSample (0, i, 0.5f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 220.0 * i / SR));
+                d.audio.setSample (1, i, 0.25f);
+            }
+            p.addProgramFromAudio (d, "stereo");
+            p.applyEdit ([n] (SampleData& s) { s.slices = slicesFromBoundaries ({ n / 2 }, n); });
+            const int idx = p.monoToNewProgram (1);
+            CHECK (idx == 1 && p.getCurrentProgramIndex() == 1 && p.getData().audio.getNumChannels() == 1
+                       && p.getData().numSamples() == n && p.getData().audio.getSample (0, 1234) == 0.25f,
+                   "Flip to mono (right) makes a new mono program from the right channel, shown on screen");
+            CHECK (p.getData().slices.size() == 2 && p.getProgramInfo (1).name.endsWith ("(R)"),
+                   "it keeps the chops and is named for its channel");
+            auto out = play (p, 8, [] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOn (1, 36, 1.0f), 0); });
+            CHECK (out.getMagnitude (0, 0, out.getNumSamples()) > 0.05f && out.getMagnitude (1, 0, out.getNumSamples()) > 0.05f,
+                   "the mono program plays on both sides");
+            CHECK (p.monoToNewProgram (0) == -1, "a mono sample can't be flipped again");
+            p.selectProgram (0);
+            p.monoToNewProgram (0);
+            CHECK (p.getCurrentProgramIndex() == 2 && p.getData().audio.getNumChannels() == 1 && std::abs (p.getData().audio.getSample (0, 1234) - d.audio.getSample (0, 1234)) < 1e-7f,
+                   "Flip to mono (left)");
+            p.selectProgram (0);
+            CHECK (p.getData().audio.getNumChannels() == 2 && p.getData().audio.getSample (1, 1234) == 0.25f, "the stereo original is unchanged");
+        }
+
         // recording from the sidechain input
         {
             SliceLabProcessor p;
@@ -1302,6 +1337,18 @@ int main()
             snap ("_pad");
             click ("Process");
             snap ("_process");
+            {
+                std::function<DataField* (juce::Component&)> findTool = [&] (juce::Component& c) -> DataField*
+                {
+                    for (auto* ch : c.getChildren())
+                    {
+                        if (auto* f = dynamic_cast<DataField*> (ch); f != nullptr && f->getLabel() == "Tool" && f->getParentComponent()->isVisible()) return f;
+                        if (auto* f = findTool (*ch)) return f;
+                    }
+                    return nullptr;
+                };
+                if (auto* tool = findTool (*ed)) { tool->setValue (4, true); snap ("_process_mono"); }
+            }
             sp.viewMode = 2;
             ed.reset (sp.createEditor());
             ed->setSize (1100, 880);

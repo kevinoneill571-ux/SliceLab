@@ -126,6 +126,6 @@ private:
                      silence { "Silence" }, crop { "Crop" }, discard { "Discard" },
                      keepLength { "Keep length" }, applyButton { "Apply" };
     DataField tool { "Tool" }, length { "Length" }, semitones { "Pitch" }, gainDb { "Gain" }, bits { "Bits" },
-              monoSource { "Keep" }, fadeDir { "Fade" }, fadeCurve { "Curve" };
+              monoSource { "Channel" }, fadeDir { "Fade" }, fadeCurve { "Curve" };
     juce::String hint;    juce::Rectangle<int> hintArea;
 };

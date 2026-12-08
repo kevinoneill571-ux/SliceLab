@@ -650,7 +650,7 @@ ProcessPanel::ProcessPanel (SliceLabProcessor& p, WaveformView& w) : proc (p), w
     crop.setTooltip ("Keep only the target and throw away the rest");
     discard.setTooltip ("Delete the target from the sample");
 
-    tool.setChoices ({ "Time stretch", "Pitch shift", "Gain change", "Bit reduce", "Stereo to mono",
+    tool.setChoices ({ "Time stretch", "Pitch shift", "Gain change", "Bit reduce", "Flip to mono",
                        "Fade shape", "Copy to new program", "Slices to programs" });
     tool.onChange = [this] { toolChanged(); };
 
@@ -673,8 +673,8 @@ ProcessPanel::ProcessPanel (SliceLabProcessor& p, WaveformView& w) : proc (p), w
     bits.setDragScale (0.1);
     bits.textFromValue = [] (double v) { return juce::String ((int) v) + " bit"; };
 
-    monoSource.setChoices ({ "Left", "Right", "Sum L+R" });
-    monoSource.setValue (2);
+    monoSource.setChoices ({ "Left", "Right", "Both, mixed" });
+    monoSource.setValue (0);
     fadeDir.setChoices ({ "Fade in", "Fade out" });
     fadeCurve.setChoices ({ "Linear", "Log", "Exp", "Sqrt", "Square", "Sine" });
     fadeCurve.setValue (5);
@@ -710,7 +710,7 @@ void ProcessPanel::toolChanged()
         "Change the pitch",
         "Turn the level up or down",
         "Lo-fi: fewer bits, more grit",
-        "Make the target mono",
+        "Copies one channel into a new mono program; the stereo original stays in your library",
         "Fade with the curve you pick",
         "The target becomes a new program (this one stays as it is)",
         "Every slice becomes its own program",
@@ -751,9 +751,15 @@ void ProcessPanel::apply()
         }
         case monoTool:
         {
+            // always the whole sample: a new program made from part of it would be confusing
+            if (! proc.getData().hasAudio()) { if (onStatus) onStatus ("Load a sample first", true); return; }
             if (proc.getData().audio.getNumChannels() < 2) { if (onStatus) onStatus ("The sample is already mono", true); return; }
-            const int src = (int) monoSource.getValue();
-            run ("Made mono", [src] (SampleData& d, int a, int b) { ops::toMono (d, a, b, src); }, false);
+            const int idx = proc.monoToNewProgram ((int) monoSource.getValue());
+            if (onStatus)
+            {
+                if (idx < 0) onStatus ("Couldn't make a new program (is the library full?)", true);
+                else onStatus ("Flipped to mono as program " + juce::String (idx + 1), false);
+            }
             break;
         }
         case fadeTool:
@@ -840,7 +846,7 @@ void ProcessPanel::paint (juce::Graphics& g)
 {
     g.setFont (theme::font (13.0f));
     g.setColour (theme::textDim);
-    g.drawFittedText (hint + ".  Range: shift-drag the waveform.", hintArea, juce::Justification::centredRight, 2);
+    g.drawFittedText ((int) tool.getValue() == monoTool ? hint + ". Works on the whole sample." : hint + ".  Range: shift-drag the waveform.", hintArea, juce::Justification::centredRight, 2);
 }
 
 void ProcessPanel::resized()

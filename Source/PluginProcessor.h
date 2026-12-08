@@ -221,6 +221,10 @@ public:
     int addProgramFromAudio (slicelab::SampleData d, const juce::String& name);
     /** Copies [a, b) of the program on screen into a new program (the original isn't changed). */
     int extractToNewProgram (int a, int b);
+    /** Flip to mono: one channel of the program on screen (0 = left, 1 = right, 2 = both mixed)
+        becomes a new mono program with the same chops, shown in its place. The original isn't
+        changed. Returns the new program's index, or -1 (not stereo, or the library is full). */
+    int monoToNewProgram (int source);
     /** Every slice of the program on screen becomes its own program, keeping its pad settings.
         Returns how many were made. */
     int slicesToPrograms();

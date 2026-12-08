@@ -66,7 +66,7 @@ Target is **Range**, the selected **Slice**, or the **Whole** sample.
 - Top row, one click: Normalize, Reverse, Fade in/out, Silence, Crop, Discard.
 - **Tool** list, set its values, then **Apply**: Time stretch (25-400 %, keeping pitch), Pitch shift
   (+-24 st, with or without keeping the length), Gain change (+-18 dB), Bit reduce (1-16 bits),
-  Stereo to mono (left, right or sum), Fade shape (Linear, Log, Exp, Sqrt, Square, Sine),
+  Flip to mono (left, right or both mixed, as a new mono program; the stereo original stays as it is), Fade shape (Linear, Log, Exp, Sqrt, Square, Sine),
   **Copy to new program** (the target becomes a new program, this one isn't changed) and
   **Slices to programs** (every slice becomes its own program, keeping its pad settings).
 

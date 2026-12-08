@@ -11,7 +11,7 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
     setLookAndFeel (&lnf);
 
     // ---- header
-    viewSwitch.onChange = [this] (int m) { setViewMode (m); };
+    viewSwitch.onChange = [this] (int b) { setViewMode (pageOfButton[juce::jlimit (0, 6, b)]); };
     addAndMakeVisible (viewSwitch);
 
     sampleBox.onClick = [this] { if (tracksMode()) showTrackMenu(); else openFileChooser(); };
@@ -407,7 +407,8 @@ void SliceLabEditor::setViewMode (int mode)
     // the Grid page plays the song; the Drums and Sequencer pages play the pattern you're editing
     if (gm || dm || qm) proc.getSequencerUnlocked().songMode = gm;
     const bool full = fullPage();
-    viewSwitch.setSelected (proc.viewMode);
+    for (int b = 0; b < 7; ++b)
+        if (pageOfButton[b] == proc.viewMode) viewSwitch.setSelected (b);
 
     for (juce::Component* c : { (juce::Component*) &wave, (juce::Component*) &tuneStrip, (juce::Component*) &chopTab,
                                 (juce::Component*) &trimTab, (juce::Component*) &padTab,
