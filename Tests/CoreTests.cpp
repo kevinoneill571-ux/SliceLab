@@ -1,4 +1,5 @@
 // Headless checks for the chop / process engine and the sampler processor.
+#include <set>
 #include <sstream>
 #include <iomanip>
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -2136,6 +2137,17 @@ int main()
             snap ("_drums");
             ed->setSize (1000, 800);
             snap ("_drums_small");
+            {
+                // the Hybrid machine's knobs
+                auto* hy = sp.apvts.getParameter ("drum_hybrid");
+                hy->setValueNotifyingHost (1.0f);
+                ed.reset (sp.createEditor());
+                ed->setSize (1100, 880);
+                snap ("_drums_hybrid");
+                hy->setValueNotifyingHost (0.0f);
+                ed.reset (sp.createEditor());
+                ed->setSize (1100, 880);
+            }
             ed->setSize (1100, 880);
             sp.viewMode = SliceLabProcessor::kSeqPage;
             ed.reset (sp.createEditor());
@@ -2626,6 +2638,290 @@ int main()
             CHECK (! sp.getSequencer().song.loop && sp.getSequencer().playsSong(), "rendering doesn't change the set");
         }
         tmp.deleteRecursively();
+    }
+
+    // The Hybrid machine: a model of the TR-909's voicing board (service notes, June 1984).
+    {
+        std::cout << "\nHybrid drum machine\n";
+        SliceLabProcessor p;
+        DrumSynth ds;
+        ds.attach (p.apvts);
+        constexpr double fs = 48000.0;
+        ds.prepare (fs);
+        auto setP = [&] (const juce::String& id, float v) { auto* q = p.apvts.getParameter (id); q->setValueNotifyingHost (q->convertTo0to1 (v)); };
+        setP ("drum_hybrid", 1.0f);
+        auto play = [&] (int v, bool accent, double seconds)
+        {
+            ds.reset();
+            const int n = (int) (seconds * fs);
+            std::vector<float> l ((size_t) n), r ((size_t) n);
+            ds.trigger (v, accent);
+            ds.render (l.data(), r.data(), n);
+            return l;
+        };
+        auto peakOf = [] (const std::vector<float>& x, size_t a = 0, size_t b = SIZE_MAX)
+        { float m = 0; for (size_t i = a; i < std::min (b, x.size()); ++i) m = std::max (m, std::abs (x[i])); return m; };
+        auto decayOf = [&] (const std::vector<float>& x)
+        {
+            const size_t w = (size_t) (0.01 * fs), hop = (size_t) (0.001 * fs);
+            std::vector<float> env;
+            for (size_t i = 0; i + w <= x.size(); i += hop)
+            {
+                float e = 0.0f;
+                for (size_t j = i; j < i + w; ++j) e = std::max (e, std::abs (x[j]));
+                env.push_back (e);
+            }
+            size_t at = 0;
+            for (size_t i = 0; i < env.size(); ++i) if (env[i] > env[at]) at = i;
+            size_t last = at;
+            for (size_t i = at; i < env.size(); ++i) if (env[i] >= 0.1f * env[at]) last = i;
+            return (double) (last - at) * (double) hop / fs;
+        };
+        auto pitchOf = [&] (const std::vector<float>& x, double from, double to, double lo, double hi)
+        {
+            const int a = (int) (from * fs), b = std::min ((int) x.size(), (int) (to * fs));
+            double best = 0.0, bestF = 0.0;
+            for (double f = lo; f < hi; f *= 1.002)
+            {
+                const double w = juce::MathConstants<double>::twoPi * f / fs;
+                double cr = 1, ci = 0, re = 0, im = 0;
+                const double rr = std::cos (w), ri = std::sin (w);
+                for (int i = a; i < b; ++i)
+                {
+                    const double win = 0.5 - 0.5 * std::cos (juce::MathConstants<double>::twoPi * (i - a) / (b - a));
+                    re += x[(size_t) i] * win * cr; im += x[(size_t) i] * win * ci;
+                    const double t = cr * rr - ci * ri; ci = cr * ri + ci * rr; cr = t;
+                }
+                if (re * re + im * im > best) { best = re * re + im * im; bestF = f; }
+            }
+            return bestF;
+        };
+        auto at = [&] (const std::vector<float>& x, double from, double to) { return peakOf (x, (size_t) (from * fs), (size_t) (to * fs)); };
+        auto knob = [&] (int v, const char* k, float value) { setP (DrumSynth::hybridParamId (v, k), value); };
+        using H = DrumSynth;
+
+        CHECK (ds.isHybrid() && ds.nameOf (H::cowbell) == "Ride" && ds.nameOf (H::cymbal) == "Crash" && ds.nameOf (H::kick) == "Kick",
+               "the Hybrid machine names its voices: Ride and Crash in the cowbell and cymbal slots");
+        setP ("drum_lt_alt", 1.0f);
+        CHECK (! ds.isAlt (H::lowTom) && ds.nameOf (H::lowTom) == "Low tom", "the Analog machine's conga switch doesn't apply to it");
+        setP ("drum_lt_alt", 0.0f);
+
+        // every voice: a normal hit at the knobs' defaults peaks with the Analog machine's levels,
+        // and accented hits are louder (page 9: about twice as tall with the knobs centred)
+        for (int v = 0; v < H::numVoices; ++v)
+        {
+            const auto n = play (v, false, 2.0), a = play (v, true, 2.0);
+            const float pn = peakOf (n), pa = peakOf (a);
+            CHECK (pn > 0.4f && pn < 0.7f && pa > pn * (v == H::rim ? 1.2f : 1.8f) && pa < pn * 2.2f,
+                   (ds.nameOf (v) + ": normal peak " + juce::String (pn, 2) + ", accent " + juce::String (pa, 2)).toStdString());
+        }
+
+        // Kick: the pitch drops from the attack to ~52 Hz; Tune sets how long the drop takes,
+        // Decay how long it rings, Attack how big the click is
+        {
+            const auto k = play (H::kick, false, 1.0);
+            const double early = pitchOf (k, 0.004, 0.016, 60, 300), late = pitchOf (k, 0.12, 0.3, 30, 150);
+            CHECK (std::abs (late - 52.0) < 4.0 && early > 1.5 * late,
+                   "kick: pitch falls from " + std::to_string ((int) early) + " to " + std::to_string ((int) late) + " Hz");
+            knob (H::kick, "tune", 100.0f);
+            const double longSweep = pitchOf (play (H::kick, false, 1.0), 0.03, 0.07, 30, 200);
+            knob (H::kick, "tune", 0.0f);
+            const double shortSweep = pitchOf (play (H::kick, false, 1.0), 0.03, 0.07, 30, 200);
+            knob (H::kick, "tune", 50.0f);
+            CHECK (longSweep > shortSweep * 1.15, "kick: Tune stretches the pitch drop (" + std::to_string ((int) shortSweep)
+                                                   + " -> " + std::to_string ((int) longSweep) + " Hz at 30-70 ms)");
+            knob (H::kick, "decay", 0.0f);
+            const double dShort = decayOf (play (H::kick, false, 3.0));
+            knob (H::kick, "decay", 100.0f);
+            const double dLong = decayOf (play (H::kick, false, 3.0));
+            knob (H::kick, "decay", 50.0f);
+            CHECK (dShort < 0.06 && dLong > 0.6, "kick: Decay " + std::to_string ((int) (dShort * 1000)) + " .. "
+                                                  + std::to_string ((int) (dLong * 1000)) + " ms");
+            // the click is the pulse generator's negative-going pulse, before the body swings up
+            auto dip = [&] (const std::vector<float>& x) { float m = 0; for (int i = 0; i < (int) (0.0008 * fs); ++i) m = std::min (m, x[(size_t) i]); return m; };
+            knob (H::kick, "attack", 0.0f);
+            const float noClick = dip (play (H::kick, false, 0.1));
+            knob (H::kick, "attack", 100.0f);
+            const float click = dip (play (H::kick, false, 0.1));
+            knob (H::kick, "attack", 50.0f);
+            CHECK (click < -0.2f && noClick > -0.05f, "kick: Attack adds the click (" + juce::String (noClick, 2).toStdString()
+                                                        + " -> " + juce::String (click, 2).toStdString() + ")");
+        }
+
+        // Snare: VCO-1 at ~180 Hz (VCO-2 1.47x above); Tone lengthens the noise; Snappy adds the high noise
+        {
+            const double f = pitchOf (play (H::snare, false, 0.5), 0.0, 0.04, 100, 400);
+            CHECK (f > 170.0 && f < 195.0, "snare: " + std::to_string ((int) f) + " Hz");
+            knob (H::snare, "tone", 0.0f);
+            const double tShort = decayOf (play (H::snare, false, 1.0));
+            knob (H::snare, "tone", 100.0f);
+            const double tLong = decayOf (play (H::snare, false, 1.0));
+            knob (H::snare, "tone", 50.0f);
+            CHECK (tLong > tShort * 1.5, "snare: Tone lengthens the noise (" + std::to_string ((int) (tShort * 1000)) + " -> "
+                                          + std::to_string ((int) (tLong * 1000)) + " ms)");
+            auto highs = [&] (const std::vector<float>& x) { double e = 0; for (size_t i = 1; i < x.size(); ++i) e += (x[i] - x[i - 1]) * (x[i] - x[i - 1]); return e; };
+            knob (H::snare, "snappy", 0.0f);
+            const double dull = highs (play (H::snare, false, 0.3));
+            knob (H::snare, "snappy", 100.0f);
+            const double bright = highs (play (H::snare, false, 0.3));
+            knob (H::snare, "snappy", 50.0f);
+            CHECK (bright > 2.0 * dull, "snare: Snappy adds high noise");
+        }
+
+        // Toms: the body VCO (C19 / C33 / C102) at ~105 / 128 / 157 Hz, Tune moves it, Decay lengthens it
+        {
+            const double lt = pitchOf (play (H::lowTom, false, 0.5), 0.0, 0.1, 60, 250);
+            const double mt = pitchOf (play (H::midTom, false, 0.5), 0.0, 0.1, 60, 250);
+            const double ht = pitchOf (play (H::hiTom, false, 0.5), 0.0, 0.1, 60, 250);
+            CHECK (lt > 95 && lt < 115 && mt > 117 && mt < 140 && ht > 143 && ht < 172,
+                   "toms: " + std::to_string ((int) lt) + " / " + std::to_string ((int) mt) + " / " + std::to_string ((int) ht) + " Hz");
+            knob (H::lowTom, "tune", 100.0f);
+            const double up = pitchOf (play (H::lowTom, false, 0.5), 0.0, 0.1, 60, 300);
+            knob (H::lowTom, "tune", 50.0f);
+            CHECK (up > lt * 1.3, "toms: Tune raises the pitch (" + std::to_string ((int) up) + " Hz)");
+            knob (H::lowTom, "decay", 100.0f);
+            const double dl = decayOf (play (H::lowTom, false, 2.0));
+            knob (H::lowTom, "decay", 0.0f);
+            const double ds0 = decayOf (play (H::lowTom, false, 2.0));
+            knob (H::lowTom, "decay", 50.0f);
+            CHECK (dl > 3.0 * ds0, "toms: Decay " + std::to_string ((int) (ds0 * 1000)) + " .. " + std::to_string ((int) (dl * 1000)) + " ms");
+        }
+
+        // Rim shot: the three band-passes (~219, 495, 1053 Hz), the 495 strongest after the high-pass; short
+        {
+            const auto r = play (H::rim, false, 0.3);
+            const double f = pitchOf (r, 0.0, 0.012, 150, 1500);
+            CHECK (f > 450 && f < 550 && decayOf (r) < 0.02, "rim shot: " + std::to_string ((int) f) + " Hz, "
+                                                             + std::to_string ((int) (decayOf (r) * 1000)) + " ms");
+        }
+
+        // Clap: band-passed noise around 1 kHz, three quick claps ~10 ms apart then the reverb tail (page 9)
+        {
+            const auto c = play (H::clap, false, 0.5);
+            // each clap starts loud after a quiet moment: at 9.5, 19 and 28.5 ms
+            auto energy = [&] (double a, double b) { double e = 0; for (int i = (int) (a * fs); i < (int) (b * fs); ++i) e += c[(size_t) i] * c[(size_t) i]; return e; };
+            int bursts = 1;
+            for (int k = 1; k <= 3; ++k)
+                if (energy (k * 0.0095, k * 0.0095 + 0.0015) > 2.5 * energy (k * 0.0095 - 0.0015, k * 0.0095)) ++bursts;
+            const double f = pitchOf (c, 0.0, 0.1, 300, 3000);
+            CHECK (bursts == 4 && f > 800 && f < 1400, "clap: " + std::to_string (bursts) + " claps, " + std::to_string ((int) f) + " Hz");
+        }
+
+        // Hi-hats: the 6-bit samples; the closed hat is shorter, each decay knob works, and the
+        // closed hat cuts the open one (they're one circuit)
+        {
+            const auto& hat = HybridDrums::rom (0);
+            std::set<int> levels;
+            bool inRange = true;
+            for (auto x : hat) { levels.insert (x); inRange = inRange && x >= -32 && x <= 31; }
+            CHECK (hat.size() == 32768 && inRange && levels.size() > 40, "hi-hat ROM: 32768 6-bit samples (" + std::to_string (levels.size()) + " levels)");
+            const double oh = decayOf (play (H::openHat, false, 1.5)), ch = decayOf (play (H::closedHat, false, 1.5));
+            CHECK (ch < 0.5 * oh, "hats: closed " + std::to_string ((int) (ch * 1000)) + " ms, open " + std::to_string ((int) (oh * 1000)) + " ms");
+            knob (H::openHat, "decay", 0.0f);
+            const double ohShort = decayOf (play (H::openHat, false, 1.5));
+            knob (H::openHat, "decay", 50.0f);
+            knob (H::closedHat, "decay", 100.0f);
+            const double chLong = decayOf (play (H::closedHat, false, 1.5));
+            knob (H::closedHat, "decay", 50.0f);
+            CHECK (ohShort < 0.6 * oh && chLong > 1.5 * ch, "hats: the decay knobs work");
+
+            ds.reset();
+            const int n = (int) (0.6 * fs), cut = (int) (0.05 * fs);
+            std::vector<float> l ((size_t) n), r ((size_t) n);
+            ds.trigger (H::openHat, false);
+            ds.render (l.data(), r.data(), cut);
+            ds.trigger (H::closedHat, false);
+            ds.render (l.data() + cut, r.data() + cut, n - cut);
+            const auto alone = play (H::openHat, false, 0.6);
+            CHECK (at (l, 0.3, 0.4) < 0.05f * at (alone, 0.3, 0.4), "hats: the closed hat cuts the open hat");
+        }
+
+        // Crash and ride: Tune speeds up the sample clock, so the sound gets higher and shorter
+        {
+            for (int v : { (int) H::cymbal, (int) H::cowbell })
+            {
+                knob (v, "tune", 0.0f);
+                const double slow = decayOf (play (v, false, 3.0));
+                knob (v, "tune", 100.0f);
+                const double fast = decayOf (play (v, false, 3.0));
+                knob (v, "tune", 50.0f);
+                CHECK (fast < 0.75 * slow, ds.nameOf (v).toStdString() + ": Tune shortens it (" + std::to_string ((int) (slow * 1000))
+                                               + " -> " + std::to_string ((int) (fast * 1000)) + " ms)");
+            }
+        }
+
+        // the same at any sample rate
+        {
+            DrumSynth d2;
+            d2.attach (p.apvts);
+            auto playAt = [&] (double rate, int v)
+            {
+                d2.prepare (rate);
+                const int n = (int) (0.5 * rate);
+                std::vector<float> l ((size_t) n), r ((size_t) n);
+                d2.trigger (v, false);
+                d2.render (l.data(), r.data(), n);
+                return l;
+            };
+            bool same = true;
+            std::string worst;
+            for (int v : { (int) H::kick, (int) H::snare, (int) H::closedHat, (int) H::cymbal })
+            {
+                const float a = peakOf (playAt (44100.0, v)), b = peakOf (playAt (96000.0, v));
+                if (std::abs (a / b - 1.0f) > 0.15f) { same = false; worst += d2.nameOf (v).toStdString() + " "; }
+            }
+            CHECK (same, "the Hybrid voices peak the same at 44.1 and 96 kHz " + worst);
+        }
+
+        // stems: each voice on its own, adding up to the mix
+        {
+            ds.reset();
+            const int n = (int) (0.5 * fs);
+            std::vector<float> l ((size_t) n), r ((size_t) n);
+            std::vector<std::vector<float>> per ((size_t) H::numVoices, std::vector<float> ((size_t) n));
+            float* outs[H::numVoices];
+            for (int v = 0; v < H::numVoices; ++v) outs[v] = per[(size_t) v].data();
+            ds.trigger (H::kick, false);
+            ds.trigger (H::closedHat, false);
+            ds.render (l.data(), r.data(), n, outs);
+            float err = 0.0f;
+            for (int i = 0; i < n; ++i)
+            {
+                float sum = 0.0f;
+                for (auto& x : per) sum += x[(size_t) i];
+                err = std::max (err, std::abs (sum - l[(size_t) i]));
+            }
+            CHECK (peakOf (per[H::kick]) > 0.4f && peakOf (per[H::closedHat]) > 0.3f && peakOf (per[H::snare]) == 0.0f && err < 1.0e-5f,
+                   "Hybrid stems: each voice on its own, adding up to the mix");
+        }
+
+        // switching machines lets the last hit ring on
+        {
+            setP ("drum_hybrid", 0.0f);
+            ds.reset();
+            const int n = (int) (0.3 * fs);
+            std::vector<float> l ((size_t) n), r ((size_t) n);
+            ds.trigger (H::kick, false);
+            ds.render (l.data(), r.data(), 480);
+            setP ("drum_hybrid", 1.0f);
+            ds.render (l.data() + 480, r.data() + 480, n - 480);
+            CHECK (at (l, 0.05, 0.1) > 0.05f && ds.nameOf (H::cowbell) == "Ride", "switching machines lets the last hit ring on");
+        }
+
+        // CPU: every voice retriggered every 125 ms for 10 s
+        {
+            const int n = (int) (10.0 * fs), block = 512;
+            std::vector<float> l ((size_t) block), r ((size_t) block);
+            const auto t0 = juce::Time::getMillisecondCounterHiRes();
+            for (int i = 0, k = 0; i < n; i += block, ++k)
+            {
+                if (k % 12 == 0) for (int v = 0; v < H::numVoices; ++v) ds.trigger (v, v % 2 == 0);
+                ds.render (l.data(), r.data(), block);
+            }
+            const double ms = juce::Time::getMillisecondCounterHiRes() - t0;
+            CHECK (ms < 800.0, "Hybrid CPU: 10 s of all 11 voices in " + std::to_string ((int) ms) + " ms");
+        }
+        setP ("drum_hybrid", 0.0f);
     }
 
     std::cout << (failures == 0 ? "\nALL PASSED\n" : "\nFAILURES: " + std::to_string (failures) + "\n");

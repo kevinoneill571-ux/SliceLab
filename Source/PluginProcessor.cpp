@@ -536,7 +536,7 @@ juce::String SliceLabProcessor::getStemName (int stem) const
     if (stem == stemBass) return "Bass";
     if (stem == stemDrums) return "Drums";
     if (stem >= stemDrumVoice0 && stem < numStems)
-        return DrumSynth::voiceName (stem - stemDrumVoice0, drums.isAlt (stem - stemDrumVoice0));
+        return drums.nameOf (stem - stemDrumVoice0);
     if (stem == StemCapture::mixIndex) return "Full mix";
     return {};
 }

@@ -13,6 +13,10 @@ namespace
     constexpr int notes[] { 36, 40, 45, 47, 50, 37, 39, 56, 51, 46, 42 };
 
     bool hasTune (int v)  { return v <= DrumSynth::hiTom; }
+    // the Hybrid machine's knobs, as on its panel: Tune on the drums, ride and crash; Decay on the
+    // kick, toms and hats; Tone and Snappy on the snare; Attack on the kick
+    bool hybridTune (int v)  { return v <= DrumSynth::hiTom || v == DrumSynth::cowbell || v == DrumSynth::cymbal; }
+    bool hybridDecay (int v) { return v == DrumSynth::kick || (v >= DrumSynth::lowTom && v <= DrumSynth::hiTom) || v >= DrumSynth::openHat; }
     bool hasTone (int v)  { return v == DrumSynth::kick || v == DrumSynth::snare || v >= DrumSynth::cymbal; }
     bool hasDecay (int v) { return v == DrumSynth::kick || v == DrumSynth::cymbal || v == DrumSynth::openHat; }
 
@@ -52,7 +56,18 @@ int DrumSynth::voiceForNote (int note) noexcept
 
 bool DrumSynth::isAlt (int v) const noexcept
 {
-    return hasAltSound (v) && p.alt[v] != nullptr && p.alt[v]->load() > 0.5f;
+    return ! isHybrid() && hasAltSound (v) && p.alt[v] != nullptr && p.alt[v]->load() > 0.5f;
+}
+
+juce::String DrumSynth::nameOf (int v) const
+{
+    v = juce::jlimit (0, numVoices - 1, v);
+    return isHybrid() ? juce::String (HybridDrums::name (v)) : voiceName (v, isAlt (v));
+}
+
+juce::String DrumSynth::hybridParamId (int v, const juce::String& knob)
+{
+    return juce::String ("drumh_") + ids[juce::jlimit (0, numVoices - 1, v)] + "_" + knob;
 }
 
 void DrumSynth::addParameters (Layout& l)
@@ -94,6 +109,19 @@ void DrumSynth::addParameters (Layout& l)
                                                              .withStringFromValueFunction ([] (float v, int)
                                                              { return v >= 1000.0f ? juce::String (v / 1000.0f, 2) + " kHz" : juce::String (v, 0) + " Hz"; })));
     addPct (l, "drum_flt_reso", "Filter Resonance", 0, 20);
+
+    // the Hybrid machine
+    addBool (l, "drum_hybrid", "Machine Hybrid", false);
+    for (int v = 0; v < numVoices; ++v)
+    {
+        const juce::String n = juce::String ("Hybrid ") + HybridDrums::name (v);
+        addPct (l, hybridParamId (v, "level"), n + " Level", 0, 75);
+        if (hybridTune (v))  addPct (l, hybridParamId (v, "tune"), n + " Tune", 0, 50);
+        if (hybridDecay (v)) addPct (l, hybridParamId (v, "decay"), n + " Decay", 0, 50);
+    }
+    addPct (l, hybridParamId (kick, "attack"), "Hybrid Kick Attack", 0, 50);
+    addPct (l, hybridParamId (snare, "tone"), "Hybrid Snare Tone", 0, 50);
+    addPct (l, hybridParamId (snare, "snappy"), "Hybrid Snare Snappy", 0, 50);
 }
 
 void DrumSynth::attach (juce::AudioProcessorValueTreeState& s)
@@ -118,6 +146,16 @@ void DrumSynth::attach (juce::AudioProcessorValueTreeState& s)
     p.fltHp = s.getRawParameterValue ("drum_flt_hp");
     p.fltCutoff = s.getRawParameterValue ("drum_flt_cutoff");
     p.fltReso = s.getRawParameterValue ("drum_flt_reso");
+    p.hybrid = s.getRawParameterValue ("drum_hybrid");
+    for (int v = 0; v < numVoices; ++v)
+    {
+        p.hLevel[v] = s.getRawParameterValue (hybridParamId (v, "level"));
+        p.hTune[v]  = s.getRawParameterValue (hybridParamId (v, "tune"));
+        p.hDecay[v] = s.getRawParameterValue (hybridParamId (v, "decay"));
+    }
+    p.hAttack = s.getRawParameterValue (hybridParamId (kick, "attack"));
+    p.hTone = s.getRawParameterValue (hybridParamId (snare, "tone"));
+    p.hSnappy = s.getRawParameterValue (hybridParamId (snare, "snappy"));
 }
 
 //==============================================================================
@@ -273,6 +311,7 @@ void DrumSynth::prepare (double sampleRate)
 {
     sr = sampleRate > 0.0 ? sampleRate : 44100.0;
     kickSteps = juce::jmax (1, (int) std::ceil (sr / 200000.0));
+    hybridDrums.prepare (sr);
     reset();
 }
 
@@ -281,6 +320,7 @@ void DrumSynth::reset()
     for (auto& v : vs) v = VoiceState{};
     bus = FxBus{};
     for (auto& b : voiceBus) b = FxBus{};
+    hybridDrums.reset();
     metalPh = {};
     designMetal();
 }
@@ -327,6 +367,20 @@ void DrumSynth::trigger (int v, bool accent, float gain)
     if (v < 0 || v >= numVoices) return;
     auto& s = vs[(size_t) v];
     const double accentAmt = param (p.accent, 50.0f) / 100.0;
+    if (isHybrid())
+    {
+        // the other machine's voice (if still ringing) carries on: only the new hit changes
+        HybridDrums::Knobs k;
+        k.tune = param (p.hTune[v], 50.0f) / 100.0;
+        k.decay = param (p.hDecay[v], 50.0f) / 100.0;
+        k.tone = param (p.hTone, 50.0f) / 100.0;
+        k.snappy = param (p.hSnappy, 50.0f) / 100.0;
+        k.attack = param (p.hAttack, 50.0f) / 100.0;
+        const double hLevel = param (p.hLevel[v], 75.0f) / 75.0;
+        hybridDrums.trigger (v, accent, accentAmt, (float) (hLevel * gain), k);
+        ++hits[(size_t) v];
+        return;
+    }
     const double level = param (p.level[v], 75.0f) / 100.0;
     const double tune = param (p.tune[v], 50.0f) / 100.0;
     const double decay = param (p.decay[v], 50.0f) / 100.0;
@@ -758,7 +812,7 @@ float DrumSynth::processFx (FxBus& b, float x, const FxCoefs& c) const noexcept
 
 void DrumSynth::render (float* left, float* right, int numSamples, float* const* voiceOut)
 {
-    bool any = false;
+    bool any = hybridDrums.anyActive();
     for (const auto& s : vs) any = any || s.active;
     const float volDb = param (p.volume, 0.0f);
     const float vol = volDb <= -59.95f ? 0.0f : juce::Decibels::decibelsToGain (volDb);
@@ -814,6 +868,7 @@ void DrumSynth::render (float* left, float* right, int numSamples, float* const*
             }
         }
 
+        hybridDrums.tick();
         noiseNow = noise();
         if (bandLimit) noiseNow = noiseLp[1].process (noiseLp[0].process (noiseNow * std::sqrt (sr / 48000.0)));
 
@@ -822,8 +877,9 @@ void DrumSynth::render (float* left, float* right, int numSamples, float* const*
         {
             auto& s = vs[(size_t) v];
             const bool stem = voiceOut != nullptr && voiceOut[v] != nullptr;
-            if (! s.active && ! (stem && send[v] && ! voiceBus[(size_t) v].settled())) continue;
-            const float x = s.active ? renderVoice (v, s) : 0.0f;
+            const bool hy = hybridDrums.isActive (v);
+            if (! s.active && ! hy && ! (stem && send[v] && ! voiceBus[(size_t) v].settled())) continue;
+            const float x = (s.active ? renderVoice (v, s) : 0.0f) + (hy ? hybridDrums.render (v) : 0.0f);
             if (send[v]) sent += x; else dry += x;
             if (stem) voiceOut[v][i] += (send[v] ? processFx (voiceBus[(size_t) v], x, c) : x) * vol;
         }

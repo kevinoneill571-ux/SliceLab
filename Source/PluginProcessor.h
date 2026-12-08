@@ -311,6 +311,9 @@ public:
     void drumUiHit (int voice) noexcept { if (voice >= 0 && voice < DrumSynth::numVoices) drumUiHits.fetch_or (1u << voice); }
     uint32_t getDrumHitCount (int voice) const noexcept { return drums.getHitCount (voice); }
     bool isDrumAlt (int voice) const noexcept { return drums.isAlt (voice); }
+    /** The drum voice's name for the machine (Analog / Hybrid) and switch in use. */
+    juce::String drumVoiceName (int voice) const { return drums.nameOf (voice); }
+    bool isDrumHybrid() const noexcept { return drums.isHybrid(); }
 
     //==============================================================================
     // Sequencer (Drums and Sequencer pages). The message thread changes it only through

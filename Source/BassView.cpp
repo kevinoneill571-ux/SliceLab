@@ -66,7 +66,7 @@ void ParamKnob::paint (juce::Graphics& g)
         {
             juce::Path amount;
             amount.addCentredArc (c.x, c.y, rArc, rArc, 0.0f, juce::jmin (from, angle), juce::jmax (from, angle), true);
-            g.setColour (on ? theme::red : theme::textDim);
+            g.setColour (on ? arcColour : theme::textDim);
             g.strokePath (amount, juce::PathStrokeType (4.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         }
         g.setColour (theme::control);
@@ -101,7 +101,7 @@ void ParamKnob::paint (juce::Graphics& g)
     g.setColour (theme::outline);
     g.drawRoundedRectangle (bar.reduced (0.5f), 3.0f, 1.0f);
     const float x0 = bar.getX() + bar.getWidth() * centreNorm, x1 = bar.getX() + bar.getWidth() * norm;
-    g.setColour (on ? theme::red : theme::textDim);
+    g.setColour (on ? arcColour : theme::textDim);
     g.fillRect (juce::Rectangle<float>::leftTopRightBottom (juce::jmin (x0, x1), bar.getY() + 3, juce::jmax (x0, x1), bar.getBottom() - 3));
     if (bipolar)
     {
