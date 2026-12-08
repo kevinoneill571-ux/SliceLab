@@ -144,6 +144,17 @@ keep ringing between hits, as the circuit does, so fast repeats don't restart fr
   The original's own knobs work as they did: the kick's Tone and Decay, the snare's Tone (how much of its upper
   drum) and Snappy, the toms' tuning, the cymbal's Tone and Decay, the open hat's Decay. The extras are tuned to
   leave the original sound at 12 o'clock: Tune on the kick and snare, Tone on the hats.
+- **Analog / Hybrid** (top right of the Voices panel) switches between two drum machines. **Analog** is the
+  machine above. **Hybrid** is a model of a later machine from the same family: its kick, snare, toms, rim shot
+  and clap are analog circuits, modelled from its service manual's schematic (oscillators, envelopes, the
+  noise source and the filters, from their resistor and capacitor values) and checked against the manual's
+  reference waveforms. Its hi-hats, **Crash** and **Ride** were 6-bit samples in ROM on the original. The
+  manual doesn't contain that data, so SliceLab synthesises the four samples itself (metallic tones and noise,
+  cut to 6 bits) and plays them through a model of the original's playback circuit: the address counter,
+  converter, envelope and filters. Ride and Crash take the Cowbell and Cymbal slots.
+  Hybrid has its own knobs, shown in orange: Level on every voice, Tune and Decay where the original had them,
+  the kick's Attack, the snare's Tone and Snappy. Patterns, MIDI notes, Accent, Volume, Send, mute / solo and
+  stems work the same in both. Switching machines lets the hits already playing ring on.
 - **Click a voice's name** to hear it and to show its steps in the step row at the bottom.
 - **Accent** makes the trigger pulse taller, as on the original (a normal hit is 4 V, Accent at full makes it
   14 V): steps on the Accent lane, and notes played with velocity 110 or more. Accented hits are louder, and the
@@ -316,6 +327,7 @@ ditto "$A/AU/SliceLab.component" ~/Library/Audio/Plug-Ins/Components/SliceLab.co
 - `Source/SampleModel.*`: slice and track data, slice remapping after edits, zero-crossing snap
 - `Source/BassSynth.*`: the Bass page's mono synth and its effects; `BassPresets.*`: factory and user presets
 - `Source/DrumSynth.*`: the Drums page's 11 voices (circuit models; the parts are listed in the code), accent and FX bus (Wave Designer, filter)
+- `Source/HybridDrums.*`: the Drums page's Hybrid machine (circuit models from the schematic; the hi-hat and cymbal samples are synthesised at start-up)
 - `Source/Sequencer.*`: patterns, lanes and steps, the song (rows of pattern blocks), recording, and the engine that plays them in time with Live
 - `Source/StemExport.*`: stem export (offline pattern and song render, recording from Live, WAV files); `ExportPanel.*`: its panel
 - `Source/PluginProcessor.*`: 32-voice slice sampler, MIDI-channel routing to tracks, undo, state save/load, `.slicetrack` files

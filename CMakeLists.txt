@@ -44,6 +44,7 @@ set(SLICELAB_ALL_SOURCES
     Source/BassPresets.cpp
     Source/BassView.cpp
     Source/DrumSynth.cpp
+    Source/HybridDrums.cpp
     Source/Sequencer.cpp
     Source/DrumView.cpp
     Source/StemExport.cpp

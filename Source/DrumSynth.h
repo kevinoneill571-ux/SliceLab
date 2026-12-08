@@ -2,6 +2,7 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <array>
+#include "HybridDrums.h"
 
 /** The Drums page's analog drum machine: 11 voices (kick, snare, three toms / congas, rim shot /
     claves, clap / maracas, cowbell, cymbal, open hat and closed hat) plus a global Accent, and an
@@ -14,6 +15,10 @@
     Roland TR-808 Bass Drum Circuit" (DAFx-14): its circuit is simulated, including the pitch
     jump on the attack and the pitch "sigh" on loud hits. Accent makes the trigger pulse taller,
     as on the hardware. See DrumSynth.cpp for the parts.
+
+    A second machine, "Hybrid" (HybridDrums: analog drums with digital hats and cymbals), takes
+    the same 11 voice slots when "drum_hybrid" is on, so patterns, MIDI, stems and the FX bus work
+    the same with either. Each machine keeps its own knobs ("drum_*" and "drumh_*").
 
     All controls are "drum_*" parameters so the host can automate them. Audio thread only, except
     the static helpers. */
@@ -46,8 +51,14 @@ public:
     static int midiNote (int voice) noexcept;
     /** Voice for a mapped MIDI note, -1 = none. */
     static int voiceForNote (int note) noexcept;
-    /** Is the voice's switch on its second sound right now? */
+    /** Is the voice's switch on its second sound right now? (Never on the Hybrid machine.) */
     bool isAlt (int voice) const noexcept;
+    /** Is the Hybrid machine playing? */
+    bool isHybrid() const noexcept { return p.hybrid != nullptr && p.hybrid->load() > 0.5f; }
+    /** The voice's name for the machine and switch in use right now. */
+    juce::String nameOf (int voice) const;
+    /** Hybrid parameter id for a voice's knob: "drumh_bd_tune" ... */
+    static juce::String hybridParamId (int voice, const juce::String& knob);
 
     /** Hit counters for the page's voice lights. */
     uint32_t getHitCount (int voice) const noexcept { return hits[(size_t) voice].load (std::memory_order_relaxed); }
@@ -111,7 +122,14 @@ private:
         std::atomic<float>* send[numVoices] {};
         std::atomic<float>* snappy {}, * clapLength {}, * accent {}, * volume {};
         std::atomic<float>* wdAttack {}, * wdSustain {}, * fltOn {}, * fltHp {}, * fltCutoff {}, * fltReso {};
+        // the Hybrid machine
+        std::atomic<float>* hybrid {};
+        std::atomic<float>* hLevel[numVoices] {};
+        std::atomic<float>* hTune[numVoices] {};
+        std::atomic<float>* hDecay[numVoices] {};
+        std::atomic<float>* hTone {}, * hSnappy {}, * hAttack {};
     } p;
+    HybridDrums hybridDrums;
 
     float renderVoice (int v, VoiceState&) noexcept;
     double renderKick (VoiceState&) noexcept;

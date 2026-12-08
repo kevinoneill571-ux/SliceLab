@@ -27,6 +27,8 @@ public:
     std::function<juce::String (float value)> valueText;
     /** For the bipolar Amp attack slider: names for the two ends. */
     juce::String leftName, rightName;
+    /** The value arc's colour. */
+    juce::Colour arcColour { theme::red };
 
 private:
     void setNorm (float n, bool inGesture);

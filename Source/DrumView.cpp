@@ -27,7 +27,7 @@ juce::String seq_ui::laneName (const SliceLabProcessor& p, const seq::Lane& l)
     switch (l.kind)
     {
         case seq::LaneKind::accent: return "Accent";
-        case seq::LaneKind::drum:   return DrumSynth::voiceName (l.index, p.isDrumAlt (l.index));
+        case seq::LaneKind::drum:   return p.drumVoiceName (l.index);
         case seq::LaneKind::chop:   return "Chop " + juce::String (l.index + 1);
         case seq::LaneKind::bass:   return "Bass";
         case seq::LaneKind::trackPad:
@@ -526,6 +526,25 @@ DrumView::DrumView (SliceLabProcessor& p)
                 col->alt->setTooltip ("Switches this voice to its second sound");
                 addAndMakeVisible (*col->alt);
             }
+            // the Hybrid machine's knobs, as on its panel
+            {
+                std::vector<K> hk { { DrumSynth::hybridParamId (v, "level"), "Level" } };
+                auto add = [&] (const juce::String& knob, const juce::String& label)
+                {
+                    if (s.getParameter (DrumSynth::hybridParamId (v, knob)) != nullptr) hk.push_back ({ DrumSynth::hybridParamId (v, knob), label });
+                };
+                add ("tune", "Tune");
+                add ("attack", "Attack");
+                add ("tone", "Tone");
+                add ("snappy", "Snappy");
+                add ("decay", "Decay");
+                for (const auto& k : hk)
+                {
+                    col->hKnobs.push_back (std::make_unique<ParamKnob> (s, k.id, k.label));
+                    col->hKnobs.back()->arcColour = theme::orange;
+                    addChildComponent (*col->hKnobs.back());
+                }
+            }
             col->send = std::make_unique<ParamToggle> (s, base + "send", "Send");
             col->send->setTooltip ("Sends this voice through the FX bus (Wave Designer, then the filter). "
                                    "Voices not sent go straight out.");
@@ -552,6 +571,9 @@ DrumView::DrumView (SliceLabProcessor& p)
         cols.push_back (std::move (col));
     }
 
+    machine.setTooltip ("Analog: the all-analog drum machine.\nHybrid: analog drums with digital hi-hats and cymbals.\n"
+                        "Patterns, MIDI notes, sends and stems are the same for both; each keeps its own knobs.");
+    addAndMakeVisible (machine);
     wdAttack.setTooltip ("Wave Designer: more or less punch at the start of each hit");
     wdSustain.setTooltip ("Wave Designer: longer or shorter ring after each hit");
     fltOn.setTooltip ("Turns the FX bus filter on");
@@ -593,10 +615,11 @@ DrumView::DrumView (SliceLabProcessor& p)
     for (int i = 1; i <= 16; ++i) chans.add (juce::String (i));
     channel.setChoices (chans);
     channel.setTooltip ("The drums always play from this MIDI channel (kick 36, snare 40, toms 45/47/50, rim 37,\n"
-                        "clap 39, cowbell 56, cymbal 51, open hat 46, closed hat 42), on any page.\n"
+                        "clap 39, cowbell / ride 56, cymbal / crash 51, open hat 46, closed hat 42), on any page.\n"
                         "On the Drums page, every channel no track uses plays them from the pads too.\n"
                         "If a SliceLab track uses this channel, the track plays instead.");
     channel.onChange = [this] { proc.drumChannel = juce::roundToInt (channel.getValue()); };
+    showMachine (proc.isDrumHybrid());
     selectColumn (1);
 }
 
@@ -639,6 +662,24 @@ void DrumView::toggleLaneFlag (int column, bool solo)
     });
 }
 
+void DrumView::showMachine (bool hybrid)
+{
+    shownHybrid = hybrid;
+    for (auto& col : cols)
+    {
+        if (col->voice < 0)
+        {
+            for (auto& k : col->knobs) { k->arcColour = hybrid ? theme::orange : theme::red; k->repaint(); }
+            continue;
+        }
+        for (auto& k : col->knobs) k->setVisible (! hybrid);
+        for (auto& k : col->hKnobs) k->setVisible (hybrid);
+        if (col->alt != nullptr) col->alt->setVisible (! hybrid);
+        col->name.setButtonText (proc.drumVoiceName (col->voice));
+    }
+    repaint (stepTitleArea);
+}
+
 void DrumView::selectColumn (int column)
 {
     selected = juce::jlimit (0, (int) cols.size() - 1, column);
@@ -654,7 +695,7 @@ void DrumView::refresh()
     for (int c = 0; c < (int) cols.size(); ++c)
     {
         auto& col = *cols[(size_t) c];
-        if (col.voice >= 0) col.name.setButtonText (DrumSynth::voiceName (col.voice, proc.isDrumAlt (col.voice)));
+        if (col.voice >= 0) col.name.setButtonText (proc.drumVoiceName (col.voice));
         auto& pm = const_cast<seq::Pattern&> (pat);
         const int li = laneForColumn (pm, c, false);
         col.mute.setToggleState (li >= 0 && pat.lanes[(size_t) li].mute, juce::dontSendNotification);
@@ -675,6 +716,7 @@ void DrumView::tick()
         lastVersion = v;
         refresh();
     }
+    if (proc.isDrumHybrid() != shownHybrid) showMachine (proc.isDrumHybrid());
     for (auto& col : cols)
     {
         if (col->voice < 0) continue;
@@ -682,7 +724,7 @@ void DrumView::tick()
         if (h != col->lastHits) { col->lastHits = h; col->flash = 5; repaint (col->area); }
         else if (col->flash > 0 && --col->flash == 0) repaint (col->area);
         // the alt switch renames the voice
-        const auto name = DrumSynth::voiceName (col->voice, proc.isDrumAlt (col->voice));
+        const auto name = proc.drumVoiceName (col->voice);
         if (col->name.getButtonText() != name) { col->name.setButtonText (name); repaint (stepTitleArea); }
     }
     cells.tick();
@@ -747,6 +789,7 @@ void DrumView::resized()
     // top: the voices
     {
         auto inner = addSection (r, "Voices");
+        machine.setBounds (r.getRight() - 10 - 160, r.getY() + 4, 160, 20);
         const int n = (int) cols.size();
         const int w = inner.getWidth() / n;
         for (int c = 0; c < n; ++c)
@@ -767,7 +810,9 @@ void DrumView::resized()
             if (col.alt != nullptr) col.alt->setBounds (altArea);
             a.removeFromBottom (4);
             const int kh = juce::jmin (a.getHeight() / 4, 96);
+            auto ka = a;
             for (auto& k : col.knobs) k->setBounds (a.removeFromTop (kh));
+            for (auto& k : col.hKnobs) k->setBounds (ka.removeFromTop (kh));
         }
     }
 }
@@ -891,7 +936,7 @@ void SequencerView::addSoundItems (juce::PopupMenu& m)
 {
     juce::PopupMenu drums;
     for (int v = 0; v < DrumSynth::numVoices; ++v)
-        drums.addItem (100 + v, DrumSynth::voiceName (v, proc.isDrumAlt (v)));
+        drums.addItem (100 + v, proc.drumVoiceName (v));
     m.addSubMenu ("Drums", drums);
     m.addItem (50, "Bass (notes for the bass synth)");
 

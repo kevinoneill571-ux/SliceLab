@@ -104,7 +104,8 @@ private:
     {
         int voice = -1;   // -1 = Accent
         juce::TextButton name;
-        std::vector<std::unique_ptr<ParamKnob>> knobs;
+        std::vector<std::unique_ptr<ParamKnob>> knobs;    // the Analog machine's
+        std::vector<std::unique_ptr<ParamKnob>> hKnobs;   // the Hybrid machine's (Accent: none, it shares)
         std::unique_ptr<ParamChoice> alt;
         std::unique_ptr<ParamToggle> send;
         juce::TextButton mute { "M" }, solo { "S" };
@@ -115,6 +116,8 @@ private:
     struct Section { juce::Rectangle<int> area; juce::String title; };
     juce::Rectangle<int> addSection (juce::Rectangle<int> area, const juce::String& title);
     void toggleLaneFlag (int column, bool solo);
+    /** Shows the knobs of the machine in use. */
+    void showMachine (bool hybrid);
     int laneForColumn (seq::Pattern&, int column, bool create) const;
 
     SliceLabProcessor& proc;
@@ -125,6 +128,8 @@ private:
     ParamKnob wdAttack { s, "drum_wd_attack", "Attack" }, wdSustain { s, "drum_wd_sustain", "Sustain" },
               cutoff { s, "drum_flt_cutoff", "Cutoff" }, reso { s, "drum_flt_reso", "Reso" };
     ParamToggle fltOn { s, "drum_flt_on", "On" };
+    ParamChoice machine { s, "drum_hybrid", { "Analog", "Hybrid" } };
+    bool shownHybrid = false;
     ParamChoice fltType;
     GrooveControls groove;
     SegmentedControl editMode { { "Steps", "Accent", "Prob", "Flam", "Repeat" } };
