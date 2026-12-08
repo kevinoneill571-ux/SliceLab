@@ -48,11 +48,30 @@ namespace
 }
 
 //==============================================================================
+namespace
+{
+    bool loadedAsStandalone()
+    {
+        return juce::PluginHostType::getPluginLoadedAs() == juce::AudioProcessor::wrapperType_Standalone;
+    }
+
+    // The standalone app asks for up to this many inputs; the audio interface opens as many as it has.
+    constexpr int kMaxStandaloneInputs = 32;
+}
+
+juce::AudioProcessor::BusesProperties SliceLabProcessor::makeBuses()
+{
+    auto b = BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true);
+    if (loadedAsStandalone())
+        return b.withInput ("Input", juce::AudioChannelSet::discreteChannels (kMaxStandaloneInputs), true);
+    return b.withInput ("Input", juce::AudioChannelSet::stereo(), false)
+            .withInput ("Sidechain", juce::AudioChannelSet::stereo(), true);
+}
+
 SliceLabProcessor::SliceLabProcessor()
-    : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)
-                                       .withInput ("Input", juce::AudioChannelSet::stereo(), false)
-                                       .withInput ("Sidechain", juce::AudioChannelSet::stereo(), true)),
-      apvts (*this, nullptr, "PARAMS", createLayout())
+    : AudioProcessor (makeBuses()),
+      apvts (*this, nullptr, "PARAMS", createLayout()),
+      standaloneApp (loadedAsStandalone())
 {
     formatManager.registerBasicFormats();
     masterParam = apvts.getRawParameterValue ("master");
@@ -93,6 +112,9 @@ bool SliceLabProcessor::isBusesLayoutSupported (const BusesLayout& layouts) cons
 {
     const auto out = layouts.getMainOutputChannelSet();
     if (out != juce::AudioChannelSet::stereo() && out != juce::AudioChannelSet::mono()) return false;
+    // the standalone app takes however many inputs the audio interface has
+    if (standaloneApp)
+        return layouts.inputBuses.size() == 1 && layouts.inputBuses[0].size() <= kMaxStandaloneInputs;
     // the audio inputs (only used by the Sampler) may be off, mono or stereo
     for (const auto& in : layouts.inputBuses)
         if (! in.isDisabled() && in != juce::AudioChannelSet::stereo() && in != juce::AudioChannelSet::mono())
@@ -120,7 +142,19 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     // Sampler: record the audio coming in (sidechain first, else the main input) before it's cleared
     const int rs = recState.load (std::memory_order_relaxed);
     const bool wantsInput = sampler.source == RecSource::sidechain;
-    if (wantsInput)
+    if (standaloneApp)
+    {
+        // the interface's inputs are the first channels of the buffer
+        const int nIn = getTotalNumInputChannels();
+        numAudioInputs.store (nIn, std::memory_order_relaxed);
+        if (wantsInput && nIn > 0)
+        {
+            int l = sampler.inputFirst, r = sampler.inputPair ? l + 1 : l;
+            if (r >= nIn) { l = 0; r = juce::jmin (1, nIn - 1); }   // that input has gone: fall back to In 1+2
+            recordBlock (buffer.getReadPointer (l), buffer.getReadPointer (r), numSamples);
+        }
+    }
+    else if (wantsInput)
     {
         const juce::AudioBuffer<float>* inBuf = nullptr;
         juce::AudioBuffer<float> bus;
@@ -149,8 +183,8 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             if (v.active && v.source == kEditorSource && v.program < 0) v.choking = true;   // tempo render swapped in
 
     double hostBpm = 120.0, hostPpq = 0.0, barStartPpq = -1.0, beatsPerBar = 4.0;
-    bool hostPlaying = false;
-    if (auto* ph = getPlayHead())
+    bool hostPlaying = false, gotBpm = false;
+    if (auto* ph = getPlayHead(); ph != nullptr && ! standaloneApp)
         if (const auto info = ph->getPosition())
         {
             if (const auto bpm = info->getBpm())
@@ -158,6 +192,7 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
                 bass.setTempo (*bpm);
                 hostBpm = *bpm;
                 lastHostBpm.store (*bpm, std::memory_order_relaxed);
+                gotBpm = true;
             }
             if (const auto ppq = info->getPpqPosition(); ppq && info->getIsPlaying())
             {
@@ -168,9 +203,18 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             if (const auto sig = info->getTimeSignature(); sig && sig->numerator > 0 && sig->denominator > 0)
                 beatsPerBar = sig->numerator * 4.0 / sig->denominator;
         }
+    if (! gotBpm)
+    {
+        // no tempo from a host (the standalone app): the Tempo field's
+        hostBpm = ownTempo.load (std::memory_order_relaxed);
+        bass.setTempo (hostBpm);
+        lastHostBpm.store (hostBpm, std::memory_order_relaxed);
+    }
     float* outL = buffer.getWritePointer (0);
-    float* outR = buffer.getWritePointer (juce::jmin (1, buffer.getNumChannels() - 1));
-    const bool monoOut = buffer.getNumChannels() < 2;
+    // (the standalone app's buffer can have more channels than outputs: the extra ones are inputs)
+    const int numOuts = juce::jlimit (1, buffer.getNumChannels(), getTotalNumOutputChannels());
+    float* outR = buffer.getWritePointer (juce::jmin (1, numOuts - 1));
+    const bool monoOut = numOuts < 2;
     // stems: each sound also goes to its own pair of channels
     auto* capturing = capture.load (std::memory_order_acquire);
     juce::AudioBuffer<float>* stems = nullptr;
@@ -1271,7 +1315,7 @@ int SliceLabProcessor::keepRecording (const juce::String& name)
 
     SampleData d;
     d.sampleRate = recRate;
-    const int nCh = sampler.mono ? 1 : 2;
+    const int nCh = recordsMono() ? 1 : 2;
     d.audio.setSize (nCh, len);
     for (int c = 0; c < nCh; ++c) d.audio.copyFrom (c, 0, recBuffer, c, 0, len);
     d.slices = slicesFromBoundaries (getRecMarks(), len);
@@ -1332,7 +1376,7 @@ void SliceLabProcessor::recordBlock (const float* l, const float* r, int n)
         for (int i = 0; i < count; ++i)
         {
             const float a = l[from + i], b = r[from + i];
-            if (sampler.mono) dl[i] = dr[i] = 0.5f * (a + b);
+            if (recordsMono()) dl[i] = dr[i] = 0.5f * (a + b);
             else { dl[i] = a; dr[i] = b; }
         }
         len += count;
@@ -2193,6 +2237,9 @@ void SliceLabProcessor::getStateInformation (juce::MemoryBlock& destData)
         sm.setProperty ("threshold", sampler.thresholdDb, nullptr);
         sm.setProperty ("maxSeconds", sampler.maxSeconds, nullptr);
         sm.setProperty ("slice", sampler.sliceMethod, nullptr);
+        sm.setProperty ("inFirst", sampler.inputFirst, nullptr);
+        sm.setProperty ("inPair", sampler.inputPair, nullptr);
+        sm.setProperty ("tempo", ownTempo.load(), nullptr);
         root.appendChild (sm, nullptr);
     }
     root.setProperty ("currentTrack", currentTrack.load(), nullptr);
@@ -2352,6 +2399,9 @@ void SliceLabProcessor::setStateInformation (const void* bytes, int sizeInBytes)
         sampler.thresholdDb = juce::jlimit (-60.0f, 0.0f, (float) sm.getProperty ("threshold", -30.0f));
         sampler.maxSeconds = juce::jlimit (5, 300, (int) sm.getProperty ("maxSeconds", 60));
         sampler.sliceMethod = sm.getProperty ("slice", true);
+        sampler.inputFirst = juce::jlimit (0, kMaxStandaloneInputs - 1, (int) sm.getProperty ("inFirst", 0));
+        sampler.inputPair = sm.getProperty ("inPair", true);
+        setOwnTempo ((double) sm.getProperty ("tempo", 120.0));
     }
     currentTrack = juce::jlimit (0, juce::jmax (0, (int) tracks.size() - 1), (int) root.getProperty ("currentTrack", 0));
     selectedTrackPad = juce::jlimit (0, Track::numPads - 1, (int) root.getProperty ("selectedTrackPad", 0));

@@ -20,6 +20,9 @@ juce_add_plugin(SliceLab
     PLUGIN_MANUFACTURER_CODE Slcl
     PLUGIN_CODE Slc1
     FORMATS AU VST3 Standalone
+    # the standalone app records from the audio interface's inputs, which macOS asks permission for
+    MICROPHONE_PERMISSION_ENABLED TRUE
+    MICROPHONE_PERMISSION_TEXT "SliceLab records from your audio interface's inputs on the Sampler page."
     PRODUCT_NAME "SliceLab")
 
 set(SLICELAB_CORE_SOURCES

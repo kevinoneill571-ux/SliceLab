@@ -61,6 +61,15 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
     };
     masterAttachment->sendInitialUpdate();
     addAndMakeVisible (master);
+
+    tempo.setRange (20.0, 300.0, 0.1);
+    tempo.setDragScale (0.25);
+    tempo.setWheelStep (1.0);
+    tempo.textFromValue = [] (double v) { return juce::String (v, 1); };
+    tempo.setValue (proc.getOwnTempo());
+    tempo.onChange = [this] { proc.setOwnTempo (tempo.getValue()); };
+    tempo.setTooltip ("Tempo in BPM, for the sequencer, the Grid song and the bass");
+    if (proc.isStandaloneApp()) addAndMakeVisible (tempo);
     exportButton.setTooltip ("Export stems: every sound as its own WAV file, for audio tracks in Live");
     exportButton.onClick = [this] { exportPanel.open(); };
     exportButton.getProperties().set ("redToggle", true);   // red while recording stems
@@ -304,20 +313,30 @@ void SliceLabEditor::resized()
 
     // header
     auto h = headerArea.reduced (10, 7);
+    // Master, with the standalone app's Tempo to its left
+    auto placeMaster = [&]
+    {
+        master.setBounds (h.removeFromRight (104));
+        if (proc.isStandaloneApp())
+        {
+            h.removeFromRight (10);
+            tempo.setBounds (h.removeFromRight (84));
+        }
+    };
     viewSwitch.setBounds (h.removeFromLeft (500).reduced (0, 4));
     h.removeFromLeft (10);
     exportButton.setBounds (h.removeFromRight (76).reduced (0, 7));
     h.removeFromRight (10);
     if (gridMode())
     {
-        master.setBounds (h.removeFromRight (104));
+        placeMaster();
         h.removeFromRight (10);
         statusLabel.setBounds (h);
         return;
     }
     if (drumMode() || seqMode())
     {
-        master.setBounds (h.removeFromRight (104));
+        placeMaster();
         h.removeFromRight (10);
         if (drumMode())
         {
@@ -331,7 +350,7 @@ void SliceLabEditor::resized()
     }
     if (bassMode())
     {
-        master.setBounds (h.removeFromRight (104));
+        placeMaster();
         h.removeFromRight (14);
         const int statusW = juce::jmax (0, h.getWidth() - 640);
         statusLabel.setBounds (h.removeFromRight (statusW));
@@ -341,7 +360,7 @@ void SliceLabEditor::resized()
     prevArrow.setBounds (h.removeFromLeft (34).reduced (0, 6));
     h.removeFromLeft (4);
     // leave the status text at least ~220 px next to the undo / master controls
-    const int rightSide = 104 + 10 + (editMode() ? 60 + 6 + 60 : 0) + 14 + 160;
+    const int rightSide = 104 + (proc.isStandaloneApp() ? 94 : 0) + 10 + (editMode() ? 60 + 6 + 60 : 0) + 14 + 160;
     const int besideBox = 4 + 34 + (editMode() ? 10 + 90 : 0);
     sampleBox.setBounds (h.removeFromLeft (juce::jlimit (200, 400, h.getWidth() - rightSide - besideBox)));
     h.removeFromLeft (4);
@@ -351,7 +370,7 @@ void SliceLabEditor::resized()
         h.removeFromLeft (10);
         libraryButton.setBounds (h.removeFromLeft (90).reduced (0, 6));
     }
-    master.setBounds (h.removeFromRight (104));
+    placeMaster();
     h.removeFromRight (10);
     if (editMode())
     {
@@ -695,6 +714,8 @@ void SliceLabEditor::refreshAll()
 
 void SliceLabEditor::timerCallback()
 {
+    if (proc.isStandaloneApp() && ! tempo.isDragging() && std::abs (tempo.getValue() - proc.getOwnTempo()) > 1e-6)
+        tempo.setValue (proc.getOwnTempo());   // a loaded set's tempo
     {
         // the Export button turns red while stems are being recorded from Live
         const bool rec = proc.stemRecording != nullptr;
@@ -728,6 +749,7 @@ void SliceLabEditor::timerCallback()
     else if (samplerMode())
     {
         samplerScreen.tick();
+        samplerPanel.tick();
         if (const int st = (int) proc.getRecState(); st != lastRecState) { lastRecState = st; samplerPanel.refresh(); }
     }
     else wave.repaint();

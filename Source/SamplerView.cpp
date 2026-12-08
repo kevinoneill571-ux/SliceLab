@@ -203,7 +203,19 @@ void SamplerScreen::paint (juce::Graphics& g)
     }
 
     // nothing coming in?
-    if (proc.sampler.source == RecSource::sidechain && silentTicks > 45 && len == 0)
+    if (proc.sampler.source == RecSource::sidechain && silentTicks > 45 && len == 0 && proc.isStandaloneApp())
+    {
+        g.setColour (theme::textSoft);
+        g.setFont (theme::font (15.0f));
+        g.drawFittedText (proc.getNumAudioInputs() == 0
+                              ? "No audio inputs.\nPick your audio interface in Options > Audio/MIDI Settings."
+                              : "No sound coming in.\n"
+                                "Check the input you picked under INPUT, and in Options > Audio/MIDI Settings untick "
+                                "Mute audio input (it starts muted the first time).\n"
+                                "Or set INPUT to SliceLab output to record what you play on the pads.",
+                          waveArea.reduced (30), juce::Justification::centred, 5);
+    }
+    else if (proc.sampler.source == RecSource::sidechain && silentTicks > 45 && len == 0)
     {
         g.setColour (theme::textSoft);
         g.setFont (theme::font (15.0f));
@@ -240,7 +252,19 @@ void SamplerScreen::paint (juce::Graphics& g)
 SamplerPanel::SamplerPanel (SliceLabProcessor& p) : proc (p)
 {
     input.setChoices ({ "Sidechain", "SliceLab output" });
-    input.onChange = [this] { proc.sampler.source = (int) input.getValue() == 1 ? RecSource::resample : RecSource::sidechain; };
+    input.onChange = [this]
+    {
+        auto& sm = proc.sampler;
+        const int v = (int) input.getValue();
+        if (! proc.isStandaloneApp()) { sm.source = v == 1 ? RecSource::resample : RecSource::sidechain; return; }
+
+        const int n = juce::jmax (0, inputsListed), pairs = n / 2;
+        if (n == 0)                  sm.source = v == 0 ? RecSource::sidechain : RecSource::resample;
+        else if (v < pairs)               { sm.source = RecSource::sidechain; sm.inputFirst = 2 * v; sm.inputPair = true; }
+        else if (v < pairs + n)      { sm.source = RecSource::sidechain; sm.inputFirst = v - pairs; sm.inputPair = false; }
+        else                         sm.source = RecSource::resample;
+        refresh();
+    };
     channels.setChoices ({ "Stereo", "Mono" });
     channels.onChange = [this] { proc.sampler.mono = (int) channels.getValue() == 1; };
     threshold.setRange (-60, 0, 1);
@@ -261,8 +285,13 @@ SamplerPanel::SamplerPanel (SliceLabProcessor& p) : proc (p)
     method.onChange = [this] { proc.sampler.sliceMethod = (int) method.getValue() == 1; };
     for (auto* f : { &input, &channels, &threshold, &maxLength, &method }) addAndMakeVisible (f);
 
-    input.setTooltip ("Sidechain: the audio Live sends to this device's sidechain input.\n"
-                      "SliceLab output: resample what SliceLab plays.");
+    if (proc.isStandaloneApp())
+        input.setTooltip ("In 1+2 ...: your audio interface's inputs, as stereo pairs or one at a time (mono).\n"
+                          "Pick the interface in Options > Audio/MIDI Settings.\n"
+                          "SliceLab output: resample what SliceLab plays.");
+    else
+        input.setTooltip ("Sidechain: the audio Live sends to this device's sidechain input.\n"
+                          "SliceLab output: resample what SliceLab plays.");
     method.setTooltip ("Sample: drop slice marks with ADD SLICE.\nSlice: pads and keys drop slice marks while recording.");
 
     arm.setTooltip ("Get ready: recording starts when the sound goes over the threshold");
@@ -294,11 +323,44 @@ SamplerPanel::SamplerPanel (SliceLabProcessor& p) : proc (p)
     refresh();
 }
 
+void SamplerPanel::tick()
+{
+    if (proc.isStandaloneApp() && proc.getNumAudioInputs() != inputsListed) refresh();
+}
+
+void SamplerPanel::buildInputChoices()
+{
+    const int n = proc.getNumAudioInputs();
+    inputsListed = n;
+    juce::StringArray items;
+    for (int i = 0; i + 1 < n; i += 2) items.add ("In " + juce::String (i + 1) + "+" + juce::String (i + 2));
+    for (int i = 0; i < n; ++i) items.add ("In " + juce::String (i + 1));
+    if (n == 0) items.add ("No inputs");
+    items.add ("SliceLab output");
+    input.setChoices (items);
+}
+
+int SamplerPanel::inputIndexForSettings() const
+{
+    const auto& s = proc.sampler;
+    const int n = juce::jmax (0, inputsListed), pairs = n / 2;
+    if (s.source == RecSource::resample) return n == 0 ? 1 : pairs + n;
+    if (n == 0) return 0;
+    if (s.inputPair && s.inputFirst + 1 < n) return s.inputFirst / 2;
+    if (! s.inputPair && s.inputFirst < n) return pairs + s.inputFirst;
+    return 0;   // that input has gone: In 1+2 (as the recording falls back to)
+}
+
 void SamplerPanel::refresh()
 {
     const auto& s = proc.sampler;
-    if (! input.isDragging()) input.setValue (s.source == RecSource::resample ? 1 : 0);
-    channels.setValue (s.mono ? 1 : 0);
+    if (proc.isStandaloneApp())
+    {
+        if (proc.getNumAudioInputs() != inputsListed) buildInputChoices();
+        if (! input.isDragging()) input.setValue (inputIndexForSettings());
+    }
+    else if (! input.isDragging()) input.setValue (s.source == RecSource::resample ? 1 : 0);
+    channels.setValue (proc.recordsMono() ? 1 : 0);
     if (! threshold.isDragging()) threshold.setValue (s.thresholdDb);
     if (! maxLength.isDragging()) maxLength.setValue (s.maxSeconds);
     method.setValue (s.sliceMethod ? 1 : 0);
@@ -306,6 +368,8 @@ void SamplerPanel::refresh()
     const auto st = proc.getRecState();
     const bool busy = st == RecState::armed || st == RecState::recording;
     for (auto* f : { &input, &channels, &maxLength }) f->setEnabled (! busy);
+    // a single interface input always records mono
+    if (proc.isStandaloneApp() && s.source == RecSource::sidechain && ! s.inputPair) channels.setEnabled (false);
     arm.setEnabled (st == RecState::idle || st == RecState::done);
     arm.setToggleState (st == RecState::armed, juce::dontSendNotification);
     record.setEnabled (st != RecState::recording);
