@@ -397,7 +397,10 @@ void HybridDrums::startRom (int v, V& s, bool accent, double accentAmount, const
         // Address counters IC70 / IC71 clocked at ~60 kHz / 2 (IC72c-d, IC73), page 5.
         s.start = v == openHat ? 0.0 : 24576.0;
         s.end = v == openHat ? 24576.0 : 32768.0;
-        s.inc = 30000.0 / fsO;
+        // The original's hat clock is fixed. Tune is an addition (like the usual clock mod): it
+        // scales the clock an octave either way, so the hat plays higher or lower and its sample
+        // runs shorter or longer; the decay envelope stays as set. 12 o'clock is the original.
+        s.inc = 30000.0 * std::pow (2.0, 2.0 * (kn.tune - 0.5)) / fsO;
         // Decay: C135 charged through R451 10k + CH DECAY VR21 100k(B), or R452 100k + OH DECAY
         // VR23 1M(A); its voltage closes the VCA (Q85) through the anti-log pair (Q84).
         const double R = v == openHat ? 100.0e3 + 1.0e6 * taperA (kn.decay) : 10.0e3 + 100.0e3 * kn.decay;

@@ -109,6 +109,11 @@ private:
         double lp = 0.0;                   // kick: tone filter
         double lpA = 0.0, toneR = 0.0, decayR = 0.0, capScale = 1.0;
         double metalOut = 0.0;             // cymbal / hats: worked out at the metal section's rate
+        // hats: their own copy of the six oscillators and the high band, so Tune can move them
+        // (at 12 o'clock they run in step with the shared ones and sound the same)
+        std::array<double, 6> ph {};
+        double pitch = 1.0;
+        Analog band;
         Analog dec[2];                     //   and brought down to the host rate through these
     };
 
@@ -137,6 +142,8 @@ private:
     float noise() noexcept;
     float param (std::atomic<float>* a, float def) const noexcept { return a != nullptr ? a->load() : def; }
     void designMetal();
+    void designBandHigh (Analog&, double pitch) const;
+    static void designBand (Analog&, double Cin, double Rin, double C, double Rleg, double Rfb, double fs);
 
     double sr = 44100.0;
     int kickSteps = 4;                     // kick circuit runs this many steps per sample
