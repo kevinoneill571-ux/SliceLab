@@ -15,6 +15,7 @@ public:
     ~DataField() override;
 
     void setLabel (const juce::String& l) { label = l; repaint(); }
+    const juce::String& getLabel() const noexcept { return label; }
     void setRange (double minimum, double maximum, double step);
     void setChoices (const juce::StringArray& items);
     void setValue (double v, bool notify = false);

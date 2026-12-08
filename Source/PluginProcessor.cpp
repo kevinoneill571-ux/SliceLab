@@ -1158,6 +1158,26 @@ int SliceLabProcessor::extractToNewProgram (int a, int b)
     return addProgramFromAudio (std::move (d), base + " extract");
 }
 
+int SliceLabProcessor::monoToNewProgram (int source)
+{
+    if (! data.hasAudio() || data.audio.getNumChannels() < 2) return -1;
+    const int n = data.numSamples();
+    SampleData d;
+    d.sampleRate = data.sampleRate;
+    d.audio.setSize (1, n);
+    if (source == 0 || source == 1)
+        d.audio.copyFrom (0, 0, data.audio, source, 0, n);
+    else
+    {
+        d.audio.clear();
+        d.audio.addFrom (0, 0, data.audio, 0, 0, n, 0.5f);
+        d.audio.addFrom (0, 0, data.audio, 1, 0, n, 0.5f);
+    }
+    d.slices = data.slices;
+    const auto base = library[(size_t) currentProgram]->name;
+    return addProgramFromAudio (std::move (d), base + (source == 0 ? " (L)" : source == 1 ? " (R)" : " (mono)"));
+}
+
 int SliceLabProcessor::slicesToPrograms()
 {
     if (! data.hasAudio()) return 0;

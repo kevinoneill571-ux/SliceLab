@@ -79,7 +79,10 @@ private:
     juce::TooltipWindow tooltips { this, 700 };
 
     // header
-    SegmentedControl viewSwitch { { "Edit", "Tracks", "Sampler", "Bass", "Drums", "Sequencer", "Grid" } };
+    SegmentedControl viewSwitch { { "Sampler", "Edit", "Tracks", "Bass", "Drums", "Sequencer", "Grid" } };
+    /** The page (proc.viewMode) each button of viewSwitch shows, left to right. The page numbers
+        are saved with the set, so they keep their old values whatever order the buttons are in. */
+    static constexpr int pageOfButton[] = { 2, 0, 1, 3, 4, 5, 6 };
     SampleBox sampleBox;
     juce::TextButton prevArrow { juce::String::fromUTF8 ("\xe2\x97\x80") }, nextArrow { juce::String::fromUTF8 ("\xe2\x96\xb6") };
     juce::Label statusLabel;
