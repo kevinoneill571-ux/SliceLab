@@ -564,9 +564,12 @@ DrumView::DrumView (SliceLabProcessor& p)
                 if (s.getParameter (base + suffix) != nullptr) knobs.push_back ({ base + suffix, label });
             if (v == DrumSynth::snare) knobs.push_back ({ "drum_sd_snappy", "Snappy" });
             if (v == DrumSynth::clap)  knobs.push_back ({ "drum_cp_length", "Length" });
+            const auto standardNote = DrumSynth::midiNote (v);
+            const auto rd9Note = DrumSynth::midiNote (v, true);
+            auto notes = juce::String (standardNote);
+            if (rd9Note != standardNote) notes += " (RD-9 MIDI: " + juce::String (rd9Note) + ")";
             col->name.setTooltip ("Click to hear it and to edit its steps below.\nMIDI note "
-                                  + juce::String (DrumSynth::midiNote (v)) + " on the drum channel, pad "
-                                  + seq_ui::padName (v) + " on this page.");
+                                  + notes + " on the drum channel, pad " + seq_ui::padName (v) + " on this page.");
             if (DrumSynth::hasAltSound (v))
             {
                 const juce::StringArray items = v == DrumSynth::rim ? juce::StringArray { "Rim", "Claves" }
@@ -622,8 +625,10 @@ DrumView::DrumView (SliceLabProcessor& p)
     }
 
     machine.setTooltip ("Analog: the all-analog drum machine.\nHybrid: analog drums with digital hi-hats and cymbals.\n"
-                        "Patterns, MIDI notes, sends and stems are the same for both; each keeps its own knobs.");
+                        "Patterns, sends and stems are shared. Each kit keeps its own knobs.");
     addAndMakeVisible (machine);
+    midiMap.setTooltip ("Choose the note map for the Hybrid kit on the drum MIDI channel.");
+    addChildComponent (midiMap);
     wdAttack.setTooltip ("Wave Designer: more or less punch at the start of each hit");
     wdSustain.setTooltip ("Wave Designer: longer or shorter ring after each hit");
     fltOn.setTooltip ("Turns the FX bus filter on");
@@ -669,8 +674,7 @@ DrumView::DrumView (SliceLabProcessor& p)
     juce::StringArray chans { "Off" };
     for (int i = 1; i <= 16; ++i) chans.add (juce::String (i));
     channel.setChoices (chans);
-    channel.setTooltip ("The drums always play from this MIDI channel (kick 36, snare 40, toms 45/47/50, rim 37,\n"
-                        "clap 39, cowbell / ride 56, cymbal / crash 51, open hat 46, closed hat 42), on any page.\n"
+    channel.setTooltip ("The drums use the selected note map on this MIDI channel, on any page.\n"
                         "On the Drums page, every channel no track uses plays them from the pads too.\n"
                         "If a SliceLab track uses this channel, the track plays instead.");
     channel.onChange = [this] { proc.drumChannel = juce::roundToInt (channel.getValue()); };
@@ -720,6 +724,7 @@ void DrumView::toggleLaneFlag (int column, bool solo)
 void DrumView::showMachine (bool hybrid)
 {
     shownHybrid = hybrid;
+    midiMap.setVisible (hybrid);
     for (auto& col : cols)
     {
         if (col->voice < 0)
@@ -862,6 +867,7 @@ void DrumView::resized()
     {
         auto inner = addSection (r, "Voices");
         machine.setBounds (r.getRight() - 10 - 160, r.getY() + 4, 160, 20);
+        midiMap.setBounds (machine.getX() - 8 - 188, r.getY() + 4, 188, 20);
         const int n = (int) cols.size();
         const int w = inner.getWidth() / n;
         for (int c = 0; c < n; ++c)

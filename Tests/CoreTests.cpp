@@ -1863,6 +1863,33 @@ int main()
             }
             CHECK (allSane, "every voice plays from its RD-8 note on ch 10 and dies away (" + report.toStdString() + ")");
 
+            {
+                SliceLabProcessor rd9;
+                fresh (rd9);
+                setParam (rd9, "drum_hybrid", 1.0f);
+                auto playNotes = [&] (std::initializer_list<int> notes)
+                {
+                    return run (rd9, 1, [&] (int, juce::MidiBuffer& midi)
+                    {
+                        for (int note : notes)
+                            midi.addEvent (juce::MidiMessage::noteOn (10, note, (juce::uint8) 100), 32);
+                    });
+                };
+                playNotes ({ 38, 49, 51 });
+                CHECK (hitsOf (rd9, DrumSynth::snare) == 0 && hitsOf (rd9, DrumSynth::cowbell) == 0
+                       && hitsOf (rd9, DrumSynth::cymbal) == 1, "Hybrid defaults to the existing MIDI map");
+                setParam (rd9, "drum_rd9_midi_map", 1.0f);
+                const auto mapped = playNotes ({ 38, 45, 49, 51 });
+                CHECK (hitsOf (rd9, DrumSynth::snare) == 1 && hitsOf (rd9, DrumSynth::lowTom) == 1
+                       && hitsOf (rd9, DrumSynth::cowbell) == 1 && hitsOf (rd9, DrumSynth::cymbal) == 2
+                       && mapped.getMagnitude (0, 32, 480) > 0.05f,
+                       "the RD-9 MIDI map routes snare, low tom, crash, and ride to Hybrid audio");
+                setParam (rd9, "drum_hybrid", 0.0f);
+                playNotes ({ 38, 40, 56 });
+                CHECK (hitsOf (rd9, DrumSynth::snare) == 2 && hitsOf (rd9, DrumSynth::cowbell) == 2,
+                       "Analog uses the existing MIDI map even when the RD-9 map is selected");
+            }
+
             const auto quiet = run (p, 20, [] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOn (10, 36, (juce::uint8) 100), 0); });
             run (p, 300, nullptr);
             const auto loud = run (p, 20, [] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOn (10, 36, (juce::uint8) 127), 0); });

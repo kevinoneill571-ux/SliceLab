@@ -11,6 +11,7 @@ namespace
                                     "Cymbal", "Open hat", "Closed hat" };
     constexpr const char* altNames[] { "", "", "Low conga", "Mid conga", "Hi conga", "Claves", "Maracas", "", "", "", "" };
     constexpr int notes[] { 36, 40, 45, 47, 50, 37, 39, 56, 51, 46, 42 };
+    constexpr int rd9Notes[] { 36, 38, 45, 47, 50, 37, 39, 51, 49, 46, 42 };
 
     bool hasTune (int v)  { return v <= DrumSynth::hiTom || v == DrumSynth::openHat || v == DrumSynth::closedHat; }
     // the Hybrid machine's knobs, as on its panel: Tune on the drums, ride and crash (and the hats, an addition); Decay on the
@@ -39,7 +40,10 @@ namespace
 //==============================================================================
 juce::String DrumSynth::voiceId (int v)    { return ids[juce::jlimit (0, numVoices - 1, v)]; }
 bool DrumSynth::hasAltSound (int v) noexcept { return v >= lowTom && v <= clap; }
-int DrumSynth::midiNote (int v) noexcept   { return notes[juce::jlimit (0, numVoices - 1, v)]; }
+int DrumSynth::midiNote (int v, bool rd9) noexcept
+{
+    return (rd9 ? rd9Notes : notes)[juce::jlimit (0, numVoices - 1, v)];
+}
 
 juce::String DrumSynth::voiceName (int v, bool alt)
 {
@@ -47,10 +51,11 @@ juce::String DrumSynth::voiceName (int v, bool alt)
     return alt && hasAltSound (v) ? altNames[v] : names[v];
 }
 
-int DrumSynth::voiceForNote (int note) noexcept
+int DrumSynth::voiceForNote (int note, bool rd9) noexcept
 {
+    const auto& map = rd9 ? rd9Notes : notes;
     for (int v = 0; v < numVoices; ++v)
-        if (notes[v] == note) return v;
+        if (map[v] == note) return v;
     return -1;
 }
 
@@ -123,6 +128,7 @@ void DrumSynth::addParameters (Layout& l)
     addPct (l, hybridParamId (kick, "attack"), "Hybrid Kick Attack", 0, 50);
     addPct (l, hybridParamId (snare, "tone"), "Hybrid Snare Tone", 0, 50);
     addPct (l, hybridParamId (snare, "snappy"), "Hybrid Snare Snappy", 0, 50);
+    addBool (l, "drum_rd9_midi_map", "RD-9 MIDI Map", false);
 }
 
 void DrumSynth::attach (juce::AudioProcessorValueTreeState& s)
@@ -148,6 +154,7 @@ void DrumSynth::attach (juce::AudioProcessorValueTreeState& s)
     p.fltCutoff = s.getRawParameterValue ("drum_flt_cutoff");
     p.fltReso = s.getRawParameterValue ("drum_flt_reso");
     p.hybrid = s.getRawParameterValue ("drum_hybrid");
+    p.rd9MidiMap = s.getRawParameterValue ("drum_rd9_midi_map");
     for (int v = 0; v < numVoices; ++v)
     {
         p.hLevel[v] = s.getRawParameterValue (hybridParamId (v, "level"));

@@ -47,10 +47,14 @@ public:
     static juce::String voiceName (int voice, bool alt = false);
     /** Does this voice have a second sound on a switch? */
     static bool hasAltSound (int voice) noexcept;
-    /** The RD-8's MIDI note map (kick 36, snare 40 ...). */
-    static int midiNote (int voice) noexcept;
+    /** Default note for a voice in the shared SliceLab map or the RD-9 map. */
+    static int midiNote (int voice, bool rd9 = false) noexcept;
     /** Voice for a mapped MIDI note, -1 = none. */
-    static int voiceForNote (int note) noexcept;
+    static int voiceForNote (int note, bool rd9 = false) noexcept;
+    bool usesRd9MidiMap() const noexcept
+    {
+        return isHybrid() && p.rd9MidiMap != nullptr && p.rd9MidiMap->load() > 0.5f;
+    }
     /** Is the voice's switch on its second sound right now? (Never on the Hybrid machine.) */
     bool isAlt (int voice) const noexcept;
     /** The filter cutoff from the sequencer's automation (Hz), or -1 to follow the knob. Audio thread. */
@@ -137,6 +141,7 @@ private:
         std::atomic<float>* wdAttack {}, * wdSustain {}, * fltOn {}, * fltHp {}, * fltCutoff {}, * fltReso {};
         // the Hybrid machine
         std::atomic<float>* hybrid {};
+        std::atomic<float>* rd9MidiMap {};
         std::atomic<float>* hLevel[numVoices] {};
         std::atomic<float>* hTune[numVoices] {};
         std::atomic<float>* hDecay[numVoices] {};

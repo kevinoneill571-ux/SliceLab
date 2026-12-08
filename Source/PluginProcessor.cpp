@@ -377,7 +377,7 @@ void SliceLabProcessor::handleMidi (const juce::MidiMessage& m)
         {
             if (m.isNoteOn())
             {
-                const int v = ownChannel ? DrumSynth::voiceForNote (note) : note - getRootNote();
+                const int v = ownChannel ? DrumSynth::voiceForNote (note, drums.usesRd9MidiMap()) : note - getRootNote();
                 if (v >= 0 && v < DrumSynth::numVoices)
                 {
                     drums.trigger (v, m.getVelocity() >= 110);

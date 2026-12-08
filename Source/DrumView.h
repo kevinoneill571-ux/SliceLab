@@ -132,6 +132,7 @@ private:
     ParamToggle fltAuto { s, "drum_flt_auto", "Auto" };
     float lastCutoff = -1.0f;   // to see the knob move (recording / ending automation)
     ParamChoice machine { s, "drum_hybrid", { "Analog", "Hybrid" } };
+    ParamChoice midiMap { s, "drum_rd9_midi_map", { "SliceLab MIDI", "RD-9 MIDI" } };
     bool shownHybrid = false;
     ParamChoice fltType;
     GrooveControls groove;
