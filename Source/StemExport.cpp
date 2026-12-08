@@ -68,15 +68,18 @@ bool usesStem (const Settings& s, int stem)
     return true;
 }
 
-std::vector<int> patternStems (const SliceLabProcessor& p, int pattern, bool drumsPerVoice)
+namespace
 {
-    std::vector<int> out;
-    const auto& pat = p.getSequencer().patterns[(size_t) juce::jlimit (0, seq::kNumPatterns - 1, pattern)];
+    /** Stems the lanes of a pattern play (only `row`'s lanes when given). */
+    void addPatternStems (const SliceLabProcessor& p, const seq::Pattern& pat, const seq::SongRow* row,
+                          bool drumsPerVoice, std::vector<int>& out)
+    {
     bool anySolo = false;
     for (const auto& l : pat.lanes) anySolo = anySolo || (l.isSound() && l.solo);
     for (const auto& l : pat.lanes)
     {
         if (! l.isSound() || l.mute || (anySolo && ! l.solo)) continue;
+        if (row != nullptr && ! row->owns (l)) continue;
         const int len = juce::jlimit (1, seq::kMaxSteps, l.lengthIn (pat.length));
         bool hasSteps = false;
         for (int i = 0; i < len; ++i) hasSteps = hasSteps || l.steps[(size_t) i].on;
@@ -86,8 +89,33 @@ std::vector<int> patternStems (const SliceLabProcessor& p, int pattern, bool dru
                                          : (int) SliceLabProcessor::stemDrums);
         else if (l.kind == seq::LaneKind::chop)
             out.push_back (SliceLabProcessor::stemSampler);
+        else if (l.kind == seq::LaneKind::bass)
+            out.push_back (SliceLabProcessor::stemBass);
         else if (const int t = p.trackIndexForUid (l.trackUid); t >= 0 && t < SliceLabProcessor::kMaxTracks)
             out.push_back (SliceLabProcessor::stemTrack0 + t);
+    }
+    }
+}
+
+std::vector<int> patternStems (const SliceLabProcessor& p, int pattern, bool drumsPerVoice)
+{
+    std::vector<int> out;
+    addPatternStems (p, p.getSequencer().patterns[(size_t) juce::jlimit (0, seq::kNumPatterns - 1, pattern)], nullptr, drumsPerVoice, out);
+    sortStems (out);
+    return out;
+}
+
+std::vector<int> songStems (const SliceLabProcessor& p, bool drumsPerVoice)
+{
+    std::vector<int> out;
+    const auto& sq = p.getSequencer();
+    bool anySolo = false;
+    for (const auto& r : sq.song.rows) anySolo = anySolo || r.solo;
+    for (const auto& r : sq.song.rows)
+    {
+        if (r.mute || (anySolo && ! r.solo)) continue;
+        for (const auto& b : r.blocks)
+            addPatternStems (p, sq.patterns[(size_t) juce::jlimit (0, seq::kNumPatterns - 1, b.pattern)], &r, drumsPerVoice, out);
     }
     sortStems (out);
     return out;
@@ -134,6 +162,124 @@ std::unique_ptr<juce::AudioFormatWriter> createWavWriter (const juce::File& file
 }
 
 //==============================================================================
+namespace
+{
+    /** The Grid page's song, written straight to the files as it renders (a song can be long).
+        Each stem's file starts at bar 1 and every file is the same length: the song plus the
+        tails that ring past its end. */
+    Result renderSong (SliceLabProcessor& p, const Settings& s, const std::array<juce::String, mixIndex + 1>& names,
+                       std::atomic<float>* progress, std::atomic<bool>* cancel)
+    {
+        Result r;
+        const double sr = juce::jlimit (8000.0, 384000.0, s.sampleRate);
+        const double bpm = juce::jlimit (20.0, 999.0, s.bpm);
+        const int block = 512;
+        const int bars = p.getSequencer().song.lengthBars();
+        if (bars <= 0)
+        {
+            r.error = "Nothing to export: the song on the Grid page is empty.";
+            return r;
+        }
+
+        std::vector<int> wanted;
+        for (int k = 0; k <= mixIndex; ++k)
+            if (usesStem (s, k)) wanted.push_back (k);
+        sortStems (wanted);
+
+        r.folder = newFolder (s.folder, "Song - " + juce::String (bars) + (bars == 1 ? " bar - " : " bars - ") + bpmText (bpm), r.error);
+        if (r.error.isNotEmpty()) return r;
+
+        RenderHead head;
+        head.bpm = bpm;
+        p.setPlayHead (&head);
+
+        const int64_t len = (int64_t) std::llround (bars * seq::kBeatsPerBar * 60.0 / bpm * sr);
+        const int64_t total = len + (int64_t) (sr * 10.0);
+        std::array<std::unique_ptr<juce::AudioFormatWriter>, mixIndex + 1> writers;
+        std::array<float, mixIndex + 1> peaks {};
+        juce::AudioBuffer<float> out (2, block), zeros (2, block);
+        zeros.clear();
+        juce::MidiBuffer none;
+        int64_t pos = 0, lastSound = len;
+
+        auto fail = [&] (const juce::String& why)
+        {
+            p.setPlayHead (nullptr);
+            for (auto& w : writers) w.reset();
+            r.folder.deleteRecursively();
+            r.files.clear();
+            r.error = why;
+            return r;
+        };
+
+        while (pos < total)
+        {
+            if (cancel != nullptr && cancel->load()) return fail ("Cancelled.");
+            const int n = (int) (pos < len ? juce::jmin ((int64_t) block, len - pos) : juce::jmin ((int64_t) block, total - pos));
+            head.playing = pos < len;
+            head.ppq = (double) pos * bpm / 60.0 / sr;
+            out.setSize (2, n, false, false, true);
+            out.clear();
+            p.processBlock (out, none);
+
+            const auto& st = p.getStemBlock();
+            bool sounding = false;
+            for (const int k : wanted)
+            {
+                const float* ch[2] { k == mixIndex ? out.getReadPointer (0) : st.getReadPointer (2 * k),
+                                     k == mixIndex ? out.getReadPointer (1) : st.getReadPointer (2 * k + 1) };
+                float pk = 0.0f;
+                for (auto* c : ch)
+                {
+                    const auto range = juce::FloatVectorOperations::findMinAndMax (c, n);
+                    pk = juce::jmax (pk, std::abs (range.getStart()), std::abs (range.getEnd()));
+                }
+                peaks[(size_t) k] = juce::jmax (peaks[(size_t) k], pk);
+                if (pk > 0.0f && writers[(size_t) k] == nullptr)
+                {
+                    // first sound: open its file and catch it up with silence from bar 1
+                    const auto tmp = r.folder.getChildFile ("~stem" + juce::String (k) + ".wav");
+                    writers[(size_t) k] = createWavWriter (tmp, sr, s.bitDepth, r.error);
+                    if (writers[(size_t) k] == nullptr) return fail (r.error);
+                    for (int64_t done = 0; done < pos; done += block)
+                        writers[(size_t) k]->writeFromAudioSampleBuffer (zeros, 0, (int) juce::jmin ((int64_t) block, pos - done));
+                }
+                if (auto* w = writers[(size_t) k].get())
+                    if (! w->writeFromFloatArrays (ch, 2, n)) return fail ("Couldn't write the stems (is the disk full?).");
+                if (pk > tailFloor && k != mixIndex) sounding = true;
+            }
+            pos += n;
+            if (pos > len)
+            {
+                if (sounding) lastSound = pos;
+                else if (pos - lastSound > (int64_t) (sr * 0.25)) break;
+            }
+            if (progress != nullptr) progress->store (0.95f * (float) juce::jmin (1.0, (double) pos / ((double) len + sr)));
+        }
+        p.setPlayHead (nullptr);
+
+        int order = 0;
+        for (const int k : wanted)
+        {
+            if (writers[(size_t) k] == nullptr) continue;
+            writers[(size_t) k].reset();   // closes the file
+            const auto tmp = r.folder.getChildFile ("~stem" + juce::String (k) + ".wav");
+            if (peaks[(size_t) k] < silent) { tmp.deleteFile(); continue; }
+            if (s.bitDepth == 24 && peaks[(size_t) k] > 1.0f) r.clipped = true;
+            const auto file = r.folder.getChildFile (fileNameFor (k == mixIndex ? 0 : ++order, names[(size_t) k]));
+            if (! tmp.moveFileTo (file)) return fail ("Couldn't name " + file.getFileName() + ".");
+            r.files.add (file);
+        }
+        if (r.files.isEmpty())
+        {
+            r.folder.deleteRecursively();
+            r.error = "Nothing to export: the song made no sound.";
+        }
+        if (progress != nullptr) progress->store (1.0f);
+        return r;
+    }
+}
+
 Result renderPattern (SliceLabProcessor& p, const Settings& s, const std::array<juce::String, mixIndex + 1>& names,
                       std::atomic<float>* progress, std::atomic<bool>* cancel)
 {
@@ -149,6 +295,8 @@ Result renderPattern (SliceLabProcessor& p, const Settings& s, const std::array<
     p.prepareToPlay (sr, block);
     p.setStemTap (true, block);
     p.getSequencerUnlocked().current = juce::jlimit (0, seq::kNumPatterns - 1, s.pattern);
+    p.editSequencer ([song = s.song] (seq::Sequencer& q) { q.songMode = song; q.song.loop = false; });
+    if (s.song) return renderSong (p, s, names, progress, cancel);
     RenderHead head;
     head.bpm = bpm;
     p.setPlayHead (&head);

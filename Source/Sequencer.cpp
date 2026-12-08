@@ -59,6 +59,207 @@ namespace
     }
 }
 
+//==============================================================================
+bool SongRow::owns (const Lane& l) const noexcept
+{
+    switch (kind)
+    {
+        case RowKind::drums: return l.kind == LaneKind::drum;
+        case RowKind::chops: return l.kind == LaneKind::chop;
+        case RowKind::bass:  return l.kind == LaneKind::bass;
+        case RowKind::track: return l.kind == LaneKind::trackPad && l.trackUid == trackUid;
+    }
+    return false;
+}
+
+int SongRow::blockAt (int bar) const noexcept
+{
+    for (int i = 0; i < (int) blocks.size(); ++i)
+        if (bar >= blocks[(size_t) i].start && bar < blocks[(size_t) i].end()) return i;
+    return -1;
+}
+
+bool SongRow::fits (int start, int bars, int ignore) const noexcept
+{
+    if (start < 0 || bars < 1 || start + bars > kMaxSongBars) return false;
+    for (int i = 0; i < (int) blocks.size(); ++i)
+        if (i != ignore && start < blocks[(size_t) i].end() && blocks[(size_t) i].start < start + bars) return false;
+    return true;
+}
+
+int Song::lengthBars() const noexcept
+{
+    int n = 0;
+    for (const auto& r : rows)
+        for (const auto& b : r.blocks) n = juce::jmax (n, b.end());
+    return n;
+}
+
+int patternBars (const Pattern& p) noexcept
+{
+    const double beats = juce::jlimit (1, kMaxSteps, p.length) * stepBeats (p.stepSize);
+    return juce::jmax (1, (int) std::ceil (beats / kBeatsPerBar - 1.0e-9));
+}
+
+bool patternHasRow (const Pattern& p, const SongRow& row) noexcept
+{
+    for (const auto& l : p.lanes)
+        if (row.owns (l))
+            for (const auto& st : l.steps)
+                if (st.on) return true;
+    return false;
+}
+
+bool Sequencer::syncRows (const std::function<bool (int)>& trackExists, const std::vector<int>& trackUidsInOrder)
+{
+    bool changed = false;
+    for (int i = (int) song.rows.size(); --i >= 0;)
+        if (song.rows[(size_t) i].kind == RowKind::track && ! trackExists (song.rows[(size_t) i].trackUid))
+        {
+            song.rows.erase (song.rows.begin() + i);
+            changed = true;
+        }
+
+    auto ensure = [&] (RowKind k, int uid)
+    {
+        for (const auto& r : song.rows) if (r.sameAs (k, uid)) return;
+        SongRow probe;
+        probe.kind = k;
+        probe.trackUid = uid;
+        for (const auto& p : patterns)
+            if (patternHasRow (p, probe))
+            {
+                song.rows.push_back (probe);
+                changed = true;
+                return;
+            }
+    };
+    ensure (RowKind::drums, 0);
+    ensure (RowKind::chops, 0);
+    ensure (RowKind::bass, 0);
+    for (const int uid : trackUidsInOrder) ensure (RowKind::track, uid);
+    return changed;
+}
+
+void Sequencer::applyRecordedHit (const RecordedHit& h)
+{
+    auto& pat = pattern();
+    const double sb = stepBeats (pat.stepSize);
+    const int len = juce::jlimit (1, kMaxSteps, pat.length);
+
+    if (h.kind == LaneKind::bass && h.off)
+    {
+        if (held.note != h.note) return;
+        const int ties = juce::jlimit (1, kMaxTies, (int) std::lround ((h.beat - held.beat) / sb));
+        for (auto& l : pat.lanes)
+            if (l.kind == LaneKind::bass)
+            {
+                auto& st = l.steps[(size_t) held.step];
+                if (st.on && st.note == h.note) st.ties = (uint8_t) ties;
+                break;
+            }
+        held = {};
+        return;
+    }
+
+    const int64_t n = (int64_t) std::llround (h.beat / sb);
+    const int step = (int) (((n % len) + len) % len);
+
+    Lane* lane = nullptr;
+    for (auto& l : pat.lanes)
+        if (l.kind == h.kind && (h.kind == LaneKind::bass || (l.index == h.index && (h.kind != LaneKind::trackPad || l.trackUid == h.trackUid))))
+        {
+            lane = &l;
+            break;
+        }
+    if (lane == nullptr)
+    {
+        if (pat.lanes.size() >= (size_t) kMaxLanes) return;
+        Lane l;
+        l.kind = h.kind;
+        l.index = h.kind == LaneKind::bass ? 0 : h.index;
+        l.trackUid = h.trackUid;
+        pat.lanes.push_back (l);
+        lane = &pat.lanes.back();
+    }
+    const int laneLen = juce::jlimit (1, kMaxSteps, lane->lengthIn (len));
+    auto& st = lane->steps[(size_t) (step % laneLen)];
+    st.on = true;
+    if (h.kind == LaneKind::bass)
+    {
+        st.note = (uint8_t) juce::jlimit (0, 127, h.note);
+        st.ties = 1;
+        held = { h.note, step % laneLen, h.beat };
+    }
+}
+
+//==============================================================================
+void Sequencer::emit (const Pattern& pat, int patIndex, const SongRow* row, double origin, double lo, double hi,
+                      double w0, int sampleBase, double bps, int numSamples, double bpm, Event* out, int maxEvents, int& count)
+{
+    if (hi <= lo) return;
+    const double sb = stepBeats (pat.stepSize);
+    const int patLen = juce::jlimit (1, kMaxSteps, pat.length);
+    const double swingOff = (2.0 * juce::jlimit (25, 75, swing.load()) / 100.0 - 1.0) * sb;
+    const double flamBeats = juce::jlimit (0, 24, flam.load()) * 0.002 * bpm / 60.0;
+    const int chance = juce::jlimit (0, 100, probability.load());
+
+    bool anySolo = false;
+    const Lane* accentLane = nullptr;
+    for (const auto& l : pat.lanes)
+    {
+        if (l.isSound()) anySolo = anySolo || l.solo;
+        else if (accentLane == nullptr && ! l.mute) accentLane = &l;
+    }
+
+    const int64_t firstN = juce::jmax ((int64_t) 0, (int64_t) std::floor ((lo - origin) / sb) - 1);
+    const int64_t lastN = (int64_t) std::floor ((hi - origin) / sb) + 1;
+
+    for (int64_t n = firstN; n <= lastN; ++n)
+    {
+        bool accent = false;
+        if (accentLane != nullptr)
+        {
+            const int len = juce::jlimit (1, kMaxSteps, accentLane->lengthIn (patLen));
+            accent = accentLane->steps[(size_t) (n % len)].on;
+        }
+        const double base = origin + (double) n * sb + ((n & 1) != 0 ? swingOff : 0.0);
+
+        for (int li = 0; li < (int) pat.lanes.size(); ++li)
+        {
+            const auto& lane = pat.lanes[(size_t) li];
+            if (! lane.isSound() || lane.mute || (anySolo && ! lane.solo)) continue;
+            if (row != nullptr && ! row->owns (lane)) continue;
+            const int len = juce::jlimit (1, kMaxSteps, lane.lengthIn (patLen));
+            const auto& st = lane.steps[(size_t) (n % len)];
+            if (! st.on) continue;
+            if (st.prob && (int) (hashStep (patIndex * kMaxLanes + li, n, salt) % 100u) >= chance) continue;
+
+            const bool bassLane = lane.kind == LaneKind::bass;
+            const int reps = bassLane ? 1 : juce::jmax (1, (int) st.repeat);
+            const double sub = sb / reps;
+            const double holdBeats = bassLane ? juce::jlimit (1, kMaxTies, (int) st.ties) * sb * 0.95 : 0.9 * sub;
+            auto hit = [&] (double t, float level)
+            {
+                if (t < lo || t >= hi || count >= maxEvents) return;
+                Event& e = out[count++];
+                e = Event{};
+                e.offset = juce::jlimit (0, numSamples - 1, sampleBase + (int) ((t - w0) / bps));
+                e.lane = li;
+                e.kind = lane.kind;
+                e.index = lane.index;
+                e.trackUid = lane.trackUid;
+                e.note = st.note;
+                e.accent = accent;
+                e.level = level;
+                e.lengthSamples = juce::jmax (1, (int) (holdBeats / bps));
+            };
+            for (int r = 0; r < reps; ++r) hit (base + r * sub, 1.0f);
+            if (st.flam && flamBeats > 0.0 && ! bassLane) hit (base - flamBeats, 0.5f);
+        }
+    }
+}
+
 int Sequencer::process (int numSamples, double sr, double bpm, bool hostPlaying, double hostPpq,
                         Event* out, int maxEvents)
 {
@@ -74,7 +275,11 @@ int Sequencer::process (int numSamples, double sr, double bpm, bool hostPlaying,
     }
     else if (internalPlay.load (std::memory_order_relaxed))
     {
-        if (restartRequested.exchange (false)) { internalPpq = 0.0; ++salt; }
+        if (restartRequested.exchange (false))
+        {
+            internalPpq = playsSong() && song.loop ? song.loopStart * kBeatsPerBar : 0.0;
+            ++salt;
+        }
         start = internalPpq;
         hostDriven.store (false, std::memory_order_relaxed);
     }
@@ -82,74 +287,74 @@ int Sequencer::process (int numSamples, double sr, double bpm, bool hostPlaying,
     {
         running.store (false, std::memory_order_relaxed);
         shownStep.store (-1, std::memory_order_relaxed);
+        songBeat.store (-1.0, std::memory_order_relaxed);
         return 0;
     }
     running.store (true, std::memory_order_relaxed);
 
     if (! (bpm > 0.0)) bpm = 120.0;
     if (! (sr > 0.0)) sr = 44100.0;
-    const double beatsPerSample = bpm / 60.0 / sr;
-    const double end = start + numSamples * beatsPerSample;
-    if (! hostPlaying) internalPpq = end;
+    const double bps = bpm / 60.0 / sr;
+    double end = start + numSamples * bps;
+    blockStart = start;
+    blockBeatsPerSample = bps;
 
-    const auto& pat = pattern();
-    const double sb = stepBeats (pat.stepSize);
-    const int patLen = juce::jlimit (1, kMaxSteps, pat.length);
-    const double swingOff = (2.0 * juce::jlimit (25, 75, swing.load()) / 100.0 - 1.0) * sb;
-    const double flamBeats = juce::jlimit (0, 24, flam.load()) * 0.002 * bpm / 60.0;
-    const int chance = juce::jlimit (0, 100, probability.load());
-
-    shownStep.store (juce::jmax (0, (int) std::floor (start / sb)), std::memory_order_relaxed);
-
-    bool anySolo = false;
-    const Lane* accentLane = nullptr;
-    for (const auto& l : pat.lanes)
+    if (! playsSong())
     {
-        if (l.isSound()) anySolo = anySolo || l.solo;
-        else if (accentLane == nullptr && ! l.mute) accentLane = &l;
+        if (! hostPlaying) internalPpq = end;
+        songBeat.store (-1.0, std::memory_order_relaxed);
+        const auto& pat = pattern();
+        shownStep.store (juce::jmax (0, (int) std::floor (start / stepBeats (pat.stepSize))), std::memory_order_relaxed);
+        emit (pat, current.load(), nullptr, 0.0, start, end, start, 0, bps, numSamples, bpm, out, maxEvents, count);
+        return count;
     }
 
-    const int64_t firstN = juce::jmax ((int64_t) 0, (int64_t) std::floor (start / sb) - 1);
-    const int64_t lastN = (int64_t) std::floor (end / sb) + 1;
-
-    for (int64_t n = firstN; n <= lastN; ++n)
+    // the song: when SliceLab plays it by itself, the loop wraps it and it stops at the end
+    const double songEnd = song.lengthBars() * kBeatsPerBar;
+    const int loopA = juce::jlimit (0, kMaxSongBars - 1, song.loopStart);
+    const int loopB = juce::jlimit (loopA, kMaxSongBars - 1, song.loopEnd);
+    const double l0 = loopA * kBeatsPerBar, l1 = (loopB + 1) * kBeatsPerBar;
+    const bool wrap = ! hostPlaying && song.loop;
+    if (wrap && (start >= l1 || start < l0)) { start = l0; end = start + numSamples * bps; }
+    if (! hostPlaying && ! song.loop && start >= songEnd)
     {
-        bool accent = false;
-        if (accentLane != nullptr)
-        {
-            const int len = juce::jlimit (1, kMaxSteps, accentLane->lengthIn (patLen));
-            accent = accentLane->steps[(size_t) (n % len)].on;
-        }
-        const double base = (double) n * sb + ((n & 1) != 0 ? swingOff : 0.0);
+        stop();
+        songBeat.store (-1.0, std::memory_order_relaxed);
+        return 0;
+    }
+    songBeat.store (start, std::memory_order_relaxed);
+    shownStep.store (-1, std::memory_order_relaxed);
 
-        for (int li = 0; li < (int) pat.lanes.size(); ++li)
+    auto playWindow = [&] (double a, double b, int sampleBase)
+    {
+        bool anySolo = false;
+        for (const auto& r : song.rows) anySolo = anySolo || r.solo;
+        for (const auto& r : song.rows)
         {
-            const auto& lane = pat.lanes[(size_t) li];
-            if (! lane.isSound() || lane.mute || (anySolo && ! lane.solo)) continue;
-            const int len = juce::jlimit (1, kMaxSteps, lane.lengthIn (patLen));
-            const auto& st = lane.steps[(size_t) (n % len)];
-            if (! st.on) continue;
-            if (st.prob && (int) (hashStep (li, n, salt) % 100u) >= chance) continue;
-
-            const int reps = juce::jmax (1, (int) st.repeat);
-            const double sub = sb / reps;
-            auto hit = [&] (double t, float level)
+            if (r.mute || (anySolo && ! r.solo)) continue;
+            for (const auto& bk : r.blocks)
             {
-                if (t < start || t >= end || count >= maxEvents) return;
-                Event& e = out[count++];
-                e = Event{};
-                e.offset = juce::jlimit (0, numSamples - 1, (int) ((t - start) / beatsPerSample));
-                e.lane = li;
-                e.kind = lane.kind;
-                e.index = lane.index;
-                e.trackUid = lane.trackUid;
-                e.accent = accent;
-                e.level = level;
-                e.lengthSamples = juce::jmax (1, (int) (0.9 * sub / beatsPerSample));
-            };
-            for (int r = 0; r < reps; ++r) hit (base + r * sub, 1.0f);
-            if (st.flam && flamBeats > 0.0) hit (base - flamBeats, 0.5f);
+                const double bs = bk.start * kBeatsPerBar, be = bk.end() * kBeatsPerBar;
+                if (be <= a || bs >= b) continue;
+                const int pi = juce::jlimit (0, kNumPatterns - 1, bk.pattern);
+                emit (patterns[(size_t) pi], pi, &r, bs, juce::jmax (a, bs), juce::jmin (b, be), a, sampleBase,
+                      bps, numSamples, bpm, out, maxEvents, count);
+            }
         }
+    };
+
+    if (wrap && end > l1)
+    {
+        const int split = juce::jlimit (0, numSamples, (int) std::ceil ((l1 - start) / bps));
+        playWindow (start, l1, 0);
+        const double restStart = l0;
+        playWindow (restStart, restStart + (numSamples - split) * bps, split);
+        internalPpq = restStart + (numSamples - split) * bps;
+    }
+    else
+    {
+        playWindow (start, end, 0);
+        if (! hostPlaying) internalPpq = end;
     }
     return count;
 }
@@ -215,10 +420,43 @@ juce::ValueTree Sequencer::toTree (const std::function<int (int)>& uidToIndex) c
             if (l.mute) lt.setProperty ("mute", true, nullptr);
             if (l.solo) lt.setProperty ("solo", true, nullptr);
             lt.setProperty ("steps", encodeSteps (l), nullptr);
+            if (l.kind == LaneKind::bass)
+            {
+                juce::StringArray notes;   // "step:note:ties" for each note
+                for (int i = 0; i < kMaxSteps; ++i)
+                    if (l.steps[(size_t) i].on)
+                        notes.add (juce::String (i) + ":" + juce::String ((int) l.steps[(size_t) i].note) + ":" + juce::String ((int) l.steps[(size_t) i].ties));
+                lt.setProperty ("notes", notes.joinIntoString (" "), nullptr);
+            }
             pt.appendChild (lt, nullptr);
         }
         t.appendChild (pt, nullptr);
     }
+
+    juce::ValueTree st ("SONG");
+    st.setProperty ("songMode", songMode.load(), nullptr);
+    st.setProperty ("loop", song.loop, nullptr);
+    st.setProperty ("loopStart", song.loopStart, nullptr);
+    st.setProperty ("loopEnd", song.loopEnd, nullptr);
+    for (const auto& r : song.rows)
+    {
+        juce::ValueTree rt ("ROW");
+        rt.setProperty ("kind", (int) r.kind, nullptr);
+        if (r.kind == RowKind::track)
+        {
+            const int ti = uidToIndex (r.trackUid);
+            if (ti < 0) continue;
+            rt.setProperty ("track", ti, nullptr);
+        }
+        if (r.mute) rt.setProperty ("mute", true, nullptr);
+        if (r.solo) rt.setProperty ("solo", true, nullptr);
+        juce::StringArray blocks;   // "pattern:start:bars"
+        for (const auto& b : r.blocks)
+            blocks.add (juce::String (b.pattern) + ":" + juce::String (b.start) + ":" + juce::String (b.bars));
+        rt.setProperty ("blocks", blocks.joinIntoString (" "), nullptr);
+        st.appendChild (rt, nullptr);
+    }
+    t.appendChild (st, nullptr);
     return t;
 }
 
@@ -226,6 +464,10 @@ void Sequencer::fromTree (const juce::ValueTree& t, const std::function<int (int
 {
     stop();
     for (auto& p : patterns) { p = Pattern{}; p.lanes = defaultLanes(); }
+    song = Song{};
+    songMode = false;
+    recording = false;
+    held = {};
     current = 0;
     swing = 50;
     probability = 50;
@@ -240,6 +482,38 @@ void Sequencer::fromTree (const juce::ValueTree& t, const std::function<int (int
     int pi = 0;
     for (const auto& pt : t)
     {
+        if (pt.hasType ("SONG"))
+        {
+            songMode = (bool) pt.getProperty ("songMode", false);
+            song.loop = pt.getProperty ("loop", false);
+            song.loopStart = juce::jlimit (0, kMaxSongBars - 1, (int) pt.getProperty ("loopStart", 0));
+            song.loopEnd = juce::jlimit (song.loopStart, kMaxSongBars - 1, (int) pt.getProperty ("loopEnd", 3));
+            for (const auto& rt : pt)
+            {
+                SongRow r;
+                r.kind = (RowKind) juce::jlimit (0, 3, (int) rt.getProperty ("kind", 0));
+                if (r.kind == RowKind::track)
+                {
+                    r.trackUid = indexToUid ((int) rt.getProperty ("track", -1));
+                    if (r.trackUid <= 0) continue;
+                }
+                bool dup = false;
+                for (const auto& o : song.rows) dup = dup || o.sameAs (r.kind, r.trackUid);
+                if (dup) continue;
+                r.mute = rt.getProperty ("mute", false);
+                r.solo = rt.getProperty ("solo", false);
+                for (const auto& tok : juce::StringArray::fromTokens (rt.getProperty ("blocks").toString(), " ", {}))
+                {
+                    const auto parts = juce::StringArray::fromTokens (tok, ":", {});
+                    if (parts.size() != 3) continue;
+                    Block b { juce::jlimit (0, kNumPatterns - 1, parts[0].getIntValue()),
+                              parts[1].getIntValue(), juce::jlimit (1, kMaxSongBars, parts[2].getIntValue()) };
+                    if (r.fits (b.start, b.bars)) r.blocks.push_back (b);
+                }
+                song.rows.push_back (std::move (r));
+            }
+            continue;
+        }
         if (! pt.hasType ("PATTERN") || pi >= kNumPatterns) continue;
         auto& p = patterns[(size_t) pi++];
         p.length = juce::jlimit (1, kMaxSteps, (int) pt.getProperty ("length", 16));
@@ -249,7 +523,7 @@ void Sequencer::fromTree (const juce::ValueTree& t, const std::function<int (int
         {
             if (p.lanes.size() >= (size_t) kMaxLanes) break;
             Lane l;
-            l.kind = (LaneKind) juce::jlimit (0, 3, (int) lt.getProperty ("kind", 1));
+            l.kind = (LaneKind) juce::jlimit (0, kNumLaneKinds - 1, (int) lt.getProperty ("kind", 1));
             l.index = juce::jlimit (0, 127, (int) lt.getProperty ("index", 0));
             if (l.kind == LaneKind::drum) l.index = juce::jmin (l.index, 10);
             if (l.kind == LaneKind::trackPad)
@@ -261,6 +535,18 @@ void Sequencer::fromTree (const juce::ValueTree& t, const std::function<int (int
             l.mute = lt.getProperty ("mute", false);
             l.solo = lt.getProperty ("solo", false);
             decodeSteps (l, lt.getProperty ("steps").toString());
+            if (l.kind == LaneKind::bass)
+            {
+                l.index = 0;
+                for (const auto& tok : juce::StringArray::fromTokens (lt.getProperty ("notes").toString(), " ", {}))
+                {
+                    const auto parts = juce::StringArray::fromTokens (tok, ":", {});
+                    const int i = parts[0].getIntValue();
+                    if (parts.size() != 3 || i < 0 || i >= kMaxSteps) continue;
+                    l.steps[(size_t) i].note = (uint8_t) juce::jlimit (0, 127, parts[1].getIntValue());
+                    l.steps[(size_t) i].ties = (uint8_t) juce::jlimit (1, kMaxTies, parts[2].getIntValue());
+                }
+            }
             p.lanes.push_back (l);
         }
     }

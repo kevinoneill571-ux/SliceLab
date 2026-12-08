@@ -316,12 +316,16 @@ public:
     // Sequencer (Drums and Sequencer pages). The message thread changes it only through
     // editSequencer, which holds the lock the audio thread plays it under.
     static constexpr int kSeqPage = 5;
+    /** The Grid page: the song, one row per instrument. */
+    static constexpr int kGridPage = 6;
     /** Voices the sequencer starts use this channel (past MIDI's 16) so their note-offs stay apart. */
     static constexpr int kSeqChannel = 17;
     const seq::Sequencer& getSequencer() const noexcept { return sequencer; }
     seq::Sequencer& getSequencerUnlocked() noexcept { return sequencer; }   // atomics only (transport, groove)
     void editSequencer (const std::function<void (seq::Sequencer&)>& fn);
     int getSequencerVersion() const noexcept { return seqVersion.load(); }
+    /** Writes what Rec caught into the pattern (the processor's timer does this every 20 ms). */
+    void drainRecordedHits();
     /** Track index for a uid, -1 = gone. */
     int trackIndexForUid (int uid) const noexcept;
 
@@ -517,6 +521,12 @@ private:
     std::atomic<StemCapture*> capture { nullptr };
     std::atomic<double> lastHostBpm { 120.0 };
     void fireSequencerEvent (const seq::Event&);
+    /** Rec: queues a hit for the message thread to write into the pattern (audio thread). */
+    void recordHit (seq::LaneKind, int index, int trackUid, int note = 0, bool off = false);
+    static constexpr int kBassSource = -50;                // pendingOffs for sequencer bass notes
+    juce::AbstractFifo recFifo { 512 };
+    std::array<seq::RecordedHit, 512> recHits;
+    int midiOffset = 0;                                    // sample of the MIDI event being handled
     std::array<std::array<uint8_t, 128>, 17> bassMap {};   // per channel and key: bass note + 1 it started (0 = none)
     std::atomic<int> bassNoteShown { -1 }, bassUiEvent { 0 };
     juce::AudioFormatManager formatManager;

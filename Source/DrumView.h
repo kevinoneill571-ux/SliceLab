@@ -13,6 +13,8 @@ namespace seq_ui
     juce::String laneName (const SliceLabProcessor&, const seq::Lane&);
     /** Pad names as on the pads: A01 .. H16. */
     juce::String padName (int pad);
+    /** Note names as Live shows them (36 = C1). */
+    juce::String noteName (int note);
 }
 
 /** Header strip of the Drums and Sequencer pages: the pattern (arrows, menu) and Play. */
@@ -30,7 +32,7 @@ private:
     void showPatternMenu();
     SliceLabProcessor& proc;
     juce::TextButton prev { juce::String::fromUTF8 ("\xe2\x97\x80") }, next { juce::String::fromUTF8 ("\xe2\x96\xb6") },
-                     patternBox, play { "Play" };
+                     patternBox, rec { "Rec" }, play { "Play" };
     bool lastRunning = false, lastHost = false;
 };
 
@@ -63,9 +65,15 @@ public:
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
     void tick();
 
 private:
+    const seq::Lane* bassLane() const;
+    void setBassNote (int step, int note);
+    int pitchStep = -1, pitchStart = 36;
+    bool pitchMoved = false;
     int cellAt (juce::Point<int>) const;
     juce::Rectangle<float> cellBounds (int i) const;
     void edit (int step, bool first);

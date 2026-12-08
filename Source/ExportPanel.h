@@ -44,6 +44,7 @@ private:
 
     void timerCallback() override;
     bool recordMode() const { return mode.getSelected() == 1; }
+    bool songChosen() const { return juce::roundToInt (pattern.getValue()) == 0; }
     void rebuildList();
     void updateModeControls();
     void setDefaultBars();

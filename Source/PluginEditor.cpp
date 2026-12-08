@@ -5,7 +5,7 @@ using namespace slicelab;
 SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
     : AudioProcessorEditor (p), proc (p),
       wave (p), tuneStrip (p), chopPanel (p, wave), trimPanel (p, wave), slicePanel (p), processPanel (p, wave), trackWave (p), trackPanel (p),
-      library (p), samplerScreen (p), samplerPanel (p), bassView (p), drumView (p), seqView (p),
+      library (p), samplerScreen (p), samplerPanel (p), bassView (p), drumView (p), seqView (p), gridView (p),
       transport (p), pads (p)
 {
     setLookAndFeel (&lnf);
@@ -93,6 +93,12 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
     addChildComponent (drumView);
     addChildComponent (drumView.channel);
     addChildComponent (seqView);
+    addChildComponent (gridView);
+    gridView.onOpenPattern = [this] (int pattern)
+    {
+        proc.editSequencer ([pattern] (seq::Sequencer& s) { s.current = juce::jlimit (0, seq::kNumPatterns - 1, pattern); });
+        setViewMode (SliceLabProcessor::kSeqPage);
+    };
     addChildComponent (transport);
     bassView.onStatus = [this] (const juce::String& s, bool err)
     {
@@ -285,6 +291,7 @@ void SliceLabEditor::resized()
     bassView.setBounds (s);
     drumView.setBounds (s);
     seqView.setBounds (s);
+    gridView.setBounds (s);
     barArea = s.removeFromBottom (46);
     panelArea = s.removeFromBottom (132);
     trackWave.setBounds (s);
@@ -297,10 +304,17 @@ void SliceLabEditor::resized()
 
     // header
     auto h = headerArea.reduced (10, 7);
-    viewSwitch.setBounds (h.removeFromLeft (440).reduced (0, 4));
+    viewSwitch.setBounds (h.removeFromLeft (500).reduced (0, 4));
     h.removeFromLeft (10);
     exportButton.setBounds (h.removeFromRight (76).reduced (0, 7));
     h.removeFromRight (10);
+    if (gridMode())
+    {
+        master.setBounds (h.removeFromRight (104));
+        h.removeFromRight (10);
+        statusLabel.setBounds (h);
+        return;
+    }
     if (drumMode() || seqMode())
     {
         master.setBounds (h.removeFromRight (104));
@@ -388,8 +402,10 @@ void SliceLabEditor::resized()
 void SliceLabEditor::setViewMode (int mode)
 {
     stopPlayButton();
-    proc.viewMode = juce::jlimit (0, (int) SliceLabProcessor::kSeqPage, mode);
-    const bool ed = editMode(), tr = tracksMode(), sm = samplerMode(), bm = bassMode(), dm = drumMode(), qm = seqMode();
+    proc.viewMode = juce::jlimit (0, (int) SliceLabProcessor::kGridPage, mode);
+    const bool ed = editMode(), tr = tracksMode(), sm = samplerMode(), bm = bassMode(), dm = drumMode(), qm = seqMode(), gm = gridMode();
+    // the Grid page plays the song; the Drums and Sequencer pages play the pattern you're editing
+    if (gm || dm || qm) proc.getSequencerUnlocked().songMode = gm;
     const bool full = fullPage();
     viewSwitch.setSelected (proc.viewMode);
 
@@ -415,11 +431,13 @@ void SliceLabEditor::setViewMode (int mode)
     drumView.setVisible (dm);
     drumView.channel.setVisible (dm);
     seqView.setVisible (qm);
+    gridView.setVisible (gm);
     transport.setVisible (dm || qm);
     pads.setVisible (! full);
     if (bm) bassView.refresh();
     if (dm) drumView.refresh();
     if (qm) seqView.refresh();
+    if (gm) { gridView.refresh(); gridView.grabKeyboardFocus(); }
     if (dm || qm) transport.refresh();
 
     if (ed)
@@ -704,6 +722,7 @@ void SliceLabEditor::timerCallback()
     if (bassMode()) bassView.tick();
     else if (drumMode()) { drumView.tick(); transport.tick(); }
     else if (seqMode()) { seqView.tick(); transport.tick(); }
+    else if (gridMode()) gridView.tick();
     else if (tracksMode()) trackWave.repaint();
     else if (samplerMode())
     {
