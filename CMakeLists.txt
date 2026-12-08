@@ -47,7 +47,8 @@ set(SLICELAB_ALL_SOURCES
     Source/Sequencer.cpp
     Source/DrumView.cpp
     Source/StemExport.cpp
-    Source/ExportPanel.cpp)
+    Source/ExportPanel.cpp
+    Source/GridView.cpp)
 
 target_sources(SliceLab PRIVATE ${SLICELAB_ALL_SOURCES})
 

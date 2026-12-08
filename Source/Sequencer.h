@@ -24,13 +24,18 @@ namespace seq
     {
         bool on = false, prob = false, flam = false;
         uint8_t repeat = 1;          // 1, 2, 4 or 8 hits in the step
+        uint8_t note = 36;           // bass lanes: the MIDI note (36 = C1 in Live)
+        uint8_t ties = 1;            // bass lanes: how many steps the note lasts (1..16)
         bool operator== (const Step& o) const noexcept
         {
-            return on == o.on && prob == o.prob && flam == o.flam && repeat == o.repeat;
+            return on == o.on && prob == o.prob && flam == o.flam && repeat == o.repeat
+                && note == o.note && ties == o.ties;
         }
     };
 
-    enum class LaneKind { accent = 0, drum = 1, chop = 2, trackPad = 3 };
+    enum class LaneKind { accent = 0, drum = 1, chop = 2, trackPad = 3, bass = 4 };
+    constexpr int kNumLaneKinds = 5;
+    constexpr int kMaxTies = 16;
 
     constexpr int kMaxSteps = 64;
     constexpr int kNumPatterns = 16;
@@ -61,6 +66,63 @@ namespace seq
         std::vector<Lane> lanes;
     };
 
+    //==============================================================================
+    /** The Grid page's song. Each row is one instrument: the drums, the chops of the program on
+        screen, the bass or one track. A block on a row plays that row's lanes of one pattern, from
+        its start bar for its length (the pattern repeats to fill it). 4 beats to the bar. */
+    enum class RowKind { drums = 0, chops = 1, bass = 2, track = 3 };
+
+    struct Block
+    {
+        int pattern = 0;
+        int start = 0;               // bar, from 0
+        int bars = 1;
+        int end() const noexcept { return start + bars; }
+    };
+
+    struct SongRow
+    {
+        RowKind kind = RowKind::drums;
+        int trackUid = 0;            // track rows
+        std::vector<Block> blocks;
+        bool mute = false, solo = false;
+
+        bool owns (const Lane&) const noexcept;
+        bool sameAs (RowKind k, int uid) const noexcept { return kind == k && (k != RowKind::track || trackUid == uid); }
+        /** The block covering `bar`, or -1. */
+        int blockAt (int bar) const noexcept;
+        bool fits (int start, int bars, int ignore = -1) const noexcept;
+    };
+
+    struct Song
+    {
+        std::vector<SongRow> rows;
+        int loopStart = 0, loopEnd = 3;   // bars, inclusive
+        bool loop = false;
+
+        /** Bars up to the end of the last block. */
+        int lengthBars() const noexcept;
+        bool empty() const noexcept { return lengthBars() == 0; }
+    };
+
+    constexpr double kBeatsPerBar = 4.0;
+    constexpr int kMaxSongBars = 999;
+
+    /** How many bars a pattern takes (at least 1). */
+    int patternBars (const Pattern&) noexcept;
+    /** Does this pattern have any steps for this row's instrument? */
+    bool patternHasRow (const Pattern&, const SongRow&) noexcept;
+
+    /** A hit on a pad or key while recording, for the message thread to write into the pattern. */
+    struct RecordedHit
+    {
+        LaneKind kind = LaneKind::drum;
+        int index = 0, trackUid = 0;
+        int note = 0;                // bass
+        bool off = false;            // bass note-off
+        double beat = 0.0;           // sequencer position when it was played
+    };
+
     /** A hit for the processor to play. */
     struct Event
     {
@@ -70,7 +132,8 @@ namespace seq
         int index = 0, trackUid = 0;
         bool accent = false;
         float level = 1.0f;          // 1 = full, lower for flam grace hits
-        int lengthSamples = 0;       // for chops and pads: when to let go
+        int lengthSamples = 0;       // for chops, pads and bass notes: when to let go
+        int note = 0;                // bass
     };
 
     /** The patterns and the engine that plays them. */
@@ -84,6 +147,24 @@ namespace seq
         std::atomic<int> swing { 50 };         // 50 = straight, 25..75
         std::atomic<int> probability { 50 };   // % chance for steps flagged Prob
         std::atomic<int> flam { 8 };           // grace-hit spacing, 0..24 (x 2 ms)
+
+        /** The Grid page's arrangement. With songMode on (and something in the song) it plays
+            instead of the pattern on screen. */
+        Song song;
+        std::atomic<bool> songMode { false };
+        /** Rec on the Drums / Sequencer pages: hits on pads and keys go into the pattern. */
+        std::atomic<bool> recording { false };
+
+        bool playsSong() const noexcept { return songMode.load (std::memory_order_relaxed) && ! song.empty(); }
+        /** Where the song is, in beats (-1 = stopped), for the Grid page's playhead. */
+        double getSongBeat() const noexcept { return songBeat.load (std::memory_order_relaxed); }
+        /** The beat at a sample of the block being played (for recording). */
+        double beatAt (int sampleOffset) const noexcept { return blockStart + sampleOffset * blockBeatsPerSample; }
+        /** Adds rows for instruments that have steps and aren't in the song yet (in the order they
+            first appear), and removes rows of tracks that are gone. Returns true if it changed. */
+        bool syncRows (const std::function<bool (int)>& trackExists, const std::vector<int>& trackUidsInOrder);
+        /** Writes a recorded hit into the pattern on screen (quantised to its nearest step). */
+        void applyRecordedHit (const RecordedHit&);
 
         Pattern& pattern() noexcept { return patterns[(size_t) juce::jlimit (0, kNumPatterns - 1, current.load())]; }
         const Pattern& pattern() const noexcept { return patterns[(size_t) juce::jlimit (0, kNumPatterns - 1, current.load())]; }
@@ -117,6 +198,14 @@ namespace seq
         static void decodeSteps (Lane&, const juce::String&);
 
     private:
+        /** Hits of `pat` (only `row`'s lanes; nullptr = all) between beats [lo, hi), with the
+            pattern's step 0 at `origin`. Beat `w0` is sample `sampleBase`. */
+        void emit (const Pattern& pat, int patIndex, const SongRow* row, double origin, double lo, double hi,
+                   double w0, int sampleBase, double beatsPerSample, int numSamples, double bpm, Event* out, int maxEvents, int& count);
+        std::atomic<double> songBeat { -1.0 };
+        double blockStart = 0.0, blockBeatsPerSample = 0.0;
+        struct HeldNote { int note = -1; int step = 0; double beat = 0.0; };
+        HeldNote held;
         std::atomic<bool> internalPlay { false }, restartRequested { false };
         std::atomic<bool> running { false }, hostDriven { false };
         std::atomic<int> shownStep { -1 };

@@ -29,6 +29,7 @@ juce::String seq_ui::laneName (const SliceLabProcessor& p, const seq::Lane& l)
         case seq::LaneKind::accent: return "Accent";
         case seq::LaneKind::drum:   return DrumSynth::voiceName (l.index, p.isDrumAlt (l.index));
         case seq::LaneKind::chop:   return "Chop " + juce::String (l.index + 1);
+        case seq::LaneKind::bass:   return "Bass";
         case seq::LaneKind::trackPad:
         {
             const int t = p.trackIndexForUid (l.trackUid);
@@ -37,6 +38,12 @@ juce::String seq_ui::laneName (const SliceLabProcessor& p, const seq::Lane& l)
         }
     }
     return {};
+}
+
+juce::String seq_ui::noteName (int n)
+{
+    static const char* names[] { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+    return juce::String (names[((n % 12) + 12) % 12]) + juce::String (n / 12 - 2);   // as Live names them: 36 = C1
 }
 
 namespace
@@ -58,7 +65,25 @@ namespace
             return;
         }
         if (laneIndex < 0 || laneIndex >= (int) pat.lanes.size()) return;
-        auto& st = pat.lanes[(size_t) laneIndex].steps[(size_t) step];
+        auto& lane = pat.lanes[(size_t) laneIndex];
+        auto& st = lane.steps[(size_t) step];
+        if (lane.kind == seq::LaneKind::bass)
+        {
+            // bass: a new note takes the pitch of the note before it; Repeat sets its length
+            if (! st.on && (paintOn || mode == EditMode::repeat))
+            {
+                st.note = 36;
+                for (int i = step; --i >= 0;)
+                    if (lane.steps[(size_t) i].on) { st.note = lane.steps[(size_t) i].note; break; }
+                st.ties = 1;
+            }
+            if (mode == EditMode::repeat)
+            {
+                st.ties = (uint8_t) (st.on ? (st.ties >= seq::kMaxTies ? 1 : st.ties * 2) : 1);
+                st.on = true;
+                return;
+            }
+        }
         switch (mode)
         {
             case EditMode::steps:  st.on = paintOn; break;
@@ -111,7 +136,17 @@ SeqTransport::SeqTransport (SliceLabProcessor& p) : proc (p)
         s.setInternalPlay (! s.isInternalPlay());
         refresh();
     };
-    for (auto* b : { &prev, &next, &patternBox, &play }) addAndMakeVisible (b);
+    rec.setTooltip ("Rec: while the sequencer runs, what you play on the pads or keys goes into this pattern,\n"
+                    "on the nearest step (drums, chops, track pads and bass notes). Press Play (or play Live), then play.");
+    rec.setColour (juce::TextButton::buttonOnColourId, theme::red);
+    rec.setColour (juce::TextButton::textColourOnId, juce::Colours::white);
+    rec.onClick = [this]
+    {
+        auto& s = proc.getSequencerUnlocked();
+        s.recording = ! s.recording.load();
+        refresh();
+    };
+    for (auto* b : { &prev, &next, &patternBox, &rec, &play }) addAndMakeVisible (b);
     refresh();
 }
 
@@ -156,6 +191,7 @@ void SeqTransport::refresh()
     const bool host = s.isHostDriven() && s.isRunning();
     play.setToggleState (s.isRunning(), juce::dontSendNotification);
     play.setButtonText (host ? "Live" : s.isInternalPlay() ? "Stop" : "Play");
+    rec.setToggleState (s.recording.load(), juce::dontSendNotification);
     lastRunning = s.isRunning();
     lastHost = host;
 }
@@ -178,6 +214,8 @@ void SeqTransport::resized()
 {
     auto r = getLocalBounds();
     play.setBounds (r.removeFromRight (64).reduced (0, 6));
+    r.removeFromRight (6);
+    rec.setBounds (r.removeFromRight (50).reduced (0, 6));
     r.removeFromRight (8);
     prev.setBounds (r.removeFromLeft (30).reduced (0, 6));
     r.removeFromLeft (4);
@@ -263,6 +301,7 @@ void StepCells::paint (juce::Graphics& g)
     const int ai = seq_ui::findAccentLane (pat);
     const seq::Lane* acc = ai >= 0 ? &pat.lanes[(size_t) ai] : nullptr;
     const bool isAccentLane = lane != nullptr && ! lane->isSound();
+    const bool isBass = lane != nullptr && lane->kind == seq::LaneKind::bass;
     const int laneLen = lane != nullptr ? juce::jlimit (1, seq::kMaxSteps, lane->lengthIn (patLen)) : patLen;
     const int playStep = sq.getStep();
     const int playing = playStep >= 0 ? playStep % laneLen : -1;
@@ -278,6 +317,13 @@ void StepCells::paint (juce::Graphics& g)
 
         juce::Colour fill = ! inLane ? theme::bar : (i / 4) % 2 == 0 ? theme::control : theme::control.brighter (0.08f);
         if (inLane && st.on) fill = isAccentLane ? theme::orange : theme::red;
+        if (inLane && ! st.on && isBass)
+            for (int b = step; --b >= juce::jmax (0, step - seq::kMaxTies + 1);)
+                if (lane->steps[(size_t) b].on)
+                {
+                    if (step - b < lane->steps[(size_t) b].ties) fill = theme::red.withAlpha (0.4f);   // the note is still held
+                    break;
+                }
         g.setColour (fill);
         g.fillRoundedRectangle (r, 3.0f);
         g.setColour (theme::outline.withAlpha (inLane ? 1.0f : 0.4f));
@@ -295,9 +341,14 @@ void StepCells::paint (juce::Graphics& g)
             g.setColour (juce::Colours::white);
             g.setFont (theme::font (juce::jmin (13.0f, r.getHeight() * 0.38f), true));
             juce::String tags;
+            if (isBass)
+            {
+                g.drawText (seq_ui::noteName (st.note), r.reduced (2.0f), juce::Justification::centredTop, false);
+                if (st.ties > 1) tags << "L" << (int) st.ties;
+            }
             if (st.prob) tags << "%";
             if (st.flam) tags << "F";
-            if (st.repeat > 1) tags << "x" << (int) st.repeat;
+            if (st.repeat > 1 && ! isBass) tags << "x" << (int) st.repeat;
             if (tags.isNotEmpty())
                 g.drawText (tags, r.reduced (2.0f), juce::Justification::centredBottom, false);
         }
@@ -339,8 +390,28 @@ void StepCells::edit (int step, bool first)
     repaint();
 }
 
+const seq::Lane* StepCells::bassLane() const
+{
+    const auto& pat = proc.getSequencer().pattern();
+    const int li = laneOf ? laneOf (const_cast<seq::Pattern&> (pat), false) : -1;
+    if (li < 0 || li >= (int) pat.lanes.size() || pat.lanes[(size_t) li].kind != seq::LaneKind::bass) return nullptr;
+    return &pat.lanes[(size_t) li];
+}
+
+void StepCells::setBassNote (int step, int note)
+{
+    proc.editSequencer ([this, step, note] (seq::Sequencer& s)
+    {
+        auto& pat = s.pattern();
+        const int li = laneOf ? laneOf (pat, false) : -1;
+        if (li >= 0 && li < (int) pat.lanes.size()) pat.lanes[(size_t) li].steps[(size_t) step].note = (uint8_t) juce::jlimit (0, 127, note);
+    });
+    repaint();
+}
+
 void StepCells::mouseDown (const juce::MouseEvent& e)
 {
+    pitchStep = -1;
     lastCell = cellAt (e.getPosition());
     if (lastCell < 0) return;
     const auto& pat = proc.getSequencer().pattern();
@@ -349,11 +420,55 @@ void StepCells::mouseDown (const juce::MouseEvent& e)
     const int patLen = juce::jlimit (1, seq::kMaxSteps, pat.length);
     const int laneLen = li >= 0 ? pat.lanes[(size_t) li].lengthIn (patLen) : patLen;
     if (page * 16 + lastCell >= laneLen) return;
+    // bass: dragging a note up or down changes its pitch; a click without dragging removes it
+    if (const auto* b = bassLane(); b != nullptr && (mode ? mode() : EditMode::steps) == EditMode::steps
+                                    && b->steps[(size_t) (page * 16 + lastCell)].on)
+    {
+        pitchStep = page * 16 + lastCell;
+        pitchStart = b->steps[(size_t) pitchStep].note;
+        pitchMoved = false;
+        return;
+    }
     edit (page * 16 + lastCell, true);
+}
+
+void StepCells::mouseUp (const juce::MouseEvent&)
+{
+    if (pitchStep >= 0 && ! pitchMoved)
+    {
+        paintValue = false;
+        const int st = pitchStep;
+        proc.editSequencer ([this, st] (seq::Sequencer& s)
+        {
+            auto& pat = s.pattern();
+            applyStepEdit (pat, laneOf ? laneOf (pat, true) : -1, st, EditMode::steps, false);
+        });
+        repaint();
+    }
+    pitchStep = -1;
+}
+
+void StepCells::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
+{
+    const auto* b = bassLane();
+    const int c = cellAt (e.getPosition());
+    if (b == nullptr || c < 0 || ! b->steps[(size_t) (page * 16 + c)].on || w.deltaY == 0.0f)
+    {
+        Component::mouseWheelMove (e, w);
+        return;
+    }
+    setBassNote (page * 16 + c, b->steps[(size_t) (page * 16 + c)].note + (w.deltaY > 0.0f ? 1 : -1));
 }
 
 void StepCells::mouseDrag (const juce::MouseEvent& e)
 {
+    if (pitchStep >= 0)
+    {
+        const int semis = -e.getDistanceFromDragStartY() / 6;
+        if (semis != 0) pitchMoved = true;
+        if (pitchMoved) setBassNote (pitchStep, pitchStart + semis);
+        return;
+    }
     const auto m = mode ? mode() : EditMode::steps;
     if (m != EditMode::steps && m != EditMode::accent) return;
     const int c = cellAt (e.getPosition());
@@ -778,6 +893,7 @@ void SequencerView::addSoundItems (juce::PopupMenu& m)
     for (int v = 0; v < DrumSynth::numVoices; ++v)
         drums.addItem (100 + v, DrumSynth::voiceName (v, proc.isDrumAlt (v)));
     m.addSubMenu ("Drums", drums);
+    m.addItem (50, "Bass (notes for the bass synth)");
 
     juce::PopupMenu chops;
     const int numChops = juce::jmin ((int) proc.getData().slices.size(), SliceLabProcessor::kMaxSlices);
@@ -809,6 +925,7 @@ void SequencerView::applySound (int lane, int id)
     }
     else if (id >= 1000) { proto.kind = seq::LaneKind::chop; proto.index = id - 1000; }
     else if (id >= 100)  { proto.kind = seq::LaneKind::drum; proto.index = id - 100; }
+    else if (id == 50)   { proto.kind = seq::LaneKind::bass; proto.index = 0; }
     else return;
 
     proc.editSequencer ([lane, proto] (seq::Sequencer& s)
@@ -843,7 +960,7 @@ void SequencerView::showLaneMenu (int lane)
     m.addItem (2, "Remove lane");
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (rows[(size_t) lane]->name), [this, lane] (int r)
     {
-        if (r >= 100) { applySound (lane, r); return; }
+        if (r >= 50) { applySound (lane, r); return; }
         if (r <= 0) return;
         proc.editSequencer ([lane, r] (seq::Sequencer& s)
         {

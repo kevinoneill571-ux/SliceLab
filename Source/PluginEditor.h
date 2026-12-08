@@ -11,6 +11,7 @@
 #include "BassView.h"
 #include "DrumView.h"
 #include "ExportPanel.h"
+#include "GridView.h"
 #include "Widgets.h"
 #include "Theme.h"
 
@@ -60,8 +61,9 @@ private:
     bool bassMode() const noexcept { return proc.viewMode == SliceLabProcessor::kBassPage; }
     bool drumMode() const noexcept { return proc.viewMode == SliceLabProcessor::kDrumPage; }
     bool seqMode() const noexcept { return proc.viewMode == SliceLabProcessor::kSeqPage; }
+    bool gridMode() const noexcept { return proc.viewMode == SliceLabProcessor::kGridPage; }
     /** Pages that fill the window (no pads on screen). */
-    bool fullPage() const noexcept { return bassMode() || drumMode() || seqMode(); }
+    bool fullPage() const noexcept { return bassMode() || drumMode() || seqMode() || gridMode(); }
     void gotoTrack (int index);
     void gotoProgram (int index);
     void programChanged();
@@ -77,7 +79,7 @@ private:
     juce::TooltipWindow tooltips { this, 700 };
 
     // header
-    SegmentedControl viewSwitch { { "Edit", "Tracks", "Sampler", "Bass", "Drums", "Sequencer" } };
+    SegmentedControl viewSwitch { { "Edit", "Tracks", "Sampler", "Bass", "Drums", "Sequencer", "Grid" } };
     SampleBox sampleBox;
     juce::TextButton prevArrow { juce::String::fromUTF8 ("\xe2\x97\x80") }, nextArrow { juce::String::fromUTF8 ("\xe2\x96\xb6") };
     juce::Label statusLabel;
@@ -102,6 +104,7 @@ private:
     BassView bassView;
     DrumView drumView;
     SequencerView seqView;
+    GridView gridView;
     SeqTransport transport;
     juce::TextButton libraryButton { "Library" };
 

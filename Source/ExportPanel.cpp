@@ -82,10 +82,10 @@ ExportPanel::ExportPanel (SliceLabProcessor& p) : proc (p)
     blurb.setColour (juce::Label::textColourId, theme::textDim);
     addAndMakeVisible (blurb);
 
-    juce::StringArray pats;
+    juce::StringArray pats { "Song" };
     for (int i = 1; i <= seq::kNumPatterns; ++i) pats.add (juce::String (i).paddedLeft ('0', 2));
     pattern.setChoices (pats);
-    pattern.setTooltip ("The sequencer pattern to render");
+    pattern.setTooltip ("Song: the whole song on the Grid page, one file per track. Or one sequencer pattern.");
     pattern.onChange = [this] { setDefaultBars(); rebuildList(); };
     bars.setRange (1, 64, 1);
     bars.setTooltip ("How many bars (of 4 beats) to render. Shorter patterns repeat to fill them.");
@@ -149,7 +149,8 @@ void ExportPanel::open()
 {
     const auto& pr = proc.exportPrefs;
     mode.setSelected (proc.stemRecording != nullptr ? 1 : juce::jlimit (0, 1, (int) pr.getProperty ("mode", 0)));
-    pattern.setValue (proc.getSequencer().current.load());
+    const auto& sq = proc.getSequencer();
+    pattern.setValue (sq.playsSong() ? 0 : sq.current.load() + 1);
     setDefaultBars();
     tempo.setValue (proc.getHostBpm());
     ends.setValue (juce::jlimit (0, 1, (int) pr.getProperty ("ends", 0)));
@@ -206,7 +207,19 @@ void ExportPanel::chooseFolder()
 
 void ExportPanel::setDefaultBars()
 {
-    const auto& pat = proc.getSequencer().patterns[(size_t) juce::roundToInt (pattern.getValue())];
+    const bool song = songChosen();
+    bars.setEnabled (! song);
+    ends.setEnabled (! song);
+    if (song)
+    {
+        bars.setRange (1, seq::kMaxSongBars, 1);
+        bars.setValue (juce::jmax (1, proc.getSequencer().song.lengthBars()));
+        ends.setValue (1);   // a song ends with its tails
+        return;
+    }
+    bars.setRange (1, 64, 1);
+    ends.setValue (juce::jlimit (0, 1, (int) proc.exportPrefs.getProperty ("ends", 0)));
+    const auto& pat = proc.getSequencer().patterns[(size_t) (juce::roundToInt (pattern.getValue()) - 1)];
     const double beats = pat.length * seq::stepBeats (pat.stepSize);
     bars.setValue (juce::jlimit (1, 64, (int) std::ceil (beats / 4.0 - 1.0e-9)));
 }
@@ -215,7 +228,7 @@ void ExportPanel::savePrefs()
 {
     auto& pr = proc.exportPrefs;
     pr.setProperty ("mode", mode.getSelected(), nullptr);
-    pr.setProperty ("ends", juce::roundToInt (ends.getValue()), nullptr);
+    if (! songChosen()) pr.setProperty ("ends", juce::roundToInt (ends.getValue()), nullptr);
     pr.setProperty ("drums", juce::roundToInt (drums.getValue()), nullptr);
     pr.setProperty ("rate", juce::roundToInt (rate.getValue()), nullptr);
     pr.setProperty ("depth", juce::roundToInt (depth.getValue()), nullptr);
@@ -226,7 +239,7 @@ void ExportPanel::updateModeControls()
 {
     const bool rec = recordMode();
     blurb.setText (rec ? "Records each sound while Live plays: arm it, then press play in Live. It stops when Live stops."
-                       : "Renders the sequencer pattern offline, in a few seconds. Live doesn't need to play.",
+                       : "Renders the song on the Grid page, or one pattern, offline. Live doesn't need to play.",
                    juce::dontSendNotification);
     for (auto* f : { &pattern, &bars, &tempo, &ends }) f->setVisible (! rec);
     rate.setEnabled (! rec);
@@ -241,7 +254,8 @@ void ExportPanel::rebuildList()
 {
     const bool perVoice = juce::roundToInt (drums.getValue()) == 0;
     auto list = recordMode() ? stems::liveStems (proc, perVoice)
-                             : stems::patternStems (proc, juce::roundToInt (pattern.getValue()), perVoice);
+              : songChosen() ? stems::songStems (proc, perVoice)
+                             : stems::patternStems (proc, juce::roundToInt (pattern.getValue()) - 1, perVoice);
     rows.clear();
     for (const int s : list)
     {
@@ -251,13 +265,16 @@ void ExportPanel::rebuildList()
         listContent.addAndMakeVisible (*row);
         rows.push_back (std::move (row));
     }
-    if (! recordMode())
+    if (! recordMode() && std::find (list.begin(), list.end(), (int) SliceLabProcessor::stemBass) == list.end())
     {
-        auto row = std::make_unique<StemRow> (SliceLabProcessor::stemBass, "Bass", "Played from Live's MIDI: use Record from Live", false);
+        auto row = std::make_unique<StemRow> (SliceLabProcessor::stemBass, "Bass",
+                                              "No bass notes here: add a Bass lane on the Sequencer page, or use Record from Live", false);
         listContent.addAndMakeVisible (*row);
         rows.push_back (std::move (row));
     }
-    emptyNote.setText (recordMode() ? juce::String() : "This pattern has no steps yet: add some on the Drums or Sequencer page.",
+    emptyNote.setText (recordMode() ? juce::String()
+                       : songChosen() ? "The song is empty: place patterns on the Grid page."
+                                      : "This pattern has no steps yet: add some on the Drums or Sequencer page.",
                        juce::dontSendNotification);
     emptyNote.setVisible (list.empty() && ! recordMode());
     resized();
@@ -266,7 +283,8 @@ void ExportPanel::rebuildList()
 stems::Settings ExportPanel::makeSettings() const
 {
     stems::Settings s;
-    s.pattern = juce::roundToInt (pattern.getValue());
+    s.song = songChosen();
+    s.pattern = juce::jmax (0, juce::roundToInt (pattern.getValue()) - 1);
     s.bars = juce::roundToInt (bars.getValue());
     s.bpm = tempo.getValue();
     s.loopReady = juce::roundToInt (ends.getValue()) == 0;

@@ -1,0 +1,114 @@
+#pragma once
+
+#include "PluginProcessor.h"
+#include "Theme.h"
+
+/** The Grid page: the song. One row per instrument (the drums, the chops of the program on screen,
+    the bass and each track), in the order they were made, with track 1 at the top. A row shows the
+    pattern blocks it plays along a bar grid. Each row's drop-down picks one of that instrument's
+    patterns; click an empty bar on the row to place it, drag blocks to move them. Drag across the
+    bar numbers to set the loop range. */
+class GridView : public juce::Component,
+                 private juce::ScrollBar::Listener
+{
+public:
+    explicit GridView (SliceLabProcessor&);
+    ~GridView() override;
+
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    bool keyPressed (const juce::KeyPress&) override;
+    void tick();
+    void refresh();
+
+    /** Double-clicking a block opens its pattern on the Sequencer page. */
+    std::function<void (int pattern)> onOpenPattern;
+
+    // for tests
+    int numRows() const noexcept { return (int) rows.size(); }
+
+private:
+    struct RowInfo { juce::String name, source; juce::Colour colour; };
+    RowInfo infoFor (int row) const;
+    /** Patterns with steps for this row's instrument. */
+    std::vector<int> patternsFor (int row) const;
+
+    class TrackRow : public juce::Component
+    {
+    public:
+        TrackRow (GridView&, int row);
+        ~TrackRow() override;
+        void paint (juce::Graphics&) override;
+        void resized() override;
+        void update();
+        GridView& owner;
+        int row;
+        juce::ComboBox pattern;
+        juce::TextButton mute { "M" }, solo { "S" };
+    };
+
+    class Canvas : public juce::Component
+    {
+    public:
+        explicit Canvas (GridView& o) : owner (o) {}
+        void paint (juce::Graphics&) override;
+        void mouseDown (const juce::MouseEvent&) override;
+        void mouseDrag (const juce::MouseEvent&) override;
+        void mouseUp (const juce::MouseEvent&) override;
+        void mouseMove (const juce::MouseEvent&) override;
+        void mouseExit (const juce::MouseEvent&) override;
+        void mouseDoubleClick (const juce::MouseEvent&) override;
+        void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+        GridView& owner;
+    };
+
+    void rebuildRows();
+    void layoutRows();
+    void scrollBarMoved (juce::ScrollBar*, double) override;
+    void updateScrollBar();
+    void setHint (const juce::String&);
+    void zoom (float factor);
+
+    // geometry (canvas coordinates)
+    float barX (double bar) const noexcept { return (float) ((bar - firstBar) * barWidth); }
+    double barAt (float x) const noexcept { return firstBar + x / barWidth; }
+    int rowAt (float y) const noexcept;
+    float rowY (int row) const noexcept { return (float) (rulerHeight + row * rowHeight); }
+
+    // editing (message thread, through editSequencer)
+    void place (int row, int bar);
+    void moveSelected (int row, int toBar);
+    void deleteSelected();
+    void copySelected();
+    void pasteAt (int row, int bar);
+    void setLoop (int a, int b);
+
+    SliceLabProcessor& proc;
+    std::unique_ptr<juce::LookAndFeel> comboLook;   // before the rows that use it
+    juce::Component trackColumn;
+    Canvas canvas { *this };
+    juce::ScrollBar hscroll { false };
+    std::vector<std::unique_ptr<TrackRow>> rows;
+    std::vector<int> chosen;                  // pattern picked in each row's drop-down
+    juce::TextButton loopBtn { "Loop" }, playBtn { "Play" }, msBtn { "Mute / Solo" }, copyBtn { "Copy" },
+                     pasteBtn { "Paste" }, deleteBtn { "Delete" }, zoomOut { juce::String::fromUTF8 ("Zoom \xe2\x88\x92") }, zoomIn { "Zoom +" };
+    juce::Label hint, emptyNote;
+
+    juce::Rectangle<int> columnHeader, softKeys;
+    double firstBar = 0.0;                    // scroll position, in bars
+    double barWidth = 64.0;                   // zoom, in pixels
+    bool showMuteSolo = false, pasting = false;
+    int selRow = -1, selBlock = -1;
+    struct Clip { int row = -1, pattern = 0, bars = 1; } clip;
+    int ghostBar = -1;
+    // gestures
+    enum class Drag { none, loop, move } drag = Drag::none;
+    int loopAnchor = 0, dragOffset = 0;
+    int lastVersion = -1, lastDataVersion = -1;
+    double lastBeat = -2.0;
+    bool lastRunning = false, lastHost = false;
+
+    static constexpr int rulerHeight = 28, rowHeight = 46, columnWidth = 210, msExtra = 48;
+    friend class Canvas;
+    friend class TrackRow;
+};

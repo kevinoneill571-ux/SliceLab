@@ -2110,6 +2110,15 @@ int main()
                 chop.index = 0;
                 chop.steps[0].on = chop.steps[9].on = true;
                 l.push_back (chop);
+                seq::Lane bassLane;
+                bassLane.kind = seq::LaneKind::bass;
+                for (auto [st, n, t] : { std::tuple { 0, 36, 3 }, { 4, 43, 1 }, { 6, 41, 2 }, { 10, 36, 4 } })
+                {
+                    bassLane.steps[(size_t) st].on = true;
+                    bassLane.steps[(size_t) st].note = (uint8_t) n;
+                    bassLane.steps[(size_t) st].ties = (uint8_t) t;
+                }
+                l.push_back (bassLane);
                 s.swing = 58;
             });
             sp.viewMode = SliceLabProcessor::kDrumPage;
@@ -2138,6 +2147,138 @@ int main()
             snap ("_export");
             ed->setSize (1000, 800);
             snap ("_export_small");
+
+            // the Grid page with a song
+            sp.editSequencer ([] (seq::Sequencer& s)
+            {
+                auto& p2 = s.patterns[1];
+                for (auto& ln : p2.lanes) ln.clear();
+                for (int st = 0; st < 16; st += 4) p2.lanes[1].steps[(size_t) st].on = true;
+                for (int st = 0; st < 16; st += 2) p2.lanes[11].steps[(size_t) st].on = true;
+                p2.lanes[2].steps[4].on = p2.lanes[2].steps[12].on = true;
+                s.syncRows ([] (int) { return true; }, {});
+                for (auto& r : s.song.rows)
+                {
+                    if (r.kind == seq::RowKind::drums)
+                        for (int b = 0; b < 12; ++b) r.blocks.push_back ({ b < 2 ? 1 : 0, b, 1 });
+                    if (r.kind == seq::RowKind::chops) r.blocks = { { 0, 0, 1 }, { 0, 4, 1 }, { 0, 5, 1 }, { 0, 8, 1 } };
+                    if (r.kind == seq::RowKind::bass) r.blocks = { { 0, 2, 1 }, { 0, 3, 1 }, { 0, 6, 1 }, { 0, 7, 1 }, { 0, 8, 1 }, { 0, 9, 1 } };
+                }
+                s.song.loop = true;
+                s.song.loopStart = 4;
+                s.song.loopEnd = 7;
+            });
+            sp.viewMode = SliceLabProcessor::kGridPage;
+            ed.reset (sp.createEditor());
+            ed->setSize (1100, 880);
+            snap ("_grid");
+        }
+
+        // the Grid page's song: each row plays only its own instrument's lanes of a pattern
+        {
+            SliceLabProcessor p;
+            fresh (p);
+            TestHead head;
+            p.setPlayHead (&head);
+            p.editSequencer ([] (seq::Sequencer& s)
+            {
+                for (auto& pat : s.patterns) for (auto& l : pat.lanes) l.clear();
+                s.patterns[0].lanes[1].steps[0].on = true;        // pattern 1: one kick
+                seq::Lane b;
+                b.kind = seq::LaneKind::bass;
+                b.steps[0].on = true;
+                b.steps[0].note = 40;
+                b.steps[0].ties = 4;
+                s.patterns[0].lanes.push_back (b);                  // ... and a bass note
+                s.patterns[1].lanes[2].steps[0].on = true;        // pattern 2: one snare
+            });
+            const auto& rows = p.getSequencer().song.rows;
+            CHECK (rows.size() == 2 && rows[0].kind == seq::RowKind::drums && rows[1].kind == seq::RowKind::bass,
+                   "instruments with steps get a row each, in order (" + std::to_string (rows.size()) + " rows)");
+            CHECK (! p.getSequencer().playsSong(), "an empty song plays nothing different: the pattern plays");
+
+            p.editSequencer ([] (seq::Sequencer& s)
+            {
+                s.song.rows[0].blocks = { { 0, 0, 1 }, { 1, 2, 1 } };   // drums: pattern 1 in bar 1, pattern 2 in bar 3
+                s.songMode = true;
+            });
+            CHECK (p.getSequencer().playsSong() && p.getSequencer().song.lengthBars() == 3, "a song of 3 bars");
+            const int barLen = (int) std::lround (4.0 * 60.0 / 120.0 * SR);
+            head.ppq = 0.0;
+            run (p, barLen / 512, nullptr, &head);
+            CHECK (hitsOf (p, DrumSynth::kick) == 1 && hitsOf (p, DrumSynth::snare) == 0 && p.getBassNote() < 0,
+                   "bar 1: the drums row plays pattern 1's kick, and not its bass (no bass block)");
+            run (p, 2 * barLen / 512 - barLen / 512, nullptr, &head);   // up to the start of bar 3
+            CHECK (hitsOf (p, DrumSynth::kick) == 1 && hitsOf (p, DrumSynth::snare) == 0, "bar 2: nothing placed, nothing plays");
+            run (p, barLen / 512, nullptr, &head);
+            CHECK (hitsOf (p, DrumSynth::kick) == 1 && hitsOf (p, DrumSynth::snare) == 1, "bar 3: pattern 2's snare");
+            CHECK (p.getSequencer().getSongBeat() > 8.0, "the playhead follows Live");
+
+            // the bass row plays the bass notes, for their length
+            p.editSequencer ([] (seq::Sequencer& s) { s.song.rows[1].blocks = { { 0, 0, 1 } }; s.song.rows[0].mute = true; });
+            head.ppq = 0.0;
+            run (p, 4, nullptr, &head);
+            CHECK (p.getBassNote() == 40 && hitsOf (p, DrumSynth::kick) == 1, "the bass row plays its note (E1); a muted row stays quiet");
+
+            // SliceLab playing by itself: the loop wraps, and without a loop it stops at the end
+            head.playing = false;
+            p.editSequencer ([] (seq::Sequencer& s)
+            {
+                s.song.rows[0].mute = false;
+                s.song.rows[1].blocks.clear();
+                s.song.loop = true;
+                s.song.loopStart = s.song.loopEnd = 2;
+            });
+            const int snares = hitsOf (p, DrumSynth::snare);
+            p.getSequencerUnlocked().setInternalPlay (true);
+            run (p, 3 * barLen / 512 - 1, nullptr, &head);   // just under 3 bars
+            CHECK (hitsOf (p, DrumSynth::snare) - snares == 3 && hitsOf (p, DrumSynth::kick) == 1,
+                   "Loop on bar 3 plays its snare every bar (" + std::to_string (hitsOf (p, DrumSynth::snare) - snares) + ")");
+            p.editSequencer ([] (seq::Sequencer& s) { s.song.loop = false; });
+            p.getSequencerUnlocked().setInternalPlay (false);
+            run (p, 2, nullptr, &head);
+            p.getSequencerUnlocked().setInternalPlay (true);
+            run (p, 4 * barLen / 512, nullptr, &head);
+            CHECK (! p.getSequencer().isRunning(), "without the loop, Play stops at the end of the song");
+
+            // saved with the set
+            juce::MemoryBlock mb;
+            p.getStateInformation (mb);
+            SliceLabProcessor q;
+            q.setStateInformation (mb.getData(), (int) mb.getSize());
+            const auto& qs = q.getSequencer();
+            CHECK (qs.song.rows.size() == 2 && qs.song.rows[0].blocks.size() == 2 && qs.song.rows[0].blocks[1].start == 2
+                     && qs.song.rows[0].blocks[1].pattern == 1 && qs.songMode.load(),
+                   "the song is saved with the set");
+            const auto& ql = qs.patterns[0].lanes.back();
+            CHECK (ql.kind == seq::LaneKind::bass && ql.steps[0].on && ql.steps[0].note == 40 && ql.steps[0].ties == 4,
+                   "bass notes are saved with the set (pitch and length)");
+        }
+
+        // Rec: hits on pads and keys go into the pattern, on the nearest step
+        {
+            SliceLabProcessor p;
+            fresh (p);
+            clearPattern (p);
+            p.getSequencerUnlocked().recording = true;
+            p.getSequencerUnlocked().setInternalPlay (true);
+            run (p, (int) std::lround (4.0 * stepLen / 512.0), nullptr);   // to step 5
+            p.drumUiHit (DrumSynth::snare);
+            p.bassUiNote (43, 0.8f);
+            run (p, (int) std::lround (2.0 * stepLen / 512.0), nullptr);   // hold it 2 steps
+            p.bassUiNote (43, 0.0f);
+            run (p, 1, nullptr);
+            p.drainRecordedHits();
+            const auto& pat = p.getSequencer().pattern();
+            const seq::Lane* bassRec = nullptr;
+            for (const auto& l : pat.lanes) if (l.kind == seq::LaneKind::bass) bassRec = &l;
+            CHECK (pat.lanes[(size_t) sdLane].steps[4].on, "a snare played on step 5 is recorded on step 5");
+            CHECK (bassRec != nullptr && bassRec->steps[4].on && bassRec->steps[4].note == 43 && bassRec->steps[4].ties == 2,
+                   "a bass note is recorded with its pitch and length (G1, 2 steps)");
+            const int snaresBefore = hitsOf (p, DrumSynth::snare);
+            p.getSequencerUnlocked().recording = false;
+            run (p, (int) std::lround (16.0 * stepLen / 512.0) + 1, nullptr);
+            CHECK (hitsOf (p, DrumSynth::snare) == snaresBefore + 1, "and plays back from the pattern");
         }
     }
 
@@ -2437,6 +2578,52 @@ int main()
                    "the kick sits where Live played it (" + std::to_string (kickAt - pad) + " samples in)");
             CHECK (bassB.getMagnitude (0, pad, 40 * 512) > 0.01f && kickB.getMagnitude (0, pad + 150 * 512, 50 * 512) < 1.0e-3f,
                    "the bass stem has the bass; the kick stem only the kick");
+        }
+        // the Grid page's song: one file per track, the whole song long
+        {
+            SliceLabProcessor sp;
+            prepare (sp, SR);
+            makeSet (sp);
+            sp.editSequencer ([] (seq::Sequencer& s)
+            {
+                for (auto& r : s.song.rows)
+                {
+                    if (r.kind == seq::RowKind::drums) r.blocks = { { 0, 0, 1 }, { 0, 3, 1 } };
+                    if (r.kind == seq::RowKind::chops) r.blocks = { { 0, 1, 1 } };
+                }
+                s.songMode = true;
+            });
+            const auto sl = stems::songStems (sp, false);
+            CHECK (sl.size() == 2 && sl[0] == SliceLabProcessor::stemDrums && sl[1] == SliceLabProcessor::stemSampler,
+                   "the song's stems: the drums and the chops (" + std::to_string (sl.size()) + ")");
+            std::array<juce::String, stems::mixIndex + 1> nm;
+            for (int k = 0; k <= stems::mixIndex; ++k) nm[(size_t) k] = sp.getStemName (k);
+            stems::Settings ss;
+            ss.song = true;
+            ss.bpm = 120.0;
+            ss.sampleRate = 48000.0;
+            ss.drumsPerVoice = false;
+            ss.mix = true;
+            ss.folder = tmp;
+            auto songCopy = sp.createRenderCopy();
+            const auto rs = stems::renderPattern (*songCopy, ss, nm);
+            CHECK (rs.error.isEmpty() && rs.files.size() == 3 && rs.folder.getFileName() == "Song - 4 bars - 120 BPM",
+                   "renders the song: drums, chops and the mix (" + std::to_string (rs.files.size()) + " files in "
+                     + rs.folder.getFileName().toStdString() + ") " + rs.error.toStdString());
+            if (! byName (rs.files, "Drums").existsAsFile() || ! byName (rs.files, "Keys").existsAsFile()) { CHECK (false, "song files missing"); }
+            else {
+            const auto drumsB = readWav (byName (rs.files, "Drums"));
+            const auto chopsB = readWav (byName (rs.files, "Keys"));
+            const int barS = 96000;                                   // 1 bar at 120 BPM, rendered at 48 kHz
+            CHECK (drumsB.getNumSamples() == chopsB.getNumSamples() && drumsB.getNumSamples() >= 4 * barS,
+                   "every file is the same length, at least the 4 bars (" + std::to_string (drumsB.getNumSamples()) + ")");
+            const int chopAt = firstAbove (chopsB, 1.0e-3f);
+            CHECK (std::abs (chopAt - (barS + 12000)) < 30,          // step 3 of bar 2
+                   "the chops start in bar 2, where their block is (" + std::to_string (chopAt - barS) + " samples into bar 2)");
+            CHECK (drumsB.getMagnitude (0, 2 * barS, barS / 2) < 1.0e-3f && drumsB.getMagnitude (0, 3 * barS, barS) > 0.01f,
+                   "the drums are quiet in bar 3 and play again in bar 4");
+            }
+            CHECK (! sp.getSequencer().song.loop && sp.getSequencer().playsSong(), "rendering doesn't change the set");
         }
         tmp.deleteRecursively();
     }

@@ -21,6 +21,7 @@ namespace stems
 
     struct Settings
     {
+        bool song = false;          // Render the Grid page's song instead of a pattern (bars and ends are ignored)
         int pattern = 0;            // Render pattern: which pattern (0..15)
         int bars = 4;               // 1..64
         double bpm = 120.0;
@@ -38,6 +39,8 @@ namespace stems
 
     /** Stems the pattern plays (Render pattern), in list order. Message thread. */
     std::vector<int> patternStems (const SliceLabProcessor&, int pattern, bool drumsPerVoice);
+    /** Stems the Grid page's song plays, in list order. */
+    std::vector<int> songStems (const SliceLabProcessor&, bool drumsPerVoice);
     /** Stems that could sound while recording from Live, in list order. */
     std::vector<int> liveStems (const SliceLabProcessor&, bool drumsPerVoice);
 

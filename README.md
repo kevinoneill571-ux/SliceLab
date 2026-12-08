@@ -179,7 +179,29 @@ A step sequencer runs across the whole plugin: it plays the drums, and also **ch
   its own length (Pat = the pattern's), so lanes of 3 or 5 steps loop against 16 for polyrhythms.
 - Chops and pads play like a pad hit and are let go near the end of the step (Note on slices stop there;
   One shot slices play out).
-- Not in this version: chaining patterns into songs, fills, live note repeat and recording knob moves.
+- **Bass lane**: **+ ADD LANE → Bass** gives the pattern its own bass notes, played by the Bass page's synth.
+  Each on-step shows its note (C1 ...) and length (L2 = two steps). Drag a step up or down (or use the mouse
+  wheel) to change its note; a click without dragging switches it off. In **Repeat** mode a click lengthens the note.
+- **Rec** (left of Play) records what you play into the pattern on screen: the pads, a MIDI keyboard, the drum
+  names and bass notes, each put on the nearest step. Bass notes keep the note and how long you held it.
+- Not in this version: fills, live note repeat and recording knob moves.
+
+## Grid (the song)
+The **GRID** page builds a song from your patterns, one row per instrument: the **drums**, the **chops** of the
+program on screen, the **bass**, and each **track**, in the order you made them (track 1 at the top). A row shows
+up as soon as one of the 16 patterns has steps for that instrument.
+
+- Each row has a colour, a number, its name and sound, and a **Pattern** drop-down listing the patterns that
+  play that instrument. Pick one, then **click an empty bar** on the row to place it. **Drag** a block to move it;
+  **double-click** it to open that pattern on the Sequencer page.
+- The bar numbers along the top are the **ruler**: drag across them to mark the loop. Grid lines show bars, beats
+  and (when zoomed in) 16ths.
+- Keys along the bottom: **Loop** (loop the marked bars), **Play** (plays the song when Live is stopped; when Live
+  plays, the song follows Live, bar 1 = bar 1), **Mute / Solo** (shows an M and S button on each row), **Copy** and
+  **Paste** (copy a block, then click free bars on the same row to drop copies; click Paste again or press Esc to
+  stop), **Delete** (or the Delete key) and **Zoom − / +**. ⌘C and ⌘V work too.
+- The Grid page plays the song; the Drums and Sequencer pages play the pattern on screen, as before.
+- To mix in Live, **EXPORT → Pattern: Song** renders the whole song with one stem per instrument (see below).
 
 ## Export stems (audio files for Live)
 **EXPORT** (top right, on every page) writes every sound as its own **WAV** file, to drop onto audio tracks in
@@ -187,7 +209,8 @@ Live. MIDI works as before; this is extra.
 
 - **Render pattern** renders a sequencer pattern offline in a few seconds, on a copy of SliceLab, so Live doesn't
   play and nothing you hear changes. Choose the **Pattern**, **Bars** (1-64; a shorter pattern repeats to fill
-  them) and **Tempo** (starts at Live's).
+  them) and **Tempo** (starts at Live's). **Song** (first in the Pattern list) renders the whole song from the
+  Grid page instead: every file starts on bar 1 and is the same length, so they line up in Live.
 - **Record from Live** records each sound while Live plays: click **Arm**, press play in Live, and it stops when
   Live stops (or click **Stop**). This catches everything Live's MIDI plays too, like the **bass**. The files are
   padded back to the bar line, so they start on a bar; the folder says which one ("Recording from bar 9").
@@ -293,10 +316,10 @@ ditto "$A/AU/SliceLab.component" ~/Library/Audio/Plug-Ins/Components/SliceLab.co
 - `Source/SampleModel.*`: slice and track data, slice remapping after edits, zero-crossing snap
 - `Source/BassSynth.*`: the Bass page's mono synth and its effects; `BassPresets.*`: factory and user presets
 - `Source/DrumSynth.*`: the Drums page's 11 voices (circuit models; the parts are listed in the code), accent and FX bus (Wave Designer, filter)
-- `Source/Sequencer.*`: patterns, lanes and steps, and the engine that plays them in time with Live
-- `Source/StemExport.*`: stem export (offline pattern render, recording from Live, WAV files); `ExportPanel.*`: its panel
+- `Source/Sequencer.*`: patterns, lanes and steps, the song (rows of pattern blocks), recording, and the engine that plays them in time with Live
+- `Source/StemExport.*`: stem export (offline pattern and song render, recording from Live, WAV files); `ExportPanel.*`: its panel
 - `Source/PluginProcessor.*`: 32-voice slice sampler, MIDI-channel routing to tracks, undo, state save/load, `.slicetrack` files
-- `Source/WaveformView.*`, `PadGrid.*`, `Panels.*` (CHOP / TRIM / PAD / PROCESS tabs), `SamplerView.*` (Sampler page), `BassView.*` (Bass page), `DrumView.*` (Drums and Sequencer pages), `TrackView.*` (tracks view waveform and panel), `TuneStrip.*` (key / tempo / pitch strip), `LibraryPanel.*` (sample library list), `Widgets.*` (MPC-style fields and buttons), `Theme.h`, `PluginEditor.*`: UI
+- `Source/WaveformView.*`, `PadGrid.*`, `Panels.*` (CHOP / TRIM / PAD / PROCESS tabs), `SamplerView.*` (Sampler page), `BassView.*` (Bass page), `DrumView.*` (Drums and Sequencer pages), `GridView.*` (Grid page), `TrackView.*` (tracks view waveform and panel), `TuneStrip.*` (key / tempo / pitch strip), `LibraryPanel.*` (sample library list), `Widgets.*` (MPC-style fields and buttons), `Theme.h`, `PluginEditor.*`: UI
 
 ## Licence
 SliceLab is free software under the GNU Affero General Public License v3 (see [LICENSE](LICENSE)). It is built with [JUCE](https://juce.com), used here under JUCE's AGPLv3 option.
