@@ -174,13 +174,15 @@ keep ringing between hits, as the circuit does, so fast repeats don't restart fr
   cymbal 51, cowbell 56. On the Drums page, the pads play them too: pad 1 is the kick, pad 2 the snare, and so on
   in the order on screen. A SliceLab track on the drum channel wins, as with the bass.
 - Every drum control is a plugin parameter, so Live can automate it.
-- **Checking the Analog drums against a real machine**: the hardware makes its sound with analog circuits (its
-  firmware only runs the sequencer), so the way to check the sound is to record it. `Calibration/kit` holds a
-  MIDI file per voice (8 normal hits, then 8 accented, a second apart) and `TAKES.md`, the list of 66 takes:
-  every voice with its knobs centred, then each of its knobs at 5 positions. Record the takes you can, name them
-  as listed, then run `build/SliceLabCalibrate_artefacts/Release/SliceLabCalibrate compare <folder>`. It renders
-  SliceLab at the same settings and writes `REPORT.md`: pitch, decay (to -20 dB), brightness, accent and level
-  for each take, with anything outside the tolerances marked. `SliceLabCalibrate kit <folder>` writes a fresh kit.
+- **Checking the drums against a real machine**: the hardware makes its sound with analog circuits (its
+  firmware only runs the sequencer), so the way to check the sound is to record it. `Calibration/kit` (the Analog
+  machine) and `Calibration/kit-hybrid` (the Hybrid machine) each hold a MIDI file per voice (8 normal hits, then
+  8 accented, a second apart) and `TAKES.md`, the list of takes: every voice with its knobs centred, then each of
+  the hardware's knobs at 5 positions (66 takes for Analog, 75 for Hybrid). Record the takes you can, name them as
+  listed, then run `build/SliceLabCalibrate_artefacts/Release/SliceLabCalibrate compare <folder> [analog|hybrid]`.
+  It renders SliceLab at the same settings and writes `REPORT.md`: pitch, decay (to -20 dB), brightness, accent
+  and level for each take, with anything outside the tolerances marked. `SliceLabCalibrate kit <folder> [analog|hybrid]`
+  writes a fresh kit.
 
 ## Sequencer
 A step sequencer runs across the whole plugin: it plays the drums, and also **chops** and **track pads**.
