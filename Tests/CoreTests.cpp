@@ -1809,6 +1809,38 @@ int main()
         }
 
         {
+            constexpr int noteOffset = 173;
+            struct Result { int kickHits; int snareHits; int onset; float peak; };
+            const auto playNote = [&] (int channel, int note, juce::uint8 velocity)
+            {
+                SliceLabProcessor p;
+                fresh (p);
+                p.drumChannel.store (4);
+                const auto audio = run (p, 20, [&] (int block, juce::MidiBuffer& midi)
+                {
+                    if (block == 0)
+                        midi.addEvent (juce::MidiMessage::noteOn (channel, note, velocity), noteOffset);
+                });
+                return Result { hitsOf (p, DrumSynth::kick), hitsOf (p, DrumSynth::snare),
+                                firstSound (audio), audio.getMagnitude (0, 0, audio.getNumSamples()) };
+            };
+
+            const auto rejected = playNote (1, 36, 100);
+            const auto normal = playNote (4, 36, 100);
+            const auto snare = playNote (4, 40, 100);
+            const auto accented = playNote (4, 36, 127);
+            CHECK (rejected.kickHits == 0 && rejected.snareHits == 0 && rejected.peak <= 0.0f,
+                   "a kick on the wrong MIDI channel leaves the drum engine silent");
+            CHECK (normal.kickHits == 1 && normal.snareHits == 0 && normal.onset == noteOffset,
+                   "an accepted MIDI note starts exactly one kick at its host sample offset");
+            CHECK (snare.kickHits == 0 && snare.snareHits == 1 && snare.onset >= noteOffset,
+                   "the snare control hits its own voice");
+            CHECK (accented.kickHits == 1 && accented.snareHits == 0 && accented.onset == noteOffset
+                       && accented.peak > normal.peak * 1.5f,
+                   "an accented kick preserves its sample offset and increases peak level");
+        }
+
+        {
             SliceLabProcessor p;
             fresh (p);
             CHECK (p.drumChannel.load() == 10 && p.apvts.getParameter ("drum_bd_decay") != nullptr && p.apvts.getParameter ("drum_flt_cutoff") != nullptr,
@@ -1894,6 +1926,32 @@ int main()
             run (p, 300, nullptr);
             CHECK (choked.getRMSLevel (0, 20 * 512, 20 * 512) < 0.2f * openAlone.getRMSLevel (0, 20 * 512, 20 * 512),
                    "the closed hat chokes the open hat");
+
+            // A closed hat can also interrupt the open hat while its trigger gate is high.
+            auto openStem = [&] (bool withChoke)
+            {
+                SliceLabProcessor hats;
+                fresh (hats);
+                hats.drumChannel.store (4);
+                hats.setStemTap (true, 512);
+                run (hats, 1, [=] (int, juce::MidiBuffer& m)
+                {
+                    m.addEvent (juce::MidiMessage::noteOn (4, 46, (juce::uint8) 100), 0);
+                    if (withChoke)
+                        m.addEvent (juce::MidiMessage::noteOn (4, 42, (juce::uint8) 100), 25);
+                });
+                juce::AudioBuffer<float> stem (1, 512);
+                stem.copyFrom (0, 0, hats.getStemBlock(),
+                               2 * (SliceLabProcessor::stemDrumVoice0 + DrumSynth::openHat), 0, 512);
+                return stem;
+            };
+            const auto ringingHat = openStem (false);
+            const auto interruptedHat = openStem (true);
+            CHECK (std::equal (ringingHat.getReadPointer (0), ringingHat.getReadPointer (0) + 25,
+                               interruptedHat.getReadPointer (0))
+                   && interruptedHat.getRMSLevel (0, 25, 19) < 0.95f * ringingHat.getRMSLevel (0, 25, 19)
+                   && interruptedHat.getRMSLevel (0, 250, 262) < 0.05f * ringingHat.getRMSLevel (0, 250, 262),
+                   "closed-hat MIDI starts choking the open stem before the open trigger gate falls");
 
             // alt sounds
             setParam (p, "drum_lt_alt", 1.0f);

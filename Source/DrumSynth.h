@@ -91,10 +91,15 @@ private:
         that stops the far side of the capacitor swinging below -0.6 V. */
     struct PulseIn
     {
-        double tau = 0.0, ratio = 1.0, vc = 0.0, k = 0.0, mean = 1.0;
+        double sampleOverTau = 0.0, ratio = 1.0, vc = 0.0, k = 0.0, mean = 1.0;
         bool clamp = false;
         void set (double tauSeconds, double divider, bool diode, double fs) noexcept;
         double step (double vTrig) noexcept;
+        // The fraction can extend past the sample. Integrate both sides if the gate falls within it.
+        double stepPulse (double vTrig, double highFraction) noexcept;
+
+    private:
+        double integrate (double vTrig, double decay, double average) noexcept;
     };
 
     struct VoiceState
@@ -111,6 +116,7 @@ private:
         double lp = 0.0;                   // kick: tone filter
         double lpA = 0.0, toneR = 0.0, decayR = 0.0, capScale = 1.0;
         double metalOut = 0.0;             // cymbal / hats: worked out at the metal section's rate
+        double metalGateSamples = 0.0;     // remaining trigger pulse at the metal section's rate
         // hats: their own copy of the six oscillators and the high band, so Tune can move them
         // (at 12 o'clock they run in step with the shared ones and sound the same)
         std::array<double, 6> ph {};

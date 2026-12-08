@@ -167,7 +167,15 @@ namespace
     constexpr double pi = juce::MathConstants<double>::pi;
     constexpr double vNormal = 4.0;          // trigger pulse, volts: 4 V for a normal hit ...
     constexpr double vAccentRange = 10.0;    // ... up to 14 V with Accent all the way up
-    constexpr double pulseLength = 0.001;    // the common trigger is 1 ms long
+    // Gate widths measured by replaying the original RD-8 firmware.
+    constexpr double kickPulseLength = 0.001005;
+    constexpr double snarePulseLength = 0.001004;
+    constexpr double tomPulseLength = 0.001005;
+    constexpr double rimPulseLength = 0.001005;
+    constexpr double clapPulseLength = 0.001005;
+    constexpr double cowbellPulseLength = 0.001005;
+    constexpr double cymbalPulseLength = 0.001005;
+    constexpr double hatPulseLength = 0.001005;
 
     using Coefs = std::array<double, 5>;
 
@@ -239,7 +247,7 @@ namespace
     constexpr double tableAccent[16] { 10,  10,  12,  11,  12,  10,  6,   12,  7,   7,   6,     12,  10,  12,  8,   5   };
     // What each model puts out (peak, in its own units) for a normal hit with the knobs at their
     // defaults; measured, so every voice can be scaled to the table above.
-    constexpr double modelPeak[16]   { 3.7756, 1.7113, 1.4924, 1.1608, 1.6039, 8.9120, 0.4634, 2.2950, 0.012483, 6.7096, 2.9233,
+    constexpr double modelPeak[16]   { 3.7756, 1.7113, 1.4924, 1.1608, 1.6039, 8.9120, 0.4634, 2.4393, 0.012483, 6.7096, 2.9233,
                                        1.8476, 1.1823, 1.9765, 6.0136, 1.2508 };
     // Overall: a normal kick with its level at the default 75% peaks at 0.62 (about -4 dBFS).
     constexpr double fullScalePerVolt = 0.62 / 1.75;
@@ -287,25 +295,40 @@ void DrumSynth::Analog::design (const Coefs& num, const Coefs& den, int order, d
 
 void DrumSynth::PulseIn::set (double tauSeconds, double divider, bool diode, double fs) noexcept
 {
-    tau = tauSeconds;
     ratio = divider;
     clamp = diode;
-    if (tau > 0.0)
+    sampleOverTau = tauSeconds > 0.0 ? 1.0 / (fs * tauSeconds) : 0.0;
+    if (sampleOverTau > 0.0)
     {
-        const double x = 1.0 / (fs * tau);
-        k = std::exp (-x);
-        mean = (1.0 - k) / x;     // average over the sample of the decaying edge: short spikes keep their area
+        k = std::exp (-sampleOverTau);
+        mean = (1.0 - k) / sampleOverTau;  // keep the area of short spikes
     }
 }
 
 double DrumSynth::PulseIn::step (double vt) noexcept
 {
-    if (tau <= 0.0) return vt * ratio;
+    if (sampleOverTau <= 0.0) return vt * ratio;
+    return integrate (vt, k, mean);
+}
+
+double DrumSynth::PulseIn::integrate (double vt, double decay, double average) noexcept
+{
     double vx = vt - vc;                                   // the far side of the coupling capacitor
     if (clamp && vx < -0.6) { vx = -0.6; vc = vt + 0.6; }  // its diode stops it going below -0.6 V
-    const double out = vx * mean;
-    vc = vt + (vc - vt) * k;
+    const double out = vx * average;
+    vc = vt + (vc - vt) * decay;
     return out * ratio;
+}
+
+double DrumSynth::PulseIn::stepPulse (double vt, double highFraction) noexcept
+{
+    if (highFraction <= 0.0) return step (0.0);
+    if (highFraction >= 1.0) return step (vt);
+    if (sampleOverTau <= 0.0) return vt * highFraction * ratio;
+    const double high = highFraction * sampleOverTau;
+    const double low = (1.0 - highFraction) * sampleOverTau;
+    const double highMean = integrate (vt, std::exp (-high), -std::expm1 (-high) / sampleOverTau);
+    return highMean + integrate (0.0, std::exp (-low), -std::expm1 (-low) / sampleOverTau);
 }
 
 void DrumSynth::prepare (double sampleRate)
@@ -523,6 +546,7 @@ void DrumSynth::trigger (int v, bool accent, float gain)
         {
             accentGain = tableAccentGain();
             const double fm = sr * metalOver;
+            s.metalGateSamples = cymbalPulseLength * fm;
             // Three paths, mixed by the Tone pot (VR4 20k, wiper to ground):
             //  A: high band -> VCA Q16 -> C49 .0033, R106 6.8k, C53 = C54 .001, R108 = R109 18k, IC5 gain 1 + 39k/22k
             //  B: high band -> VCA Q17 -> C51 = C52 .001, R107 = R113 18k, IC5 gain 2
@@ -564,6 +588,8 @@ void DrumSynth::trigger (int v, bool accent, float gain)
             // + R162 33k; R470k || C220p). Tone isn't on the original: it moves both filters by up
             // to 1.25 octaves either way; 50% is the stock circuit.
             const bool open = v == openHat;
+            // Keep the modeled envelope charged during the firmware trigger pulse.
+            s.metalGateSamples = hatPulseLength * fm;
             // Tune isn't on the original either: it moves the hat's own copy of the six oscillators
             // and the high band up to an octave either way. It starts in step with the shared ones,
             // so at 50% the hat is the stock circuit, note for note.
@@ -574,12 +600,18 @@ void DrumSynth::trigger (int v, bool accent, float gain)
             const double r = std::pow (2.0, -(tone - 0.5) * 2.5);
             sallenKeyHighPass (s.post1, (open ? 0.0015e-6 : 0.001e-6) * r, 2.7e3, 68e3, 1.0, fm);
             outputStage (s.post2, open ? 39e3 : 33e3, 470e-12 * r, 470e3, 220e-12, fm);
-            if (open) s.env1 = 1.0, s.c1 = decayPerSample (metalTime[1] * tauFor20dB (knob3 (decay, 0.09, 0.45, 0.6)), fm);
+            s.env1 = 1.0;
+            if (open)
+                s.c1 = decayPerSample (metalTime[1] * tauFor20dB (knob3 (decay, 0.09, 0.45, 0.6)), fm);
             else
             {
-                s.env1 = 1.0; s.c1 = decayPerSample (metalTime[2] * tauFor20dB (0.05), fm);
-                auto& o = vs[(size_t) openHat];             // the closed hat cuts the open hat (Q21)
-                if (o.active) o.c1 = decayPerSample (0.001, fm);
+                s.c1 = decayPerSample (metalTime[2] * tauFor20dB (0.05), fm);
+                auto& ringingHat = vs[(size_t) openHat];   // Q21 discharges the open-hat envelope.
+                if (ringingHat.active)
+                {
+                    ringingHat.metalGateSamples = 0.0;
+                    ringingHat.c1 = decayPerSample (0.001, fm);
+                }
             }
             s.dec[0] = decimate[0]; s.dec[1] = decimate[1];
             s.dec[0].clear(); s.dec[1].clear();
@@ -614,19 +646,18 @@ double DrumSynth::renderKick (VoiceState& s) noexcept
     const double G = 1.0 / R169 + 1.0 / VR6;
     double vp = 0.0, vo = 0.0;
 
-    for (int k = 0; k < n; ++k)
+    auto step = [&] (double start, double dt, double vt, double shaperDecay, double retrigDecay)
     {
-        const double t = s.t + (k + 0.5) * h;
-        const double vt = t < pulseLength ? s.vTrig : 0.0;
+        const double t = start + 0.5 * dt;
         const double vinf = vt / (R162 * gShaper);
-        x[0] = vinf + (x[0] - vinf) * eShaper;
+        x[0] = vinf + (x[0] - vinf) * shaperDecay;
         vp = vt - x[0];
         if (vp < 0.0) vp = -0.7 * (1.0 - std::exp (vp / 0.7));
 
         // The envelope from Q41 / Q42: high for the pulse and ~5 ms after.
         const double on = 1.0 / (1.0 + std::exp ((t - 0.006) / 0.0005));
         const double venv = 12.0 * on, gq = on / 30.0;
-        x[1] = venv + (x[1] - venv) * eRetrig;
+        x[1] = venv + (x[1] - venv) * retrigDecay;
         double vrp = venv - x[1];
         if (vrp < -0.6) { vrp = -0.6; x[1] = venv + 0.6; }
 
@@ -644,13 +675,29 @@ double DrumSynth::renderKick (VoiceState& s) noexcept
         double k1[3], k2[3], k3[3], k4[3], y[3];
         double* st = x + 2;
         deriv (st, k1);
-        for (int i = 0; i < 3; ++i) y[i] = st[i] + 0.5 * h * k1[i];
+        for (int i = 0; i < 3; ++i) y[i] = st[i] + 0.5 * dt * k1[i];
         deriv (y, k2);
-        for (int i = 0; i < 3; ++i) y[i] = st[i] + 0.5 * h * k2[i];
+        for (int i = 0; i < 3; ++i) y[i] = st[i] + 0.5 * dt * k2[i];
         deriv (y, k3);
-        for (int i = 0; i < 3; ++i) y[i] = st[i] + h * k3[i];
+        for (int i = 0; i < 3; ++i) y[i] = st[i] + dt * k3[i];
         deriv (y, k4);
-        for (int i = 0; i < 3; ++i) st[i] += h / 6.0 * (k1[i] + 2.0 * k2[i] + 2.0 * k3[i] + k4[i]);
+        for (int i = 0; i < 3; ++i) st[i] += dt / 6.0 * (k1[i] + 2.0 * k2[i] + 2.0 * k3[i] + k4[i]);
+    };
+
+    for (int k = 0; k < n; ++k)
+    {
+        const double start = s.t + k * h;
+        const double highTime = kickPulseLength - start;
+        if (highTime > 0.0 && highTime < h)
+        {
+            // Keep the falling edge at its measured time between integration points.
+            const double lowTime = h - highTime;
+            step (start, highTime, s.vTrig, std::exp (-gShaper * highTime / C40),
+                  std::exp (-highTime / (R161 * C39)));
+            step (start + highTime, lowTime, 0.0, std::exp (-gShaper * lowTime / C40),
+                  std::exp (-lowTime / (R161 * C39)));
+        }
+        else step (start, h, highTime > 0.0 ? s.vTrig : 0.0, eShaper, eRetrig);
     }
     vo = vp + x[2] + x[3];
     s.lp += (vo - s.lp) * s.lpA;
@@ -659,8 +706,9 @@ double DrumSynth::renderKick (VoiceState& s) noexcept
 
 double DrumSynth::renderMetal (int v, VoiceState& s, double high, double low) noexcept
 {
+    const bool isCymbal = v == cymbal;
     double out = 0.0;
-    if (v == cymbal)
+    if (isCymbal)
     {
         const double a = s.post1.process (high * s.env1);
         const double b = s.post2.process (high * s.env2);
@@ -672,14 +720,28 @@ double DrumSynth::renderMetal (int v, VoiceState& s, double high, double low) no
         const double gB = 1.0 / 10e3, gC = 1.0 / 110e3, gShB = 1.0 / (20e3 * (1.0 - tone) + 2.2e3), gOutB = 1.0 / 15e3;
         const double nodeB = (b * gB + c * gC) / (gB + gC + gShB + gOutB);
         out = -s.post4.process (nodeA * gOut + nodeB * gOutB) * 1.0e-3;
-        s.env1 *= s.c1; s.env2 *= s.c2; s.env3 *= s.c3;
-        if (s.env3 < 1.0e-4 && s.env2 < 1.0e-4) s.active = false;
     }
     else
-    {
         out = -s.post2.process (s.post1.process (high * s.env1));
-        s.env1 *= s.c1;
-        if (s.env1 < 1.0e-4) s.active = false;
+
+    if (s.metalGateSamples >= 1.0)
+        s.metalGateSamples -= 1.0;
+    else
+    {
+        // Integrate the envelope decay over the part of this sample after the gate falls.
+        const auto decay = [remaining = s.metalGateSamples] (double multiplier)
+        {
+            return remaining > 0.0 ? std::pow (multiplier, 1.0 - remaining) : multiplier;
+        };
+        s.env1 *= decay (s.c1);
+        if (isCymbal)
+        {
+            s.env2 *= decay (s.c2);
+            s.env3 *= decay (s.c3);
+            if (s.env3 < 1.0e-4 && s.env2 < 1.0e-4) s.active = false;
+        }
+        else if (s.env1 < 1.0e-4) s.active = false;
+        s.metalGateSamples = 0.0;
     }
     return s.dec[1].process (s.dec[0].process (out));
 }
@@ -687,7 +749,6 @@ double DrumSynth::renderMetal (int v, VoiceState& s, double high, double low) no
 float DrumSynth::renderVoice (int v, VoiceState& s) noexcept
 {
     const double dt = 1.0 / sr;
-    const double vt = s.t < pulseLength ? s.vTrig : 0.0;
     double out = 0.0;
 
     switch (v)
@@ -700,8 +761,9 @@ float DrumSynth::renderVoice (int v, VoiceState& s) noexcept
         }
         case snare:
         {
-            const double low = s.core1.process (s.in1.step (vt));
-            const double high = s.core2.process (s.in2.step (vt));
+            const double highFraction = (snarePulseLength - s.t) * sr;
+            const double low = s.core1.process (s.in1.stepPulse (s.vTrig, highFraction));
+            const double high = s.core2.process (s.in2.stepPulse (s.vTrig, highFraction));
             const double snappy = param (p.snappy, 50.0f) / 100.0;
             const double tone = param (p.tone[v], 50.0f) / 100.0;
             // Noise: the generator's 130 mV rms, through the VCA (gain set by Snappy, VR9 10k)
@@ -715,7 +777,8 @@ float DrumSynth::renderVoice (int v, VoiceState& s) noexcept
         }
         case lowTom: case midTom: case hiTom:
         {
-            const double drum = s.core1.process (s.in1.step (vt));
+            const double highFraction = (tomPulseLength - s.t) * sr;
+            const double drum = s.core1.process (s.in1.stepPulse (s.vTrig, highFraction));
             double nz = 0.0;
             if (! s.alt)
             {
@@ -729,12 +792,13 @@ float DrumSynth::renderVoice (int v, VoiceState& s) noexcept
         }
         case rim:
         {
-            const double hi = s.core1.process (s.in1.step (vt));
+            const double highFraction = (rimPulseLength - s.t) * sr;
+            const double hi = s.core1.process (s.in1.stepPulse (s.vTrig, highFraction));
             double y;
             if (s.alt) y = -hi;                                 // IC20b's output through R319
             else
             {
-                const double lo = s.core2.process (s.in2.step (vt));
+                const double lo = s.core2.process (s.in2.stepPulse (s.vTrig, highFraction));
                 // R318 220k (IC21), R320 22k (IC20b, inverted), R317 10k to ground; Q62 holds that
                 // node at ground except for a few ms after the hit.
                 const double gate = (1.0 - std::exp (-s.t / 0.0001)) / (1.0 + std::exp ((s.t - 0.010) / 0.001));
@@ -758,8 +822,12 @@ float DrumSynth::renderVoice (int v, VoiceState& s) noexcept
             {
                 // Sawtooth envelope (three claps, ~11 ms apart), then the reverb envelope (C138 .047,
                 // 1M): 100 ms to -20 dB with Length at its default, as in the manual.
-                const double burstT = std::fmod (t, 0.011);
-                const double burst = t < 0.033 ? std::exp (-burstT / 0.0028) : 0.0;
+                constexpr double burstInterval = 0.011;
+                // Hold the first burst at its peak while the firmware gate is high.
+                // The following bursts come from the clap circuit at their existing spacing.
+                const double burstAge = t < burstInterval ? juce::jmax (0.0, t - clapPulseLength)
+                                                          : std::fmod (t, burstInterval);
+                const double burst = t < 3.0 * burstInterval ? std::exp (-burstAge / 0.0028) : 0.0;
                 const double len = 0.045 + 0.33 * param (p.clapLength, 40.0f) / 100.0;
                 const double tail = t > 0.022 ? 0.75 * std::exp (-4.6 * (t - 0.022) / len) : 0.0;
                 env = juce::jmax (burst, tail);
@@ -772,7 +840,17 @@ float DrumSynth::renderVoice (int v, VoiceState& s) noexcept
         {
             const double u = (square (metalPh[4], 540.0 * dt) + square (metalPh[5], 800.0 * dt)) * (s.env1 + s.env2);   // (same oscillators, read once per sample)
             out = s.post2.process (s.post1.process (u));
-            s.env1 *= s.c1; s.env2 *= s.c2;
+            // Hold the modeled envelope charge during the gate, then decay both components.
+            if (s.t >= cowbellPulseLength)
+            {
+                s.env1 *= s.c1;
+                s.env2 *= s.c2;
+            }
+            else if (const double decayFraction = (s.t + dt - cowbellPulseLength) * sr; decayFraction > 0.0)
+            {
+                s.env1 *= std::pow (s.c1, decayFraction);
+                s.env2 *= std::pow (s.c2, decayFraction);
+            }
             if (s.env1 + s.env2 < 1.0e-4) s.active = false;
             break;
         }
