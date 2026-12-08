@@ -72,6 +72,17 @@ Target is **Range**, the selected **Slice**, or the **Whole** sample.
 
 Slice points follow every edit. Undo/Redo: buttons or Cmd+Z / Cmd+Shift+Z (16 levels).
 
+## Standalone app (without Live)
+
+SliceLab also runs as its own app: **SliceLab** in Applications. Everything works as in Live, with these differences:
+- **Options** (top left of the window) > **Audio/MIDI Settings**: pick your audio interface, its output, and your MIDI keyboard.
+- **Tempo** (next to Master, only in the app) sets the tempo for the sequencer, the Grid song and the bass.
+  It's saved with your work. The Play buttons on the Drums, Sequencer and Grid pages run SliceLab's own transport.
+- The Sampler's **Input** lists your interface's inputs: stereo pairs (*In 1+2*, *In 3+4* ...), then each input
+  on its own (*In 1* ... records mono), then *SliceLab output*. The list follows the interface you pick.
+- The first time, the app mutes its audio input to avoid feedback: untick **Mute audio input** in Audio/MIDI Settings
+  to record. macOS also asks once for permission to use the inputs.
+
 ## Sampler (recording)
 The **SAMPLER** page (top left) records audio into SliceLab, like the MPC's Sampler.
 - **Input**: *Sidechain* records what Live sends to SliceLab's sidechain input: on SliceLab's device in Live's
@@ -335,6 +346,7 @@ A=build/SliceLab_artefacts/Release
 codesign --force --deep -s - "$A/VST3/SliceLab.vst3" "$A/AU/SliceLab.component"
 ditto "$A/VST3/SliceLab.vst3" ~/Library/Audio/Plug-Ins/VST3/SliceLab.vst3
 ditto "$A/AU/SliceLab.component" ~/Library/Audio/Plug-Ins/Components/SliceLab.component
+codesign --force --deep -s - "$A/Standalone/SliceLab.app" && ditto "$A/Standalone/SliceLab.app" /Applications/SliceLab.app
 ```
 
 ## Code map

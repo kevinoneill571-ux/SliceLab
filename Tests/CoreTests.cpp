@@ -1205,6 +1205,90 @@ int main()
             CHECK (p.getData().audio.getNumChannels() == 2 && p.getData().audio.getSample (1, 1234) == 0.25f, "the stereo original is unchanged");
         }
 
+        // the standalone app: the interface's inputs, and its own tempo
+        {
+            juce::PluginHostType::jucePlugInClientCurrentWrapperType = juce::AudioProcessor::wrapperType_Standalone;
+            SliceLabProcessor p;
+            juce::PluginHostType::jucePlugInClientCurrentWrapperType = juce::AudioProcessor::wrapperType_Undefined;
+            CHECK (p.isStandaloneApp() && p.getBusCount (true) == 1, "the standalone app has one input bus");
+            {
+                // as JUCE's standalone player sets it up for an 8-input interface
+                juce::AudioProcessor::BusesLayout l;
+                l.inputBuses.add (juce::AudioChannelSet::canonicalChannelSet (8));
+                l.outputBuses.add (juce::AudioChannelSet::stereo());
+                CHECK (p.setBusesLayout (l) && p.getTotalNumInputChannels() == 8, "it takes all 8 inputs");
+                p.prepareToPlay (SR, 512);
+            }
+            // a different sound on each input: input c plays level (c + 1) / 10
+            auto feed = [&p] (int blocks, juce::MidiBuffer* midi = nullptr)
+            {
+                for (int k = 0; k < blocks; ++k)
+                {
+                    juce::AudioBuffer<float> io (8, 512);
+                    for (int c = 0; c < 8; ++c)
+                        for (int i = 0; i < 512; ++i) io.setSample (c, i, 0.1f * (float) (c + 1));
+                    juce::MidiBuffer none;
+                    p.processBlock (io, midi != nullptr && k == 0 ? *midi : none);
+                }
+            };
+            feed (1);
+            CHECK (p.getNumAudioInputs() == 8, "it reports 8 inputs for the Input list");
+
+            p.sampler.source = SliceLabProcessor::RecSource::sidechain;
+            p.sampler.inputFirst = 2;
+            p.sampler.inputPair = true;
+            p.startRecording();
+            feed (4);
+            p.stopRecording();
+            feed (1);   // stop lands on the next block
+            CHECK (p.keepRecording ("pair") >= 0 && p.getData().audio.getNumChannels() == 2
+                       && std::abs (p.getData().audio.getSample (0, 100) - 0.3f) < 1e-6f
+                       && std::abs (p.getData().audio.getSample (1, 100) - 0.4f) < 1e-6f,
+                   "In 3+4 records inputs 3 and 4 in stereo");
+
+            p.sampler.inputFirst = 6;
+            p.sampler.inputPair = false;
+            CHECK (p.recordsMono(), "a single input records mono");
+            p.startRecording();
+            feed (4);
+            p.stopRecording();
+            feed (1);
+            CHECK (p.keepRecording ("single") >= 0 && p.getData().audio.getNumChannels() == 1
+                       && std::abs (p.getData().audio.getSample (0, 100) - 0.7f) < 1e-6f,
+                   "In 7 records input 7 alone, as a mono program");
+
+            p.setOwnTempo (93.0);
+            feed (1);
+            CHECK (std::abs (p.getHostBpm() - 93.0) < 1e-9, "the Tempo field sets the tempo");
+            juce::MemoryBlock state;
+            p.getStateInformation (state);
+            juce::PluginHostType::jucePlugInClientCurrentWrapperType = juce::AudioProcessor::wrapperType_Standalone;
+            SliceLabProcessor q;
+            juce::PluginHostType::jucePlugInClientCurrentWrapperType = juce::AudioProcessor::wrapperType_Undefined;
+            q.setStateInformation (state.getData(), (int) state.getSize());
+            CHECK (std::abs (q.getOwnTempo() - 93.0) < 1e-9 && q.sampler.inputFirst == 6 && ! q.sampler.inputPair,
+                   "the tempo and the input are saved");
+
+            if (auto snapshotPath = juce::SystemStats::getEnvironmentVariable ("SLICELAB_SNAPSHOT", {}); snapshotPath.isNotEmpty())
+            {
+                p.viewMode = 2;
+                p.sampler.inputFirst = 2;
+                p.sampler.inputPair = true;
+                std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+                ed->setSize (1100, 880);
+                const auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+                juce::File f (snapshotPath + "_standalone_sampler.png");
+                f.deleteFile();
+                juce::FileOutputStream fos (f);
+                juce::PNGImageFormat().writeImageToStream (img, fos);
+                std::cout << "  wrote snapshot " << f.getFullPathName() << "\n";
+            }
+        }
+        {
+            SliceLabProcessor p;
+            CHECK (! p.isStandaloneApp() && p.getBusCount (true) == 2, "in Live: main input and sidechain, as before");
+        }
+
         // recording from the sidechain input
         {
             SliceLabProcessor p;

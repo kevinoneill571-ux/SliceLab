@@ -88,6 +88,7 @@ private:
     juce::Label statusLabel;
     juce::TextButton undoButton { "Undo" }, redoButton { "Redo" };
     DataField master { "Master" };
+    DataField tempo { "Tempo" };   // standalone app only: there's no Live to give the tempo
     juce::TextButton exportButton { "Export" };
     ExportPanel exportPanel { proc };
     std::unique_ptr<juce::ParameterAttachment> masterAttachment;

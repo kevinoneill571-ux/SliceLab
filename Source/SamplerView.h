@@ -42,13 +42,20 @@ public:
     explicit SamplerPanel (SliceLabProcessor&);
     void resized() override;
     void refresh();
+    /** Call from the editor's timer: rebuilds Input when the audio interface changes. */
+    void tick();
 
     std::function<void (const juce::String&, bool)> onStatus;
     /** A take was kept as a new program (index). */
     std::function<void (int)> onKept;
 
 private:
+    /** Standalone app: fills Input with the interface's inputs (pairs, then single inputs). */
+    void buildInputChoices();
+    int inputIndexForSettings() const;
+
     SliceLabProcessor& proc;
+    int inputsListed = -1;   // the interface's input count Input was last built for
     DataField input { "Input" }, channels { "Channels" }, threshold { "Threshold" }, maxLength { "Max length" },
               method { "Method" };
     juce::TextButton arm { "Arm" }, record { "Record" }, stop { "Stop" }, addSlice { "Add slice" },

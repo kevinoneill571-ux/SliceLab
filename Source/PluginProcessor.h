@@ -239,13 +239,27 @@ public:
 
     struct SamplerSettings
     {
-        RecSource source = RecSource::sidechain;
+        RecSource source = RecSource::sidechain;   // sidechain = the audio interface's inputs in the standalone app
         bool mono = false;
+        int inputFirst = 0;           // standalone app: first interface input recorded (0 = In 1)
+        bool inputPair = true;        // standalone app: that input and the next (stereo), else that one alone (mono)
         float thresholdDb = -30.0f;   // -60 .. 0
         int maxSeconds = 60;          // 5 .. 300
         bool sliceMethod = true;      // pads and MIDI keys drop slice marks while recording
     };
     SamplerSettings sampler;
+
+    /** True in the standalone app (no Live: the interface's inputs feed the Sampler and the Tempo
+        field sets the tempo). */
+    bool isStandaloneApp() const noexcept { return standaloneApp; }
+    /** Standalone app: how many inputs the audio interface has open (0 when none). */
+    int getNumAudioInputs() const noexcept { return numAudioInputs.load (std::memory_order_relaxed); }
+    /** The tempo used when the host doesn't give one (the standalone app's Tempo field). Saved. */
+    double getOwnTempo() const noexcept { return ownTempo.load (std::memory_order_relaxed); }
+    void setOwnTempo (double bpm) noexcept { ownTempo.store (juce::jlimit (20.0, 300.0, bpm), std::memory_order_relaxed); }
+    /** Does a take record one channel (Channels set to Mono, or a single interface input)? */
+    bool recordsMono() const noexcept
+    { return sampler.mono || (standaloneApp && sampler.source == RecSource::sidechain && ! sampler.inputPair); }
 
     RecState getRecState() const noexcept { return (RecState) recState.load(); }
     /** Allocates the take and waits for sound over the threshold. */
@@ -529,6 +543,12 @@ private:
     juce::AudioBuffer<float> stemBuf;
     std::atomic<StemCapture*> capture { nullptr };
     std::atomic<double> lastHostBpm { 120.0 };
+    /** Live: main input (off) and a stereo sidechain. The standalone app: one input bus, as many
+        channels as the audio interface opens. */
+    static BusesProperties makeBuses();
+    const bool standaloneApp;
+    std::atomic<int> numAudioInputs { 0 };
+    std::atomic<double> ownTempo { 120.0 };
     void fireSequencerEvent (const seq::Event&);
     /** Rec: queues a hit for the message thread to write into the pattern (audio thread). */
     void recordHit (seq::LaneKind, int index, int trackUid, int note = 0, bool off = false);
