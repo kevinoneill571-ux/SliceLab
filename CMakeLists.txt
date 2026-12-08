@@ -70,8 +70,16 @@ target_link_libraries(SliceLab
 
 # Headless tests for the chop / process engine and the processor
 juce_add_console_app(SliceLabTests PRODUCT_NAME "SliceLabTests")
-target_sources(SliceLabTests PRIVATE ${SLICELAB_ALL_SOURCES} Tests/CoreTests.cpp)
+target_sources(SliceLabTests PRIVATE ${SLICELAB_ALL_SOURCES} Source/Calibration.cpp Tests/CoreTests.cpp)
 target_compile_definitions(SliceLabTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JucePlugin_Name="SliceLab")
 target_link_libraries(SliceLabTests
+    PRIVATE juce::juce_audio_utils juce::juce_dsp
+    PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+
+# Checks the Analog drums against recordings of real hardware (see Source/Calibration.h)
+juce_add_console_app(SliceLabCalibrate PRODUCT_NAME "SliceLabCalibrate")
+target_sources(SliceLabCalibrate PRIVATE ${SLICELAB_ALL_SOURCES} Source/Calibration.cpp Tools/CalibrateMain.cpp)
+target_compile_definitions(SliceLabCalibrate PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JucePlugin_Name="SliceLab")
+target_link_libraries(SliceLabCalibrate
     PRIVATE juce::juce_audio_utils juce::juce_dsp
     PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
