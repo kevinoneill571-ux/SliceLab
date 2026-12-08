@@ -53,6 +53,8 @@ public:
     static int voiceForNote (int note) noexcept;
     /** Is the voice's switch on its second sound right now? (Never on the Hybrid machine.) */
     bool isAlt (int voice) const noexcept;
+    /** The filter cutoff from the sequencer's automation (Hz), or -1 to follow the knob. Audio thread. */
+    void setCutoffOverride (float hz) noexcept { cutoffOverride = hz; }
     /** Is the Hybrid machine playing? */
     bool isHybrid() const noexcept { return p.hybrid != nullptr && p.hybrid->load() > 0.5f; }
     /** The voice's name for the machine and switch in use right now. */
@@ -146,6 +148,7 @@ private:
     static void designBand (Analog&, double Cin, double Rin, double C, double Rleg, double Rfb, double fs);
 
     double sr = 44100.0;
+    float cutoffOverride = -1.0f;
     int kickSteps = 4;                     // kick circuit runs this many steps per sample
     std::array<VoiceState, numVoices> vs;
     std::array<std::atomic<uint32_t>, numVoices> hits {};

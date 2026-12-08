@@ -5,7 +5,7 @@
 /** Shared bits of the Drums and Sequencer pages. */
 namespace seq_ui
 {
-    enum class EditMode { steps = 0, accent, prob, flam, repeat, rand };
+    enum class EditMode { steps = 0, accent, prob, flam, repeat, rand, cutoff };
 
     int findDrumLane (const seq::Pattern&, int voice);   // -1 = none
     int findAccentLane (const seq::Pattern&);            // -1 = none
@@ -72,6 +72,7 @@ public:
 private:
     const seq::Lane* bassLane() const;
     void setBassNote (int step, int note);
+    void setCutoffAt (const juce::MouseEvent&);
     int pitchStep = -1, pitchStart = 36;
     bool pitchMoved = false;
     int cellAt (juce::Point<int>) const;
@@ -128,11 +129,13 @@ private:
     ParamKnob wdAttack { s, "drum_wd_attack", "Attack" }, wdSustain { s, "drum_wd_sustain", "Sustain" },
               cutoff { s, "drum_flt_cutoff", "Cutoff" }, reso { s, "drum_flt_reso", "Reso" };
     ParamToggle fltOn { s, "drum_flt_on", "On" };
+    ParamToggle fltAuto { s, "drum_flt_auto", "Auto" };
+    float lastCutoff = -1.0f;   // to see the knob move (recording / ending automation)
     ParamChoice machine { s, "drum_hybrid", { "Analog", "Hybrid" } };
     bool shownHybrid = false;
     ParamChoice fltType;
     GrooveControls groove;
-    SegmentedControl editMode { { "Steps", "Accent", "Prob", "Flam", "Repeat", "Rand" } };
+    SegmentedControl editMode { { "Steps", "Accent", "Prob", "Flam", "Repeat", "Rand", "Cutoff" } };
     std::array<juce::TextButton, 4> pages;
     StepCells cells;
     juce::TextButton clearLane { "Clear" };

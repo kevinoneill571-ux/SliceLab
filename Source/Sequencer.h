@@ -63,9 +63,14 @@ namespace seq
 
     struct Pattern
     {
+        Pattern() { cutoff.fill (-1); }
         int length = 16;             // 1..64
         int stepSize = sixteenth;
         std::vector<Lane> lanes;
+        /** Filter automation (the RD-8's): the drum filter's cutoff on each step, 0..255 of the
+            knob's turn, -1 = none. The value holds until the next step that has one. */
+        std::array<int16_t, kMaxSteps> cutoff;
+        bool hasCutoff() const noexcept { for (auto c : cutoff) if (c >= 0) return true; return false; }
     };
 
     //==============================================================================
@@ -149,6 +154,12 @@ namespace seq
         std::atomic<int> swing { 50 };         // 50 = straight, 25..75
         std::atomic<int> probability { 50 };   // % chance for steps flagged Prob
         std::atomic<int> flam { 8 };           // grace-hit spacing, 0..24 (x 2 ms)
+        /** Audio thread: the filter automation's value now (0..255), -1 = none (stopped, or the
+            pattern playing has no automation). */
+        std::atomic<int> cutoffNow { -1 };
+        /** Message thread, under the lock: with Rec on while running, writes a cutoff value
+            (0..255) into the pattern at the step playing. Returns true if it wrote one. */
+        bool recordCutoff (int value);
 
         /** The Grid page's arrangement. With songMode on (and something in the song) it plays
             instead of the pattern on screen. */
