@@ -58,6 +58,8 @@ SliceLabProcessor::SliceLabProcessor()
     masterParam = apvts.getRawParameterValue ("master");
     bass.attach (apvts);
     drums.attach (apvts);
+    fltAutoParam = apvts.getRawParameterValue ("drum_flt_auto");
+    cutoffRange = apvts.getParameterRange ("drum_flt_cutoff");
     for (auto& p : voicePlayheads) p.store (-1);
     for (auto& p : voiceSources) p.store (kEditorSource);
 
@@ -233,6 +235,13 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     int numTimed = 0;
     const int numSeq = sequencer.process (numSamples, hostRate, hostBpm, hostPlaying, hostPpq,
                                           seqEvents.data(), (int) seqEvents.size());
+
+    // the pattern's filter automation drives the drum filter, unless Auto is off
+    {
+        const int cv = sequencer.cutoffNow.load (std::memory_order_relaxed);
+        const bool on = cv >= 0 && fltAutoParam != nullptr && fltAutoParam->load() > 0.5f;
+        drums.setCutoffOverride (on ? cutoffRange.convertFrom0to1 ((float) cv / 255.0f) : -1.0f);
+    }
 
     // pads, drum names and bass notes played from the window (after the sequencer, so Rec knows the beat)
     midiOffset = 0;

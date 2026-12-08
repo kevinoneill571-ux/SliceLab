@@ -2049,6 +2049,56 @@ int main()
                        && ! copy.patterns[(size_t) sqr.current.load()].lanes[0].steps[5].rand, "Rand flags are saved");
             }
 
+            // Filter automation: the pattern's cutoff values drive the drum filter; Rec writes them
+            {
+                clearPattern (p);
+                for (int st = 0; st < 16; ++st) setStep (p, sdLane, st);
+                setParam (p, "drum_sd_send", 1.0f);
+                setParam (p, "drum_flt_on", 1.0f);
+                setParam (p, "drum_flt_hp", 0.0f);
+                setParam (p, "drum_flt_auto", 1.0f);
+                p.editSequencer ([] (seq::Sequencer& sq) { auto& c = sq.pattern().cutoff; c.fill (-1); c[0] = 10; c[8] = 250; });
+                head.ppq = 0.0;
+                auto& sqr = p.getSequencerUnlocked();
+                run (p, (int) (2 * stepLen / 512), nullptr, &head);
+                const int early = sqr.cutoffNow.load();
+                const auto dark = run (p, (int) (4 * stepLen / 512), nullptr, &head);      // steps 2-5: still 10
+                run (p, (int) (4 * stepLen / 512), nullptr, &head);                       // to step 9
+                const int late = sqr.cutoffNow.load();
+                const auto bright = run (p, (int) (4 * stepLen / 512), nullptr, &head);    // steps 10-13: 250
+                // the snare's high end: difference between neighbouring samples
+                auto edge = [] (const juce::AudioBuffer<float>& b) { double e = 0; auto* x = b.getReadPointer (0); for (int i = 1; i < b.getNumSamples(); ++i) e += std::abs (x[i] - x[i - 1]); return e; };
+                CHECK (early == 10 && late == 250 && edge (bright) > 3.0 * edge (dark),
+                       "filter automation follows the steps (" + std::to_string (early) + " -> " + std::to_string (late) + ", brightness x"
+                       + juce::String (edge (bright) / juce::jmax (1.0e-9, edge (dark)), 1).toStdString() + ")");
+
+                setParam (p, "drum_flt_auto", 0.0f);
+                run (p, 4, nullptr, &head);
+                const auto knob = run (p, (int) (4 * stepLen / 512), nullptr, &head);
+                CHECK (edge (knob) < 0.5 * edge (bright), "Auto off: the Cutoff knob (2 kHz) plays instead of the automation");
+                setParam (p, "drum_flt_auto", 1.0f);
+
+                // Rec writes the value at the step playing
+                sqr.recording = true;
+                bool wrote = false;
+                p.editSequencer ([&wrote] (seq::Sequencer& sq) { wrote = sq.recordCutoff (77); });
+                const int at = sqr.getStep() % 16;
+                sqr.recording = false;
+                bool idle = true;
+                p.editSequencer ([&idle] (seq::Sequencer& sq) { idle = ! sq.recordCutoff (5); });
+                CHECK (wrote && idle && sqr.pattern().cutoff[(size_t) at] == 77, "Rec writes the cutoff into the step playing (not without Rec)");
+
+                const auto tree = sqr.toTree ([] (int u) { return u; });
+                seq::Sequencer copy;
+                copy.fromTree (tree, [] (int i) { return i; });
+                const auto& cp = copy.patterns[(size_t) sqr.current.load()].cutoff;
+                CHECK (cp[0] == 10 && cp[8] == 250 && cp[(size_t) at] == 77 && cp[3] == -1, "filter automation is saved");
+
+                p.editSequencer ([] (seq::Sequencer& sq) { sq.pattern().cutoff.fill (-1); });
+                setParam (p, "drum_sd_send", 0.0f);
+                setParam (p, "drum_flt_on", 0.0f);
+            }
+
             // Solo wins over mute (a soloed voice plays even when muted)
             {
                 clearPattern (p);

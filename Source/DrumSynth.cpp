@@ -109,6 +109,7 @@ void DrumSynth::addParameters (Layout& l)
                                                              .withStringFromValueFunction ([] (float v, int)
                                                              { return v >= 1000.0f ? juce::String (v / 1000.0f, 2) + " kHz" : juce::String (v, 0) + " Hz"; })));
     addPct (l, "drum_flt_reso", "Filter Resonance", 0, 20);
+    addBool (l, "drum_flt_auto", "Filter Automation", true);
 
     // the Hybrid machine
     addBool (l, "drum_hybrid", "Machine Hybrid", false);
@@ -835,7 +836,7 @@ void DrumSynth::render (float* left, float* right, int numSamples, float* const*
     FxCoefs c;
     c.fltOn = param (p.fltOn, 0.0f) > 0.5f;
     c.fltHp = param (p.fltHp, 0.0f) > 0.5f;
-    c.cutTarget = param (p.fltCutoff, 2000.0f);
+    c.cutTarget = cutoffOverride > 0.0f ? cutoffOverride : param (p.fltCutoff, 2000.0f);
     c.reso = param (p.fltReso, 20.0f) / 100.0f;
     c.att = param (p.wdAttack, 0.0f) / 100.0f;
     c.sus = param (p.wdSustain, 0.0f) / 100.0f;

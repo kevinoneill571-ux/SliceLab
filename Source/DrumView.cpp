@@ -317,6 +317,36 @@ void StepCells::paint (juce::Graphics& g)
         const bool accented = acc != nullptr && acc->steps[(size_t) (step % juce::jlimit (1, seq::kMaxSteps, acc->lengthIn (patLen)))].on;
 
         juce::Colour fill = ! inLane ? theme::bar : (i / 4) % 2 == 0 ? theme::control : theme::control.brighter (0.08f);
+        if (m == EditMode::cutoff)
+        {
+            // the pattern's filter automation: a bar for each step's cutoff (empty = none)
+            const bool inPat = step < patLen;
+            const int c = pat.cutoff[(size_t) step];
+            g.setColour (inPat ? ((i / 4) % 2 == 0 ? theme::control : theme::control.brighter (0.08f)) : theme::bar);
+            g.fillRoundedRectangle (r, 3.0f);
+            if (inPat && c >= 0)
+            {
+                g.setColour (theme::orange.withAlpha (0.85f));
+                g.fillRoundedRectangle (r.reduced (3.0f).withTrimmedTop ((r.getHeight() - 6.0f) * (1.0f - (float) c / 255.0f)), 2.0f);
+                g.setColour (juce::Colours::white);
+                g.setFont (theme::font (juce::jmin (13.0f, r.getHeight() * 0.3f), true));
+                g.drawText (juce::String (c), r.reduced (2.0f), juce::Justification::centredTop, false);
+            }
+            g.setColour (theme::outline.withAlpha (inPat ? 1.0f : 0.4f));
+            g.drawRoundedRectangle (r.reduced (0.5f), 3.0f, 1.0f);
+            if (playStep >= 0 && step == playStep % patLen && inPat)
+            {
+                g.setColour (juce::Colours::white);
+                g.drawRoundedRectangle (r.reduced (1.0f), 3.0f, 2.0f);
+            }
+            if (showNumbers)
+            {
+                g.setColour (theme::textDim);
+                g.setFont (theme::font (12.0f));
+                g.drawText (juce::String (step + 1), juce::Rectangle<float> (r.getX(), r.getBottom(), r.getWidth(), 16.0f), juce::Justification::centred);
+            }
+            continue;
+        }
         if (inLane && st.on) fill = isAccentLane ? theme::orange : theme::red;
         if (inLane && ! st.on && isBass)
             for (int b = step; --b >= juce::jmax (0, step - seq::kMaxTies + 1);)
@@ -411,11 +441,28 @@ void StepCells::setBassNote (int step, int note)
     repaint();
 }
 
+void StepCells::setCutoffAt (const juce::MouseEvent& e)
+{
+    const int c = cellAt (e.getPosition());
+    if (c < 0) return;
+    const int step = page * 16 + c;
+    const auto r = cellBounds (c);
+    // height in the cell sets the value; a right-click (or Alt-click) removes it
+    const int v = e.mods.isPopupMenu() || e.mods.isAltDown() ? -1
+                : juce::jlimit (0, 255, juce::roundToInt ((1.0f - ((float) e.y - r.getY() - 3.0f) / (r.getHeight() - 6.0f)) * 255.0f));
+    proc.editSequencer ([step, v] (seq::Sequencer& s)
+    {
+        if (step < s.pattern().length) s.pattern().cutoff[(size_t) step] = (int16_t) v;
+    });
+    repaint();
+}
+
 void StepCells::mouseDown (const juce::MouseEvent& e)
 {
     pitchStep = -1;
     lastCell = cellAt (e.getPosition());
     if (lastCell < 0) return;
+    if ((mode ? mode() : EditMode::steps) == EditMode::cutoff) { setCutoffAt (e); return; }
     const auto& pat = proc.getSequencer().pattern();
     auto& pm = const_cast<seq::Pattern&> (pat);
     const int li = laneOf ? laneOf (pm, false) : -1;
@@ -472,6 +519,7 @@ void StepCells::mouseDrag (const juce::MouseEvent& e)
         return;
     }
     const auto m = mode ? mode() : EditMode::steps;
+    if (m == EditMode::cutoff) { setCutoffAt (e); return; }
     if (m != EditMode::steps && m != EditMode::accent) return;
     const int c = cellAt (e.getPosition());
     if (c < 0 || c == lastCell) return;
@@ -579,16 +627,18 @@ DrumView::DrumView (SliceLabProcessor& p)
     wdAttack.setTooltip ("Wave Designer: more or less punch at the start of each hit");
     wdSustain.setTooltip ("Wave Designer: longer or shorter ring after each hit");
     fltOn.setTooltip ("Turns the FX bus filter on");
+    fltAuto.setTooltip ("Plays the pattern's filter automation (set it in the step row's Cutoff mode, or turn Cutoff "
+                        "while Rec is on). Turning Cutoff while playing without Rec turns Auto off, for live control.");
     fltType.setTooltip ("Low-pass or high-pass");
     for (juce::Component* c : { (juce::Component*) &wdAttack, (juce::Component*) &wdSustain, (juce::Component*) &cutoff,
-                                (juce::Component*) &reso, (juce::Component*) &fltOn, (juce::Component*) &fltType,
+                                (juce::Component*) &reso, (juce::Component*) &fltOn, (juce::Component*) &fltAuto, (juce::Component*) &fltType,
                                 (juce::Component*) &groove })
         addAndMakeVisible (c);
 
     editMode.setTooltip ("What clicking a step does: turn it on/off, accent it, make it play by chance (Prob), "
                          "add a grace hit (Flam), repeat it 2, 4 or 8 times, or make it one of a random pick (Rand: "
                          "of the voices with Rand on a step, one plays, chosen at random each time)");
-    editMode.onChange = [this] (int) { cells.repaint(); };
+    editMode.onChange = [this] (int) { cells.repaint(); repaint (stepTitleArea); };
     addAndMakeVisible (editMode);
     const char* pageNames[] { "1-16", "17-32", "33-48", "49-64" };
     for (int i = 0; i < 4; ++i)
@@ -603,11 +653,13 @@ DrumView::DrumView (SliceLabProcessor& p)
     cells.mode = [this] { return (EditMode) editMode.getSelected(); };
     cells.laneOf = [this] (seq::Pattern& pat, bool create) { return laneForColumn (pat, selected, create); };
     addAndMakeVisible (cells);
-    clearLane.setTooltip ("Clears this voice's steps in the pattern");
+    clearLane.setTooltip ("Clears this voice's steps in the pattern (in Cutoff mode: the pattern's filter automation)");
     clearLane.onClick = [this]
     {
-        proc.editSequencer ([this] (seq::Sequencer& sq)
+        const bool automation = (EditMode) editMode.getSelected() == EditMode::cutoff;
+        proc.editSequencer ([this, automation] (seq::Sequencer& sq)
         {
+            if (automation) { sq.pattern().cutoff.fill (-1); return; }
             const int li = laneForColumn (sq.pattern(), selected, false);
             if (li >= 0) sq.pattern().lanes[(size_t) li].clear();
         });
@@ -720,6 +772,22 @@ void DrumView::tick()
         refresh();
     }
     if (proc.isDrumHybrid() != shownHybrid) showMachine (proc.isDrumHybrid());
+    // Cutoff knob moved: with Rec on (and playing) it records into the pattern; playing without Rec
+    // it takes over from the automation (Auto off), as on the RD-8
+    if (auto* cutParam = s.getParameter ("drum_flt_cutoff"))
+    {
+        const float cut = cutParam->getValue();
+        if (lastCutoff >= 0.0f && std::abs (cut - lastCutoff) > 1.0e-4f && proc.getSequencer().isRunning())
+        {
+            bool wrote = false;
+            const int v = juce::roundToInt (cut * 255.0f);
+            proc.editSequencer ([&wrote, v] (seq::Sequencer& sq) { wrote = sq.recordCutoff (v); });
+            if (wrote) cells.repaint();
+            else if (proc.getSequencer().pattern().hasCutoff())
+                if (auto* a = s.getParameter ("drum_flt_auto"); a != nullptr && a->getValue() > 0.5f) a->setValueNotifyingHost (0.0f);
+        }
+        lastCutoff = cut;
+    }
     for (auto& col : cols)
     {
         if (col->voice < 0) continue;
@@ -757,7 +825,7 @@ void DrumView::resized()
         top.removeFromRight (10);
         layoutPages (pages, top.removeFromRight (juce::jmin (260, top.getWidth() / 2)));
         top.removeFromRight (10);
-        editMode.setBounds (top.removeFromRight (juce::jmin (420, top.getWidth())));
+        editMode.setBounds (top.removeFromRight (juce::jmin (480, top.getWidth())));
         inner.removeFromTop (6);
         cells.setBounds (inner);
     }
@@ -781,6 +849,7 @@ void DrumView::resized()
             auto inner = addSection (flt, "Filter");
             fltOn.setBounds (flt.getRight() - 10 - 50, flt.getY() + 4, 50, 20);
             fltType.setBounds (flt.getRight() - 10 - 50 - 8 - 80, flt.getY() + 4, 80, 20);
+            fltAuto.setBounds (fltType.getX() - 8 - 50, flt.getY() + 4, 50, 20);
             auto a = inner.removeFromLeft (inner.getWidth() / 2);
             cutoff.setBounds (a.withSizeKeepingCentre (juce::jmin (a.getWidth(), 100), juce::jmin (a.getHeight(), 110)));
             reso.setBounds (inner.withSizeKeepingCentre (juce::jmin (inner.getWidth(), 100), juce::jmin (inner.getHeight(), 110)));
@@ -837,7 +906,9 @@ void DrumView::paint (juce::Graphics& g)
     const auto& col = *cols[(size_t) selected];
     g.setColour (theme::textSoft);
     g.setFont (theme::font (14.0f, true));
-    g.drawText ("STEPS  " + juce::String::fromUTF8 ("\xc2\xb7  ") + col.name.getButtonText().toUpperCase(),
+    g.drawText ((EditMode) editMode.getSelected() == EditMode::cutoff
+                    ? juce::String ("STEPS  ") + juce::String::fromUTF8 ("\xc2\xb7  ") + "FILTER AUTOMATION"
+                    : "STEPS  " + juce::String::fromUTF8 ("\xc2\xb7  ") + col.name.getButtonText().toUpperCase(),
                 stepTitleArea.reduced (10, 0), juce::Justification::centredLeft);
 
     // voice column dividers and hit lights

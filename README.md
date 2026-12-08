@@ -165,6 +165,10 @@ keep ringing between hits, as the circuit does, so fast repeats don't restart fr
 - **Send** puts a voice through the **FX bus**: the **Wave Designer** (Attack adds or takes away punch, Sustain
   makes the ring longer or shorter; 12 o'clock leaves it alone), then a **Filter** (low-pass or high-pass, with
   Cutoff and Reso, when it's **On**). Voices not sent go straight out.
+- **Filter automation** (as on the RD-8): each pattern can hold a cutoff for any step, and it holds until the next
+  step that has one. Set them in the step row's **Cutoff** mode (click or drag up and down in a step; right-click
+  removes one; **Clear** removes them all), or turn **Cutoff** while **Rec** is on and the pattern plays. **Auto**
+  (in the Filter section) plays them; turning Cutoff while playing without Rec turns Auto off, for live control.
 - **Playing them from MIDI**: the drums always listen on the **Drum MIDI ch** (10 by default) with the usual drum
   machine map: kick 36, rim 37, clap 39, snare 40, closed hat 42, low tom 45, open hat 46, mid tom 47, hi tom 50,
   cymbal 51, cowbell 56. On the Drums page, the pads play them too: pad 1 is the kick, pad 2 the snare, and so on

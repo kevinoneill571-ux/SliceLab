@@ -512,6 +512,8 @@ private:
 
     BassSynth bass;
     DrumSynth drums;
+    std::atomic<float>* fltAutoParam = nullptr;   // drum filter automation on
+    juce::NormalisableRange<float> cutoffRange;   // the drum filter cutoff knob's range
     std::atomic<uint32_t> drumUiHits { 0 };
     seq::Sequencer sequencer;
     std::atomic<int> seqVersion { 0 };

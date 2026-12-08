@@ -141,6 +141,15 @@ bool Sequencer::syncRows (const std::function<bool (int)>& trackExists, const st
     return changed;
 }
 
+bool Sequencer::recordCutoff (int value)
+{
+    const int st = shownStep.load (std::memory_order_relaxed);
+    if (! recording.load() || ! running.load (std::memory_order_relaxed) || st < 0) return false;
+    auto& pat = pattern();
+    pat.cutoff[(size_t) (st % juce::jlimit (1, kMaxSteps, pat.length))] = (int16_t) juce::jlimit (0, 255, value);
+    return true;
+}
+
 void Sequencer::applyRecordedHit (const RecordedHit& h)
 {
     auto& pat = pattern();
@@ -227,6 +236,14 @@ void Sequencer::emit (const Pattern& pat, int patIndex, const SongRow* row, doub
         }
         const double base = origin + (double) n * sb + ((n & 1) != 0 ? swingOff : 0.0);
 
+        // filter automation (the drums' FX bus): the step's value, if it has one, from its start
+        if ((row == nullptr || row->kind == RowKind::drums) && base >= lo && base < hi)
+        {
+            const int c = pat.cutoff[(size_t) (n % patLen)];
+            if (c >= 0) cutoffNow.store (c, std::memory_order_relaxed);
+            else if (! pat.hasCutoff()) cutoffNow.store (-1, std::memory_order_relaxed);
+        }
+
         // Rand: of the lanes with Rand on this step, one plays (the same pick for every row)
         int randPick = -1;
         {
@@ -303,6 +320,7 @@ int Sequencer::process (int numSamples, double sr, double bpm, bool hostPlaying,
     {
         running.store (false, std::memory_order_relaxed);
         shownStep.store (-1, std::memory_order_relaxed);
+        cutoffNow.store (-1, std::memory_order_relaxed);
         songBeat.store (-1.0, std::memory_order_relaxed);
         return 0;
     }
@@ -421,6 +439,13 @@ juce::ValueTree Sequencer::toTree (const std::function<int (int)>& uidToIndex) c
         juce::ValueTree pt ("PATTERN");
         pt.setProperty ("length", p.length, nullptr);
         pt.setProperty ("stepSize", p.stepSize, nullptr);
+        if (p.hasCutoff())
+        {
+            juce::StringArray cs;   // "step:value"
+            for (int i = 0; i < kMaxSteps; ++i)
+                if (p.cutoff[(size_t) i] >= 0) cs.add (juce::String (i) + ":" + juce::String ((int) p.cutoff[(size_t) i]));
+            pt.setProperty ("cutoff", cs.joinIntoString (" "), nullptr);
+        }
         for (const auto& l : p.lanes)
         {
             juce::ValueTree lt ("LANE");
@@ -540,6 +565,13 @@ void Sequencer::fromTree (const juce::ValueTree& t, const std::function<int (int
         auto& p = patterns[(size_t) pi++];
         p.length = juce::jlimit (1, kMaxSteps, (int) pt.getProperty ("length", 16));
         p.stepSize = juce::jlimit (0, numStepSizes - 1, (int) pt.getProperty ("stepSize", (int) sixteenth));
+        p.cutoff.fill (-1);
+        for (const auto& tok : juce::StringArray::fromTokens (pt.getProperty ("cutoff").toString(), " ", {}))
+        {
+            const int i = tok.upToFirstOccurrenceOf (":", false, false).getIntValue();
+            if (i >= 0 && i < kMaxSteps && tok.containsChar (':'))
+                p.cutoff[(size_t) i] = (int16_t) juce::jlimit (0, 255, tok.fromFirstOccurrenceOf (":", false, false).getIntValue());
+        }
         p.lanes.clear();
         for (const auto& lt : pt)
         {
