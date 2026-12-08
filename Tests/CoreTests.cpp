@@ -3140,6 +3140,51 @@ int main()
         CHECK (lineOf ("bd_decay_080.wav", "Decay").contains ("!"), "compare: a take at the wrong setting shows up (" + lineOf ("bd_decay_080.wav", "Decay").toStdString() + ")");
         CHECK (dir.getChildFile ("REPORT.md").existsAsFile(), "compare writes REPORT.md");
         dir.deleteRecursively();
+
+        // the Hybrid machine: its own kit (its panel's knobs, its note map) and comparison
+        {
+            using M = calib::Machine;
+            const auto hdir = juce::File::createTempFile ("slicelab_calib_hybrid");
+            const auto md = calib::writeKit (hdir, M::hybrid).wasOk() ? hdir.getChildFile ("TAKES.md").loadFileAsString() : juce::String();
+            CHECK (hdir.getChildFile ("rd.mid").existsAsFile() && hdir.getChildFile ("cr.mid").existsAsFile()
+                   && md.contains ("bd_attack_100.wav") && md.contains ("lt_decay_000.wav") && md.contains ("sd_snappy_020.wav")
+                   && ! md.contains ("oh_tune_") && ! md.contains ("cb_") && md.contains ("Hybrid machine"),
+                   "Hybrid kit: its own takes, with the panel's knobs only");
+            {
+                juce::MidiFile mf;
+                juce::FileInputStream in (hdir.getChildFile ("rd.mid"));
+                mf.readFrom (in);
+                int note = -1;
+                if (const auto* tr = mf.getTrack (0))
+                    for (const auto* e : *tr) if (e->message.isNoteOn()) { note = e->message.getNoteNumber(); break; }
+                CHECK (note == 51, "Hybrid kit: the ride plays on the hardware's ride note (" + std::to_string (note) + ")");
+            }
+            const auto ht = calib::takes (M::hybrid);
+            auto hfind = [&] (const char* name) { for (const auto& t : ht) if (t.file == name) return t; return calib::Take{}; };
+            int taken = (int) ht.size();
+            CHECK (taken == 75, "Hybrid kit: 11 centred takes and 16 knobs at 4 positions (" + std::to_string (taken) + ")");
+
+            writeWav (hdir.getChildFile ("bd_center.wav"), pad (calib::renderTake (hfind ("bd_center.wav"), sr), sr), sr);
+            writeWav (hdir.getChildFile ("lt_center.wav"), pad (calib::renderTake (hfind ("lt_center.wav"), sr), sr), sr);
+            writeWav (hdir.getChildFile ("lt_decay_080.wav"), pad (calib::renderTake (hfind ("lt_decay_000.wav"), sr), sr), sr);
+            // the Analog machine's take is a different sound: it must not pass as the Hybrid kick
+            auto analogKick = find ("bd_center.wav");
+            writeWav (hdir.getChildFile ("bd_tune_080.wav"), pad (calib::renderTake (analogKick, sr), sr), sr);
+            const auto hrep = calib::compare (hdir, M::hybrid);
+            auto hline = [&] (const juce::String& file, const juce::String& what)
+            {
+                for (const auto& l : juce::StringArray::fromLines (hrep)) if (l.startsWith ("| " + file + " | " + what)) return l;
+                return juce::String();
+            };
+            CHECK (hline ("lt_center.wav", "Pitch").isNotEmpty() && ! hline ("lt_center.wav", "Pitch").contains ("!")
+                   && ! hline ("lt_center.wav", "Decay").contains ("!") && ! hline ("bd_center.wav", "Accent").contains ("!"),
+                   "Hybrid compare: SliceLab matches itself\n" + hline ("lt_center.wav", "Pitch").toStdString() + "\n" + hline ("bd_center.wav", "Accent").toStdString());
+            CHECK (hline ("lt_decay_080.wav", "Decay").contains ("!"), "Hybrid compare: a take at the wrong setting shows up (" + hline ("lt_decay_080.wav", "Decay").toStdString() + ")");
+            CHECK (hline ("bd_tune_080.wav", "Pitch").contains ("!") || hline ("bd_tune_080.wav", "Decay").contains ("!"),
+                   "Hybrid compare: the other machine's kick shows up\n" + hline ("bd_tune_080.wav", "Pitch").toStdString() + "\n" + hline ("bd_tune_080.wav", "Decay").toStdString());
+            CHECK (hrep.contains ("Hybrid machine"), "Hybrid compare names the machine");
+            hdir.deleteRecursively();
+        }
     }
 
     std::cout << (failures == 0 ? "\nALL PASSED\n" : "\nFAILURES: " + std::to_string (failures) + "\n");

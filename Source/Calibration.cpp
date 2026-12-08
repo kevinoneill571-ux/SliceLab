@@ -16,8 +16,20 @@ namespace
     const double positions[] { 0.0, 0.2, 0.8, 1.0 };   // besides 12 o'clock (0.5)
 
     /** The knobs the hardware has on each voice (SliceLab's extras, like the snare's Tune, are left out). */
-    std::vector<juce::String> hardwareKnobs (int v)
+    std::vector<juce::String> hardwareKnobs (Machine m, int v)
     {
+        if (m == Machine::hybrid)
+        {
+            switch (v)
+            {
+                case HybridDrums::kick:   return { "tune", "attack", "decay" };
+                case HybridDrums::snare:  return { "tune", "tone", "snappy" };
+                case HybridDrums::lowTom: case HybridDrums::midTom: case HybridDrums::hiTom: return { "tune", "decay" };
+                case HybridDrums::ride: case HybridDrums::crash: return { "tune" };
+                case HybridDrums::openHat: case HybridDrums::closedHat: return { "decay" };   // (SliceLab's hat Tune is an extra)
+                default: return {};
+            }
+        }
         switch (v)
         {
             case DrumSynth::kick:   return { "tune", "tone", "decay" };
@@ -30,15 +42,17 @@ namespace
         }
     }
 
-    juce::String paramId (int v, const juce::String& knob)
+    juce::String paramId (Machine m, int v, const juce::String& knob)
     {
+        if (m == Machine::hybrid) return DrumSynth::hybridParamId (v, knob);
         if (knob == "snappy") return "drum_sd_snappy";
         if (knob == "length") return "drum_cp_length";
         return "drum_" + DrumSynth::voiceId (v) + "_" + knob;
     }
 
-    juce::String knobLabel (int v, const juce::String& knob)
+    juce::String knobLabel (Machine m, int v, const juce::String& knob)
     {
+        if (m == Machine::hybrid) return knob.substring (0, 1).toUpperCase() + knob.substring (1);
         if (knob == "length") return "Offset (clap length)";
         if (knob == "tune" && v == DrumSynth::kick) return "Tuning (in the Accent section)";
         return knob.substring (0, 1).toUpperCase() + knob.substring (1);
@@ -66,8 +80,40 @@ namespace
     }
 }
 
-bool isTonal (int v)
+juce::String machineName (Machine m) { return m == Machine::hybrid ? "Hybrid" : "Analog"; }
+
+juce::String fileId (Machine m, int v)
 {
+    if (m == Machine::hybrid)
+    {
+        constexpr const char* ids[] { "bd", "sd", "lt", "mt", "ht", "rs", "cp", "rd", "cr", "oh", "ch" };
+        return ids[juce::jlimit (0, (int) HybridDrums::numVoices - 1, v)];
+    }
+    return DrumSynth::voiceId (v);
+}
+
+juce::String voiceName (Machine m, int v)
+{
+    return m == Machine::hybrid ? juce::String (HybridDrums::name (v)) : DrumSynth::voiceName (v);
+}
+
+int kitNote (Machine m, int v)
+{
+    // The Hybrid hardware's own note map: ride and crash sit where a General MIDI map has them,
+    // not on SliceLab's cowbell and cymbal notes.
+    if (m == Machine::hybrid)
+    {
+        constexpr int notes[] { 36, 38, 43, 47, 50, 37, 39, 51, 49, 46, 42 };
+        return notes[juce::jlimit (0, (int) HybridDrums::numVoices - 1, v)];
+    }
+    return DrumSynth::midiNote (v);
+}
+
+bool isTonal (Machine m, int v)
+{
+    if (m == Machine::hybrid)
+        return v != HybridDrums::clap && v != HybridDrums::ride && v != HybridDrums::crash
+            && v != HybridDrums::openHat && v != HybridDrums::closedHat;
     return v != DrumSynth::clap && v != DrumSynth::cymbal && v != DrumSynth::openHat && v != DrumSynth::closedHat;
 }
 
@@ -81,21 +127,21 @@ juce::String clockPosition (double p)
     return juce::String (juce::roundToInt (p * 100)) + "%";
 }
 
-std::vector<Take> takes()
+std::vector<Take> takes (Machine m)
 {
     std::vector<Take> t;
     for (int v = 0; v < DrumSynth::numVoices; ++v)
     {
-        const auto id = DrumSynth::voiceId (v);
-        t.push_back ({ v, id + "_center.wav", {} });
-        for (const auto& knob : hardwareKnobs (v))
+        const auto id = fileId (m, v);
+        t.push_back ({ m, v, id + "_center.wav", {} });
+        for (const auto& knob : hardwareKnobs (m, v))
             for (double p : positions)
-                t.push_back ({ v, id + "_" + knob + "_" + juce::String (juce::roundToInt (p * 100)).paddedLeft ('0', 3) + ".wav", { { knob, p } } });
+                t.push_back ({ m, v, id + "_" + knob + "_" + juce::String (juce::roundToInt (p * 100)).paddedLeft ('0', 3) + ".wav", { { knob, p } } });
     }
     return t;
 }
 
-juce::Result writeKit (const juce::File& folder)
+juce::Result writeKit (const juce::File& folder, Machine m)
 {
     if (! folder.createDirectory()) return juce::Result::fail ("Can't create " + folder.getFullPathName());
 
@@ -108,33 +154,39 @@ juce::Result writeKit (const juce::File& folder)
         {
             const double t = (kLeadIn + k * kSpacing) * 2.0 * ppq;
             const auto vel = (juce::uint8) (k < kHits / 2 ? 100 : 127);
-            seq.addEvent (juce::MidiMessage::noteOn (10, DrumSynth::midiNote (v), vel), t);
-            seq.addEvent (juce::MidiMessage::noteOff (10, DrumSynth::midiNote (v)), t + 0.1 * 2.0 * ppq);
+            seq.addEvent (juce::MidiMessage::noteOn (10, kitNote (m, v), vel), t);
+            seq.addEvent (juce::MidiMessage::noteOff (10, kitNote (m, v)), t + 0.1 * 2.0 * ppq);
         }
         seq.updateMatchedPairs();
         juce::MidiFile mf;
         mf.setTicksPerQuarterNote (ppq);
         mf.addTrack (seq);
-        auto f = folder.getChildFile (DrumSynth::voiceId (v) + ".mid");
+        auto f = folder.getChildFile (fileId (m, v) + ".mid");
         f.deleteFile();
         juce::FileOutputStream out (f);
         if (! out.openedOk() || ! mf.writeTo (out)) return juce::Result::fail ("Can't write " + f.getFullPathName());
     }
 
     juce::String md;
-    md << "# Recording kit\n\n"
+    md << "# Recording kit (" << machineName (m) << " machine)\n\n"
        << "Each take is one recording of one voice from its own output. For every take:\n\n"
-       << "1. Set every knob of the voice to 12 o'clock, its **Level fully right**, the **Accent** knob to 12 o'clock "
-          "and the toms, rim shot and clap switches to Tom, Rim and Clap. Leave the voice out of the FX bus.\n"
+       << (m == Machine::hybrid
+             ? "1. Set every knob of the voice to 12 o'clock, its **Level fully right** and the **Accent** knob to 12 o'clock. "
+               "Leave the voice out of the FX bus.\n"
+             : "1. Set every knob of the voice to 12 o'clock, its **Level fully right**, the **Accent** knob to 12 o'clock "
+               "and the toms, rim shot and clap switches to Tom, Rim and Clap. Leave the voice out of the FX bus.\n")
        << "2. Turn the knob named in the table to the position shown.\n"
        << "3. Play the voice's MIDI file (channel 10, 120 BPM) into the machine and record its output, from a "
           "little before the first hit to a second after the last. 16 hits: 8 normal, then 8 accented.\n"
        << "4. Save the recording as the file name shown (WAV or AIFF, any sample rate, mono or stereo) in one folder.\n\n"
-       << "Then run `SliceLabCalibrate compare <that folder>`: it writes REPORT.md there. Takes you skip are left out.\n\n"
-       << "| File | Voice | MIDI file | Knob | Position |\n|---|---|---|---|---|\n";
-    for (const auto& t : takes())
-        md << "| " << t.file << " | " << DrumSynth::voiceName (t.voice) << " | " << DrumSynth::voiceId (t.voice) << ".mid | "
-           << (t.settings.empty() ? juce::String ("(all centred)") : knobLabel (t.voice, t.settings[0].knob)) << " | "
+       << (m == Machine::hybrid
+             ? "The MIDI files use the notes in the table. If your machine is set to a different note map, change them to match.\n\n"
+               "Then run `SliceLabCalibrate compare <that folder> hybrid`: it writes REPORT.md there. Takes you skip are left out.\n\n"
+             : "Then run `SliceLabCalibrate compare <that folder>`: it writes REPORT.md there. Takes you skip are left out.\n\n")
+       << "| File | Voice | MIDI file | Note | Knob | Position |\n|---|---|---|---|---|---|\n";
+    for (const auto& t : takes (m))
+        md << "| " << t.file << " | " << voiceName (m, t.voice) << " | " << fileId (m, t.voice) << ".mid | " << kitNote (m, t.voice) << " | "
+           << (t.settings.empty() ? juce::String ("(all centred)") : knobLabel (m, t.voice, t.settings[0].knob)) << " | "
            << (t.settings.empty() ? juce::String ("12 o'clock") : clockPosition (t.settings[0].position)) << " |\n";
     if (! folder.getChildFile ("TAKES.md").replaceWithText (md)) return juce::Result::fail ("Can't write TAKES.md");
     return juce::Result::ok();
@@ -222,7 +274,8 @@ juce::AudioBuffer<float> renderTake (const Take& t, double sr)
     {
         if (auto* p = proc.apvts.getParameter (id)) p->setValueNotifyingHost (p->convertTo0to1 (value));
     };
-    set ("drum_hybrid", 0.0f);
+    const bool hybrid = t.machine == Machine::hybrid;
+    set ("drum_hybrid", hybrid ? 1.0f : 0.0f);
     set ("drum_accent", 50.0f);
     for (int v = 0; v < DrumSynth::numVoices; ++v)
     {
@@ -233,7 +286,14 @@ juce::AudioBuffer<float> renderTake (const Take& t, double sr)
     }
     set ("drum_sd_snappy", 50.0f);
     set ("drum_cp_length", 50.0f);
-    for (const auto& s : t.settings) set (paramId (t.voice, s.knob), (float) (s.position * 100.0));
+    for (int v = 0; v < DrumSynth::numVoices; ++v)
+    {
+        set (DrumSynth::hybridParamId (v, "level"), 100.0f);
+        for (const auto* k : { "tune", "decay" }) set (DrumSynth::hybridParamId (v, k), 50.0f);
+    }
+    for (const auto* k : { "attack" }) set (DrumSynth::hybridParamId (DrumSynth::kick, k), 50.0f);
+    for (const auto* k : { "tone", "snappy" }) set (DrumSynth::hybridParamId (DrumSynth::snare, k), 50.0f);
+    for (const auto& s : t.settings) set (paramId (t.machine, t.voice, s.knob), (float) (s.position * 100.0));
 
     DrumSynth ds;
     ds.attach (proc.apvts);
@@ -251,14 +311,14 @@ juce::AudioBuffer<float> renderTake (const Take& t, double sr)
     return out;
 }
 
-juce::String compare (const juce::File& folder)
+juce::String compare (const juce::File& folder, Machine m)
 {
     juce::AudioFormatManager fm;
     fm.registerBasicFormats();
 
     struct Result { Take take; Hit rec, ours, recAcc, oursAcc; bool found = false; };
     std::vector<Result> results;
-    for (const auto& t : takes())
+    for (const auto& t : takes (m))
     {
         auto f = folder.getChildFile (t.file);
         if (! f.existsAsFile()) f = f.withFileExtension ("aif");
@@ -273,7 +333,7 @@ juce::String compare (const juce::File& folder)
         Result r;
         r.take = t;
         std::vector<Hit> rn, ra, on, oa;
-        const bool tonal = isTonal (t.voice);
+        const bool tonal = isTonal (m, t.voice);
         if (! sliceTake (rec, sr, rn, ra, tonal)) continue;
         if (! sliceTake (renderTake (t, sr), sr, on, oa, tonal)) continue;
         auto avg = [] (const std::vector<Hit>& hs)
@@ -290,7 +350,7 @@ juce::String compare (const juce::File& folder)
     }
 
     juce::String md;
-    md << "# SliceLab against the recordings\n\n";
+    md << "# SliceLab's " << machineName (m) << " machine against the recordings\n\n";
     if (results.empty())
     {
         md << "No takes found in " << folder.getFullPathName() << ". Name the recordings as TAKES.md lists them.\n";
@@ -321,7 +381,7 @@ juce::String compare (const juce::File& folder)
     for (const auto& r : results)
     {
         const auto& f = r.take.file;
-        if (isTonal (r.take.voice)) row (f, "Pitch", r.rec.pitchHz, r.ours.pitchHz, " Hz", false, 5.0);
+        if (isTonal (m, r.take.voice)) row (f, "Pitch", r.rec.pitchHz, r.ours.pitchHz, " Hz", false, 5.0);
         row (f, "Decay", r.rec.decayMs, r.ours.decayMs, " ms", false, 15.0);
         row (f, "Brightness", r.rec.centroidHz, r.ours.centroidHz, " Hz", false, 15.0);
         row (f, "Accent", 20.0 * std::log10 (r.recAcc.peak / r.rec.peak), 20.0 * std::log10 (r.oursAcc.peak / r.ours.peak), "", true, 1.5);
