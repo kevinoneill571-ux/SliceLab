@@ -143,7 +143,8 @@ keep ringing between hits, as the circuit does, so fast repeats don't restart fr
   **congas**, the rim shot to **claves** and the clap to **maracas**. The closed hat cuts off the open hat.
   The original's own knobs work as they did: the kick's Tone and Decay, the snare's Tone (how much of its upper
   drum) and Snappy, the toms' tuning, the cymbal's Tone and Decay, the open hat's Decay. The extras are tuned to
-  leave the original sound at 12 o'clock: Tune on the kick and snare, Tone on the hats.
+  leave the original sound at 12 o'clock: Tune on the kick and snare, Tune and Tone on the hats. The hats' Tune
+  moves their pitch up to an octave either way without changing the cymbal.
 - **Analog / Hybrid** (top right of the Voices panel) switches between two drum machines. **Analog** is the
   machine above. **Hybrid** is a model of a later machine from the same family: its kick, snare, toms, rim shot
   and clap are analog circuits, modelled from its service manual's schematic (oscillators, envelopes, the
@@ -153,7 +154,8 @@ keep ringing between hits, as the circuit does, so fast repeats don't restart fr
   cut to 6 bits) and plays them through a model of the original's playback circuit: the address counter,
   converter, envelope and filters. Ride and Crash take the Cowbell and Cymbal slots.
   Hybrid has its own knobs, shown in orange: Level on every voice, Tune and Decay where the original had them,
-  the kick's Attack, the snare's Tone and Snappy. Patterns, MIDI notes, Accent, Volume, Send, mute / solo and
+  the kick's Attack, the snare's Tone and Snappy. The hats also get a Tune knob the original didn't have: it
+  moves their pitch up to an octave either way (12 o'clock is the original sound). Patterns, MIDI notes, Accent, Volume, Send, mute / solo and
   stems work the same in both. Switching machines lets the hits already playing ring on.
 - **Click a voice's name** to hear it and to show its steps in the step row at the bottom.
 - **Accent** makes the trigger pulse taller, as on the original (a normal hit is 4 V, Accent at full makes it

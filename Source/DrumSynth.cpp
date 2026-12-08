@@ -12,10 +12,10 @@ namespace
     constexpr const char* altNames[] { "", "", "Low conga", "Mid conga", "Hi conga", "Claves", "Maracas", "", "", "", "" };
     constexpr int notes[] { 36, 40, 45, 47, 50, 37, 39, 56, 51, 46, 42 };
 
-    bool hasTune (int v)  { return v <= DrumSynth::hiTom; }
-    // the Hybrid machine's knobs, as on its panel: Tune on the drums, ride and crash; Decay on the
+    bool hasTune (int v)  { return v <= DrumSynth::hiTom || v == DrumSynth::openHat || v == DrumSynth::closedHat; }
+    // the Hybrid machine's knobs, as on its panel: Tune on the drums, ride and crash (and the hats, an addition); Decay on the
     // kick, toms and hats; Tone and Snappy on the snare; Attack on the kick
-    bool hybridTune (int v)  { return v <= DrumSynth::hiTom || v == DrumSynth::cowbell || v == DrumSynth::cymbal; }
+    bool hybridTune (int v)  { return v != DrumSynth::rim && v != DrumSynth::clap; }
     bool hybridDecay (int v) { return v == DrumSynth::kick || (v >= DrumSynth::lowTom && v <= DrumSynth::hiTom) || v >= DrumSynth::openHat; }
     bool hasTone (int v)  { return v == DrumSynth::kick || v == DrumSynth::snare || v >= DrumSynth::cymbal; }
     bool hasDecay (int v) { return v == DrumSynth::kick || v == DrumSynth::cymbal || v == DrumSynth::openHat; }
@@ -325,6 +325,20 @@ void DrumSynth::reset()
     designMetal();
 }
 
+// bridged-T band-pass in an inverting amp's feedback (see designMetal)
+void DrumSynth::designBand (Analog& f, double Cin, double Rin, double C, double Rleg, double Rfb, double fs)
+{
+    const double A1 = Rleg * 2.0 * C, A2 = Rfb * Rleg * C * C, T = Rin * Cin;
+    f.design ({ 0, -Cin * Rfb, -Cin * Rfb * A1, 0, 0 }, { 1, A1 + T, A2 + T * A1, T * A2, 0 }, 3, fs,
+              1.0 / (twoPi * C * std::sqrt (Rleg * Rfb)));
+}
+
+void DrumSynth::designBandHigh (Analog& f, double pitch) const
+{
+    // the high band; `pitch` scales its capacitors (pitch 2 = an octave up)
+    designBand (f, 0.001e-6 / pitch, 22e3, 0.0033e-6 / pitch, 560.0, 82e3, sr * metalOver);
+}
+
 void DrumSynth::designMetal()
 {
     // The six oscillators are mixed and split into two bands by bridged-T band-pass filters
@@ -333,14 +347,8 @@ void DrumSynth::designMetal()
     //   low band:  C10 .0033, R52 33k in; C13 = C14 .0068, R56 560, R57 82k  (~3.5 kHz, Q 6)
     metalOver = juce::jmax (1, (int) std::lround (176400.0 / sr));
     const double fsMetal = sr * metalOver;
-    auto band = [fsMetal] (Analog& f, double Cin, double Rin, double C, double Rleg, double Rfb)
-    {
-        const double A1 = Rleg * 2.0 * C, A2 = Rfb * Rleg * C * C, T = Rin * Cin;
-        f.design ({ 0, -Cin * Rfb, -Cin * Rfb * A1, 0, 0 }, { 1, A1 + T, A2 + T * A1, T * A2, 0 }, 3, fsMetal,
-                  1.0 / (twoPi * C * std::sqrt (Rleg * Rfb)));
-    };
-    band (bandHigh, 0.001e-6, 22e3, 0.0033e-6, 560.0, 82e3);
-    band (bandLow, 0.0033e-6, 33e3, 0.0068e-6, 560.0, 82e3);
+    designBandHigh (bandHigh, 1.0);
+    designBand (bandLow, 0.0033e-6, 33e3, 0.0068e-6, 560.0, 82e3, fsMetal);
 
     // 4th-order Butterworth low-pass at 22 kHz: brings the metal bands down to the host rate,
     // and keeps the noise to the audible band above 48 kHz
@@ -555,6 +563,13 @@ void DrumSynth::trigger (int v, bool accent, float gain)
             // + R162 33k; R470k || C220p). Tone isn't on the original: it moves both filters by up
             // to 1.25 octaves either way; 50% is the stock circuit.
             const bool open = v == openHat;
+            // Tune isn't on the original either: it moves the hat's own copy of the six oscillators
+            // and the high band up to an octave either way. It starts in step with the shared ones,
+            // so at 50% the hat is the stock circuit, note for note.
+            s.pitch = std::pow (2.0, (tune - 0.5) * 2.0);
+            s.ph = metalPh;
+            s.band = bandHigh;
+            if (s.pitch != 1.0) designBandHigh (s.band, s.pitch);
             const double r = std::pow (2.0, -(tone - 0.5) * 2.5);
             sallenKeyHighPass (s.post1, (open ? 0.0015e-6 : 0.001e-6) * r, 2.7e3, 68e3, 1.0, fm);
             outputStage (s.post2, open ? 39e3 : 33e3, 470e-12 * r, 470e3, 220e-12, fm);
@@ -862,9 +877,22 @@ void DrumSynth::render (float* left, float* right, int numSamples, float* const*
                 }
                 m *= 1.0 / 6.0;
                 const double high = bandHigh.process (m), low = bandLow.process (m);
-                for (int v : { (int) cymbal, (int) openHat, (int) closedHat })
-                    if (vs[(size_t) v].active)
-                        vs[(size_t) v].metalOut = renderMetal (v, vs[(size_t) v], high, low);
+                if (vs[(size_t) cymbal].active)
+                    vs[(size_t) cymbal].metalOut = renderMetal (cymbal, vs[(size_t) cymbal], high, low);
+                for (int v : { (int) openHat, (int) closedHat })
+                {
+                    auto& h = vs[(size_t) v];
+                    if (! h.active) continue;
+                    double hm = 0.0;
+                    for (size_t k = 0; k < 6; ++k)
+                    {
+                        const double inc = metalFreqs[k] * h.pitch / fsMetal;
+                        h.ph[k] += inc;
+                        if (h.ph[k] >= 1.0) h.ph[k] -= 1.0;
+                        hm += square (h.ph[k], inc);
+                    }
+                    h.metalOut = renderMetal (v, h, h.band.process (hm * (1.0 / 6.0)), 0.0);
+                }
             }
         }
 

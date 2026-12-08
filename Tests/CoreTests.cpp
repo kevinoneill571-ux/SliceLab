@@ -1634,6 +1634,42 @@ int main()
             };
             auto setP = [&] (const juce::String& id, float v) { auto* q = p.apvts.getParameter (id); q->setValueNotifyingHost (q->convertTo0to1 (v)); };
 
+            // Hats: Tune (an addition) raises the pitch; zero crossings per second over the first 40 ms
+            {
+                auto zcr = [&] (const std::vector<float>& x)
+                {
+                    int z = 0;
+                    for (size_t i = 1; i < (size_t) (0.04 * fs); ++i) if ((x[i - 1] < 0) != (x[i] < 0)) ++z;
+                    return z / 0.04;
+                };
+                if (auto dump = juce::SystemStats::getEnvironmentVariable ("SLICELAB_HATDUMP", {}); dump.isNotEmpty())
+                    for (int v : { (int) DrumSynth::openHat, (int) DrumSynth::closedHat })
+                    {
+                        DrumSynth fresh;
+                        fresh.attach (p.apvts);
+                        fresh.prepare (fs);
+                        std::vector<float> l ((size_t) (0.5 * fs)), r (l.size());
+                        fresh.trigger (v, false);
+                        fresh.render (l.data(), r.data(), (int) l.size());
+                        juce::File (dump + "_" + DrumSynth::voiceId (v)).replaceWithData (l.data(), l.size() * sizeof (float));
+                    }
+                for (int v : { (int) DrumSynth::openHat, (int) DrumSynth::closedHat })
+                {
+                    const juce::String id = "drum_" + DrumSynth::voiceId (v) + "_tune";
+                    CHECK (p.apvts.getParameter (id) != nullptr, "hats have a Tune knob");
+                    if (p.apvts.getParameter (id) == nullptr) continue;
+                    setP (id, 0.0f);
+                    const double lo = zcr (play (v, false, 0.1));
+                    setP (id, 50.0f);
+                    const double mid = zcr (play (v, false, 0.1));
+                    setP (id, 100.0f);
+                    const double hi = zcr (play (v, false, 0.1));
+                    setP (id, 50.0f);
+                    CHECK (lo < 0.85 * mid && mid < 0.85 * hi, DrumSynth::voiceName (v, false).toStdString() + ": Tune raises the pitch ("
+                           + std::to_string ((int) lo) + " / " + std::to_string ((int) mid) + " / " + std::to_string ((int) hi) + " crossings/s)");
+                }
+            }
+
             // The manual's figures (mid settings; pitch 0 = not listed). The snare is built with the
             // production parts the schematic marks as changed; the table's 238 / 476 Hz are the early
             // parts, so it's checked at the production pitch (173 Hz) instead. The rim shot lists
@@ -1713,8 +1749,10 @@ int main()
 
             // the same at other sample rates: every voice stays finite and close to its level at 48 kHz
             {
+                // the noisy voices (snare, clap, hats) vary from hit to hit, so each is the sum of 24 hits
+                constexpr int takes = 24;
                 std::array<double, DrumSynth::numVoices> ref {};
-                for (int v = 0; v < DrumSynth::numVoices; ++v) { double pk = 0; for (int k = 0; k < 6; ++k) pk += peakOf (play (v, false, 0.4)); ref[(size_t) v] = pk; }
+                for (int v = 0; v < DrumSynth::numVoices; ++v) { double pk = 0; for (int k = 0; k < takes; ++k) pk += peakOf (play (v, false, 0.4)); ref[(size_t) v] = pk; }
                 bool sane = true;
                 std::string bad;
                 for (double rate : { 44100.0, 96000.0, 192000.0 })
@@ -1725,7 +1763,7 @@ int main()
                     for (int v = 0; v < DrumSynth::numVoices; ++v)
                     {
                         double total = 0;
-                        for (int k = 0; k < 6; ++k)
+                        for (int k = 0; k < takes; ++k)
                         {
                             other.reset();
                             const int n = (int) (0.4 * rate);
@@ -2834,6 +2872,28 @@ int main()
             ds.render (l.data() + cut, r.data() + cut, n - cut);
             const auto alone = play (H::openHat, false, 0.6);
             CHECK (at (l, 0.3, 0.4) < 0.05f * at (alone, 0.3, 0.4), "hats: the closed hat cuts the open hat");
+        }
+
+        // Hats, crash and ride: Tune raises the pitch (zero crossings per second over the first 40 ms)
+        {
+            auto zcr = [&] (const std::vector<float>& x)
+            {
+                int z = 0;
+                for (size_t i = 1; i < (size_t) (0.04 * fs); ++i) if ((x[i - 1] < 0) != (x[i] < 0)) ++z;
+                return z / 0.04;
+            };
+            for (int v : { (int) H::openHat, (int) H::closedHat, (int) H::cymbal, (int) H::cowbell })
+            {
+                knob (v, "tune", 0.0f);
+                const double lo = zcr (play (v, false, 0.1));
+                knob (v, "tune", 50.0f);
+                const double mid = zcr (play (v, false, 0.1));
+                knob (v, "tune", 100.0f);
+                const double hi = zcr (play (v, false, 0.1));
+                knob (v, "tune", 50.0f);
+                CHECK (lo < 0.85 * mid && mid < 0.85 * hi, ds.nameOf (v).toStdString() + ": Tune raises the pitch ("
+                       + std::to_string ((int) lo) + " / " + std::to_string ((int) mid) + " / " + std::to_string ((int) hi) + " crossings/s)");
+            }
         }
 
         // Crash and ride: Tune speeds up the sample clock, so the sound gets higher and shorter
