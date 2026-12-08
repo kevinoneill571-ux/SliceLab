@@ -90,6 +90,7 @@ namespace
             case EditMode::prob:   st.prob = ! st.prob; st.on = st.on || st.prob; break;
             case EditMode::flam:   st.flam = ! st.flam; st.on = st.on || st.flam; break;
             case EditMode::repeat: st.repeat = (uint8_t) (st.repeat >= 8 ? 1 : st.repeat * 2); st.on = true; break;
+            case EditMode::rand:   if (lane.kind != seq::LaneKind::bass) { st.rand = ! st.rand; st.on = st.on || st.rand; } break;
             default: break;
         }
     }
@@ -348,6 +349,7 @@ void StepCells::paint (juce::Graphics& g)
             }
             if (st.prob) tags << "%";
             if (st.flam) tags << "F";
+            if (st.rand) tags << "?";
             if (st.repeat > 1 && ! isBass) tags << "x" << (int) st.repeat;
             if (tags.isNotEmpty())
                 g.drawText (tags, r.reduced (2.0f), juce::Justification::centredBottom, false);
@@ -584,7 +586,8 @@ DrumView::DrumView (SliceLabProcessor& p)
         addAndMakeVisible (c);
 
     editMode.setTooltip ("What clicking a step does: turn it on/off, accent it, make it play by chance (Prob), "
-                         "add a grace hit (Flam), or repeat it 2, 4 or 8 times");
+                         "add a grace hit (Flam), repeat it 2, 4 or 8 times, or make it one of a random pick (Rand: "
+                         "of the voices with Rand on a step, one plays, chosen at random each time)");
     editMode.onChange = [this] (int) { cells.repaint(); };
     addAndMakeVisible (editMode);
     const char* pageNames[] { "1-16", "17-32", "33-48", "49-64" };
@@ -754,7 +757,7 @@ void DrumView::resized()
         top.removeFromRight (10);
         layoutPages (pages, top.removeFromRight (juce::jmin (260, top.getWidth() / 2)));
         top.removeFromRight (10);
-        editMode.setBounds (top.removeFromRight (juce::jmin (360, top.getWidth())));
+        editMode.setBounds (top.removeFromRight (juce::jmin (420, top.getWidth())));
         inner.removeFromTop (6);
         cells.setBounds (inner);
     }
@@ -917,7 +920,8 @@ SequencerView::SequencerView (SliceLabProcessor& p) : proc (p), groove (p)
     };
     addAndMakeVisible (addLane);
     editMode.setTooltip ("What clicking a step does: turn it on/off, accent it, make it play by chance (Prob), "
-                         "add a grace hit (Flam), or repeat it 2, 4 or 8 times");
+                         "add a grace hit (Flam), repeat it 2, 4 or 8 times, or make it one of a random pick (Rand: "
+                         "of the voices with Rand on a step, one plays, chosen at random each time)");
     editMode.onChange = [this] (int) { for (auto& r : rows) r->cells.repaint(); };
     addAndMakeVisible (editMode);
     const char* pageNames[] { "1-16", "17-32", "33-48", "49-64" };
@@ -1079,7 +1083,7 @@ void SequencerView::resized()
     {
         auto b = bottomArea.reduced (10, 6);
         auto top = b;
-        editMode.setBounds (top.removeFromLeft (juce::jmin (360, top.getWidth() / 3)).withSizeKeepingCentre (juce::jmin (360, top.getWidth() / 3), 30));
+        editMode.setBounds (top.removeFromLeft (juce::jmin (420, top.getWidth() / 3)).withSizeKeepingCentre (juce::jmin (420, top.getWidth() / 3), 30));
         top.removeFromLeft (12);
         layoutPages (pages, top.removeFromLeft (240).withSizeKeepingCentre (240, 30));
         top.removeFromLeft (16);

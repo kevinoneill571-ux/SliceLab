@@ -11,7 +11,8 @@
     pad of a track. The Accent lane makes every hit on its steps accented.
 
     Steps can be flagged for probability (play only some of the time), flam (a quieter grace
-    hit just before) and repeat (2, 4 or 8 quick hits in the step). Each lane may have its own
+    hit just before), repeat (2, 4 or 8 quick hits in the step) and random (of the voices with
+    Rand on a step, one plays, picked at random each time). Each lane may have its own
     length (polymeter). Global swing, probability and flam amounts apply to the whole
     sequencer.
 
@@ -26,9 +27,10 @@ namespace seq
         uint8_t repeat = 1;          // 1, 2, 4 or 8 hits in the step
         uint8_t note = 36;           // bass lanes: the MIDI note (36 = C1 in Live)
         uint8_t ties = 1;            // bass lanes: how many steps the note lasts (1..16)
+        bool rand = false;           // one of the voices with Rand on this step plays, picked at random
         bool operator== (const Step& o) const noexcept
         {
-            return on == o.on && prob == o.prob && flam == o.flam && repeat == o.repeat
+            return on == o.on && prob == o.prob && flam == o.flam && rand == o.rand && repeat == o.repeat
                 && note == o.note && ties == o.ties;
         }
     };

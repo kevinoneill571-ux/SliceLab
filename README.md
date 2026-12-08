@@ -182,13 +182,15 @@ A step sequencer runs across the whole plugin: it plays the drums, and also **ch
   Click a step to switch it on or off, or drag across to paint several.
 - **Edit mode** decides what a click does: **Steps** (on / off), **Accent** (accents that step for every lane),
   **Prob** (plays only some of the time, by the Prob amount; shows %), **Flam** (a quieter grace hit just
-  before; shows F) or **Repeat** (2, 4 or 8 quick hits in the step; shows x2, x4, x8; click again to step through).
+  before; shows F), **Repeat** (2, 4 or 8 quick hits in the step; shows x2, x4, x8; click again to step through)
+  or **Rand** (shows ?): on each step, of the voices with Rand there, one plays, picked at random each time,
+  as the RD-8's Random function does (good for random tom fills).
 - **Groove**: **Swing** pushes every second step later (Off = straight, 66% feels like triplets), **Prob** is the
   chance for Prob steps, **Flam** is the grace hit's spacing, **Step size** (1/8, 1/8T, 1/16, 1/16T, 1/32) and
   **Length** (1-64 steps) belong to the pattern.
 - **SEQUENCER page**: every lane of the pattern on one grid. **+ ADD LANE** adds a drum voice, a **chop** of the
   program on screen (the Edit page's sample) or a **pad of one of your tracks** (up to 24 lanes). Click a lane's
-  name to change its sound, clear it or remove it. **M** mutes a lane, **S** solos it, and **Length** gives a lane
+  name to change its sound, clear it or remove it. **M** mutes a lane, **S** solos it (solo wins over mute, as on the RD-8), and **Length** gives a lane
   its own length (Pat = the pattern's), so lanes of 3 or 5 steps loop against 16 for polyrhythms.
 - Chops and pads play like a pad hit and are let go near the end of the step (Note on slices stop there;
   One shot slices play out).
