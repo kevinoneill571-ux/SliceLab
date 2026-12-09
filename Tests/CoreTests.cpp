@@ -1171,6 +1171,45 @@ int main()
             CHECK (p.getData().slices[0].tuneSemis == 5.0f && p.getProgramInfo (4).name.endsWith ("3"), "each keeps its slice's pad settings and number");
         }
 
+        // Pads cut on the Edit page: saved with the program, and a new track starts with it
+        {
+            SliceLabProcessor p;
+            makeToneProcessor (p, 2.0, 220.0);
+            const int n = p.getData().numSamples();
+            p.applyEdit ([n] (SampleData& d) { d.slices = slicesFromBoundaries ({ n / 4, n / 2, 3 * n / 4 }, n); });
+            CHECK (p.getEditorPadsCut() == Track::PadsCut::anyPad, "the Edit page's pads cut Any pad by default");
+            auto hit = [&] (int idx)
+            {
+                juce::AudioBuffer<float> io (2, 512);
+                p.uiNoteOn (SliceLabProcessor::kEditorSource, idx, 1.0f);
+                for (int k = 0; k < 4; ++k) { juce::MidiBuffer none; p.processBlock (io, none); }
+            };
+            auto sounding = [&]
+            {
+                int v = 0;
+                for (int i = 0; i < SliceLabProcessor::kMaxVoices; ++i)
+                    if (p.voiceSources[(size_t) i].load() == SliceLabProcessor::kEditorSource && p.voicePlayheads[(size_t) i].load() >= 0) ++v;
+                return v;
+            };
+            hit (0); hit (1); hit (2);
+            CHECK (sounding() == 1, "Edit page, Any pad: one chop sounds at a time (" + std::to_string (sounding()) + ")");
+            p.setEditorPadsCut (Track::PadsCut::samePad);
+            hit (0); hit (0);
+            CHECK (sounding() == 2, "Edit page, Same pad: a pad stops its own last hit (" + std::to_string (sounding()) + ")");
+            p.setEditorPadsCut (Track::PadsCut::off);
+            hit (1);
+            CHECK (sounding() == 3, "Edit page, Off: hits overlap (" + std::to_string (sounding()) + ")");
+
+            p.setEditorPadsCut (Track::PadsCut::samePad);
+            juce::String err;
+            CHECK (p.sliceToNewTrack (err) == 0 && p.getTrack (0).padsCut == Track::PadsCut::samePad, "Slice to new track keeps the Edit page's pads cut");
+            juce::MemoryBlock state;
+            p.getStateInformation (state);
+            SliceLabProcessor q;
+            q.setStateInformation (state.getData(), (int) state.getSize());
+            CHECK (q.getEditorPadsCut() == Track::PadsCut::samePad, "the Edit page's pads cut is saved");
+        }
+
         // Pads cut on tracks: Any pad (the default), Same pad, Off
         {
             SliceLabProcessor p;

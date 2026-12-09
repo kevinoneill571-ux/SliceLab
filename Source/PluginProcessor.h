@@ -164,6 +164,8 @@ public:
     void renameTrack (int index, const juce::String& name);
     void setTrackChannel (int index, int channel);
     void setTrackPadsCut (int index, slicelab::Track::PadsCut);
+    void setEditorPadsCut (slicelab::Track::PadsCut);   // the Edit page's program (saved with its chop settings)
+    slicelab::Track::PadsCut getEditorPadsCut() const noexcept { return (slicelab::Track::PadsCut) juce::jlimit (0, 2, chopSettings.padsCut); }
     void assignChopToPad (int track, int pad, int chop);
     void resetTrackPads (int track);
     void setTrackPadParams (int track, int pad, const std::function<void (slicelab::Slice&)>& fn);

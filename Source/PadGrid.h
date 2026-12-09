@@ -61,6 +61,7 @@ private:
 
     SliceLabProcessor& proc;
     DataField lowKey { "Low key" };
+    DataField padsCut { "Pads cut" };   // the program's (shown when the grid shows the Edit page's program)
     juce::TextButton learn { "Learn" };
 
     juce::Rectangle<int> bankArea, gridArea, legendArea, keyboardHintArea;

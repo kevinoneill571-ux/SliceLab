@@ -103,6 +103,11 @@ Bank buttons: green = the bank shown in the center, white dot = the bank has sam
 blue = a key just played a pad in that bank while another bank is shown. Only clicking a bank
 button changes which bank is shown, and the plugin always opens on bank A.
 
+**PADS CUT** (under the bank buttons) decides what a new hit stops, so you can hear the chops the way a track
+will play them. *Any pad* (the default): each hit stops whatever was playing, one chop at a time. *Same pad*:
+hitting a pad again stops its own last hit. *Off*: hits overlap. Each program keeps its own setting, and
+**SLICE TO NEW TRACK** gives the new track the same one (change it there on the Tracks page).
+
 ### Playing the pads from a MIDI keyboard
 Nothing to map: keys count up from the **low key** (C1 by default) across every bank.
 Keys 1-16 play bank A, key 17 plays bank B pad 1, key 33 plays bank C pad 1, and so on.

@@ -798,10 +798,10 @@ void SliceLabProcessor::startVoice (int source, int idx, int note, int channel, 
     const Slice& s = *sp;
     if (s.length() <= 0) return;
 
-    // Pads cut (tracks): a new hit stops the track's last sound, or that pad's last hit.
-    if (source != kEditorSource)
+    // Pads cut: a new hit stops the last sound (of the track, or of the Edit page's program), or that pad's last hit.
     {
-        const auto cut = tracks[(size_t) source]->padsCut;
+        const auto cut = source != kEditorSource ? tracks[(size_t) source]->padsCut
+                                                 : (Track::PadsCut) juce::jlimit (0, 2, chopSettings.padsCut);
         if (cut != Track::PadsCut::off)
             for (auto& v : voices)
                 if (v.active && v.source == source && v.program < 0 && (cut == Track::PadsCut::anyPad || v.slice == idx))
@@ -1639,6 +1639,7 @@ int SliceLabProcessor::sliceToNewTrack (juce::String& error)
     t->name = juce::File::createFileWithoutCheckingPath ("/" + data.name).getFileNameWithoutExtension();
     if (t->name.isEmpty()) t->name = "Track";
     t->midiChannel = nextFreeChannel();
+    t->padsCut = (Track::PadsCut) juce::jlimit (0, 2, chopSettings.padsCut);   // plays as it did on the Edit page
     t->assignChopsInOrder();
     addTrack (std::move (t));
     return currentTrack;
@@ -1680,6 +1681,13 @@ void SliceLabProcessor::setTrackPadsCut (int index, Track::PadsCut cut)
     if (index < 0 || index >= (int) tracks.size()) return;
     const juce::SpinLock::ScopedLockType lock (dataLock);
     tracks[(size_t) index]->padsCut = cut;
+    ++dataVersion;
+}
+
+void SliceLabProcessor::setEditorPadsCut (Track::PadsCut cut)
+{
+    const juce::SpinLock::ScopedLockType lock (dataLock);
+    chopSettings.padsCut = (int) cut;
     ++dataVersion;
 }
 
@@ -2103,6 +2111,7 @@ juce::ValueTree SliceLabProcessor::chopToTree (const ChopSettings& c)
     tree.setProperty ("bpm", c.bpm, nullptr);
     tree.setProperty ("beatsPerSlice", c.beatsPerSlice, nullptr);
     tree.setProperty ("snap", c.snapToZero, nullptr);
+    tree.setProperty ("padsCut", c.padsCut, nullptr);
     return tree;
 }
 
@@ -2117,6 +2126,7 @@ ChopSettings SliceLabProcessor::chopFromTree (const juce::ValueTree& c)
     s.bpm           = c.getProperty ("bpm", 90.0);
     s.beatsPerSlice = c.getProperty ("beatsPerSlice", 1.0);
     s.snapToZero    = c.getProperty ("snap", true);
+    s.padsCut       = juce::jlimit (0, 2, (int) c.getProperty ("padsCut", 2));
     return s;
 }
 

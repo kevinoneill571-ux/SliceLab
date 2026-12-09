@@ -159,7 +159,7 @@ void ChopPanel::loadSettings()
 
 ChopSettings ChopPanel::readSettings() const
 {
-    ChopSettings s;
+    ChopSettings s = proc.chopSettings;   // keeps what this panel doesn't show (Pads cut)
     s.mode = kSegmentModes[juce::jlimit (0, 3, mode.getSelected())];
     s.sensitivity = (float) sensitivity.getValue();
     s.minSliceMs = (float) minLength.getValue();
