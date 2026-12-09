@@ -1,4 +1,5 @@
 #include "Sequencer.h"
+#include <algorithm>
 #include <cmath>
 
 namespace seq
@@ -70,6 +71,112 @@ bool SongRow::owns (const Lane& l) const noexcept
         case RowKind::track: return l.kind == LaneKind::trackPad && l.trackUid == trackUid;
     }
     return false;
+}
+
+//==============================================================================
+namespace
+{
+    RowKind rowKindOf (const Lane& l) noexcept
+    {
+        switch (l.kind)
+        {
+            case LaneKind::chop:     return RowKind::chops;
+            case LaneKind::bass:     return RowKind::bass;
+            case LaneKind::trackPad: return RowKind::track;
+            case LaneKind::accent:
+            case LaneKind::drum:     break;
+        }
+        return RowKind::drums;
+    }
+
+    bool laneInPart (const Lane& l, RowKind kind, int uid) noexcept
+    {
+        return rowKindOf (l) == kind && (kind != RowKind::track || l.trackUid == uid);
+    }
+
+    int laneHits (const Lane& l, int patternLength) noexcept
+    {
+        const int len = juce::jlimit (1, kMaxSteps, l.length > 0 ? l.length : patternLength);
+        int n = 0;
+        for (int i = 0; i < len; ++i) if (l.steps[(size_t) i].on) ++n;
+        return n;
+    }
+}
+
+std::vector<PatternPart> partsOf (const Pattern& pat)
+{
+    std::vector<PatternPart> parts;
+    auto add = [&parts] (RowKind k, int uid, int hits)
+    {
+        for (auto& p : parts)
+            if (p.kind == k && (k != RowKind::track || p.trackUid == uid)) { p.hits += hits; return; }
+        parts.push_back ({ k, uid, hits });
+    };
+    // fixed order first, so the list doesn't jump around
+    for (auto k : { RowKind::drums, RowKind::chops, RowKind::bass })
+        for (const auto& l : pat.lanes)
+            if (rowKindOf (l) == k && l.kind != LaneKind::accent) add (k, 0, laneHits (l, pat.length));
+    for (const auto& l : pat.lanes)
+        if (l.kind == LaneKind::trackPad) add (RowKind::track, l.trackUid, laneHits (l, pat.length));
+    // the drums part also counts if only its accents or filter automation are set
+    bool drumExtras = pat.hasCutoff();
+    for (const auto& l : pat.lanes) if (l.kind == LaneKind::accent && laneHits (l, pat.length) > 0) drumExtras = true;
+    if (drumExtras) add (RowKind::drums, 0, 0);
+
+    parts.erase (std::remove_if (parts.begin(), parts.end(), [&] (const PatternPart& p)
+                 { return p.hits == 0 && ! (p.kind == RowKind::drums && drumExtras); }), parts.end());
+    return parts;
+}
+
+std::vector<bool> stepsWithHits (const Pattern& pat)
+{
+    const int len = juce::jlimit (1, kMaxSteps, pat.length);
+    std::vector<bool> on ((size_t) len, false);
+    for (const auto& l : pat.lanes)
+    {
+        if (l.kind == LaneKind::accent) continue;
+        const int ll = juce::jlimit (1, kMaxSteps, l.length > 0 ? l.length : pat.length);
+        for (int i = 0; i < len; ++i)
+            if (l.steps[(size_t) (i % ll)].on) on[(size_t) i] = true;
+    }
+    return on;
+}
+
+bool Sequencer::patternInSong (int index) const noexcept
+{
+    for (const auto& r : song.rows)
+        for (const auto& b : r.blocks)
+            if (b.pattern == index) return true;
+    return false;
+}
+
+void Sequencer::deletePattern (int index)
+{
+    if (index < 0 || index >= kNumPatterns) return;
+    auto& p = patterns[(size_t) index];
+    p = Pattern{};
+    p.lanes = defaultLanes();
+    for (auto& r : song.rows)
+        r.blocks.erase (std::remove_if (r.blocks.begin(), r.blocks.end(), [index] (const Block& b) { return b.pattern == index; }),
+                        r.blocks.end());
+}
+
+void Sequencer::deletePart (int index, RowKind kind, int trackUid)
+{
+    if (index < 0 || index >= kNumPatterns) return;
+    auto& p = patterns[(size_t) index];
+    if (kind == RowKind::drums)
+    {
+        for (auto& l : p.lanes) if (laneInPart (l, kind, trackUid)) l.clear();
+        p.cutoff.fill (-1);
+    }
+    else
+        p.lanes.erase (std::remove_if (p.lanes.begin(), p.lanes.end(), [&] (const Lane& l) { return laneInPart (l, kind, trackUid); }),
+                       p.lanes.end());
+    for (auto& r : song.rows)
+        if (r.sameAs (kind, trackUid))
+            r.blocks.erase (std::remove_if (r.blocks.begin(), r.blocks.end(), [index] (const Block& b) { return b.pattern == index; }),
+                            r.blocks.end());
 }
 
 int SongRow::blockAt (int bar) const noexcept

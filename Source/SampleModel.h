@@ -78,6 +78,10 @@ struct Track
 
     juce::String name;
     int midiChannel = 1;              // 1..16
+    /** Pads cut: what a new hit on this track stops. Any pad: whatever the track was playing
+        (one sound at a time, the default). Same pad: that pad's last hit. Off: hits overlap. */
+    enum class PadsCut { off = 0, samePad = 1, anyPad = 2 };
+    PadsCut padsCut = PadsCut::anyPad;
     int uid = 0;                      // stable id for UI caches
     SampleData sample;                // own audio copy; sample.slices are the chops
     std::vector<Slice> pads;          // numPads entries; start/end of the assigned chop + pad settings

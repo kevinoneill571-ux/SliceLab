@@ -112,6 +112,21 @@ namespace seq
         bool empty() const noexcept { return lengthBars() == 0; }
     };
 
+    /** One instrument's part of a pattern, for the Patterns page: its lanes and how many hits
+        they have. The drums part includes the Accent lane and the filter automation. */
+    struct PatternPart
+    {
+        RowKind kind = RowKind::drums;
+        int trackUid = 0;            // track parts
+        int hits = 0;                // steps on (bass: notes)
+    };
+
+    /** The parts of a pattern that have steps, in order: drums, chops, bass, then tracks as
+        their lanes first appear. Empty (no parts) means nothing was recorded or entered. */
+    std::vector<PatternPart> partsOf (const Pattern&);
+    /** Which steps of the pattern have a hit on any lane (pattern length long). */
+    std::vector<bool> stepsWithHits (const Pattern&);
+
     constexpr double kBeatsPerBar = 4.0;
     constexpr int kMaxSongBars = 999;
 
@@ -176,6 +191,15 @@ namespace seq
         /** Adds rows for instruments that have steps and aren't in the song yet (in the order they
             first appear), and removes rows of tracks that are gone. Returns true if it changed. */
         bool syncRows (const std::function<bool (int)>& trackExists, const std::vector<int>& trackUidsInOrder);
+        /** Patterns page: is pattern `index` used in the song (on any row)? */
+        bool patternInSong (int index) const noexcept;
+        /** Patterns page: clears pattern `index` back to a new one (default lanes, no steps,
+            16 steps of 1/16) and removes its blocks from the song. */
+        void deletePattern (int index);
+        /** Patterns page: deletes one instrument's part of pattern `index` (drum lanes are
+            cleared, other lanes removed) and removes that instrument's blocks of it from the song. */
+        void deletePart (int index, RowKind kind, int trackUid);
+
         /** Writes a recorded hit into the pattern on screen (quantised to its nearest step). */
         void applyRecordedHit (const RecordedHit&);
 

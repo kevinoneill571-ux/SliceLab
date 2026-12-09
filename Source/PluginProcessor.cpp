@@ -798,6 +798,16 @@ void SliceLabProcessor::startVoice (int source, int idx, int note, int channel, 
     const Slice& s = *sp;
     if (s.length() <= 0) return;
 
+    // Pads cut (tracks): a new hit stops the track's last sound, or that pad's last hit.
+    if (source != kEditorSource)
+    {
+        const auto cut = tracks[(size_t) source]->padsCut;
+        if (cut != Track::PadsCut::off)
+            for (auto& v : voices)
+                if (v.active && v.source == source && v.program < 0 && (cut == Track::PadsCut::anyPad || v.slice == idx))
+                    v.choking = true;
+    }
+
     // Mute groups: a new hit cuts off every other voice in the same group (e.g. open/closed hat).
     if (s.muteGroup > 0)
         for (auto& v : voices)
@@ -1665,6 +1675,14 @@ void SliceLabProcessor::setTrackChannel (int index, int channel)
     ++dataVersion;
 }
 
+void SliceLabProcessor::setTrackPadsCut (int index, Track::PadsCut cut)
+{
+    if (index < 0 || index >= (int) tracks.size()) return;
+    const juce::SpinLock::ScopedLockType lock (dataLock);
+    tracks[(size_t) index]->padsCut = cut;
+    ++dataVersion;
+}
+
 void SliceLabProcessor::assignChopToPad (int track, int pad, int chop)
 {
     if (track < 0 || track >= (int) tracks.size()) return;
@@ -1710,6 +1728,7 @@ juce::ValueTree SliceLabProcessor::trackToTree (const Track& t) const
     juce::ValueTree tree ("TRACK");
     tree.setProperty ("name", t.name, nullptr);
     tree.setProperty ("channel", t.midiChannel, nullptr);
+    tree.setProperty ("padsCut", (int) t.padsCut, nullptr);
     tree.setProperty ("sampleName", t.sample.name, nullptr);
     tree.setProperty ("sampleRate", t.sample.sampleRate, nullptr);
 
@@ -1740,6 +1759,8 @@ std::unique_ptr<Track> SliceLabProcessor::trackFromTree (const juce::ValueTree& 
     auto t = std::make_unique<Track>();
     t->name = tree.getProperty ("name", "Track").toString();
     t->midiChannel = juce::jlimit (1, 16, (int) tree.getProperty ("channel", 1));
+    // older sets have no setting: they get the default, Any pad
+    t->padsCut = (Track::PadsCut) juce::jlimit (0, 2, (int) tree.getProperty ("padsCut", (int) Track::PadsCut::anyPad));
     t->sample.name = tree.getProperty ("sampleName").toString();
     t->sample.sampleRate = tree.getProperty ("sampleRate", 44100.0);
 
@@ -2377,7 +2398,7 @@ void SliceLabProcessor::setStateInformation (const void* bytes, int sizeInBytes)
     ++programSwitches;
     loaded.clear();
     lib.clear();
-    viewMode = juce::jlimit (0, kGridPage, (int) root.getProperty ("viewMode", 0));
+    viewMode = juce::jlimit (0, kLastPage, (int) root.getProperty ("viewMode", 0));
     drumChannel = juce::jlimit (0, 16, (int) root.getChildWithName ("DRUMS").getProperty ("channel", 10));
     if (const auto ex = root.getChildWithName ("EXPORT"); ex.isValid()) exportPrefs = ex.createCopy();
     editSequencer ([this, &root] (seq::Sequencer& sq)

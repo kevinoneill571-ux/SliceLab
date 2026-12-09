@@ -225,6 +225,17 @@ A step sequencer runs across the whole plugin: it plays the drums, and also **ch
   names and bass notes, each put on the nearest step. Bass notes keep the note and how long you held it.
 - Not in this version: fills, live note repeat and recording knob moves.
 
+## Patterns
+
+The **PATTERNS** page lists every pattern that has something in it (there are 16 slots). Each row shows:
+- the pattern's length, and *on the Grid* if the song uses it, plus *● REC* on the pattern being recorded
+- its parts: Drums, Bass, the Edit page's chops and each track, with how many hits each has, and a strip of
+  the steps that have a hit.
+
+Click the **×** on a part to delete just that part (a track's hits, say, keeping the drums). **DELETE** clears
+the whole pattern; if the Grid's song uses it, SliceLab asks first and takes its blocks off the Grid.
+**OPEN** shows the pattern on the Sequencer page.
+
 ## Grid (the song)
 The **GRID** page builds a song from your patterns, one row per instrument: the **drums**, the **chops** of the
 program on screen, the **bass**, and each **track**, in the order you made them (track 1 at the top). A row shows
@@ -306,6 +317,12 @@ The plugin switches to the **TRACKS** view (use the EDIT / TRACKS switch at the 
   **CHOP** (which chop it plays, or None), Tune, Fine, Level, Pan, Attack, Decay, Reverse,
   One shot / Note on, and Mute group. Or click a chop on the waveform to put it on the selected pad.
   **RESET PADS** puts the chops back in order with their original settings.
+- **PADS CUT** decides what a new hit stops. *Any pad* (the default): each hit stops whatever the track was
+  playing, so one sound plays at a time. *Same pad*: hitting a pad again stops its own last hit, and other
+  pads ring on. *Off*: hits overlap. Mute groups still work on top of this.
+- **Recording patterns**: the bottom bar has the same pattern controls as the Drums and Sequencer pages:
+  ◀ **Pattern** ▶, **REC** and **PLAY**. Press PLAY (or play Live), turn on REC and play the pads: each hit goes
+  into that pattern on its own lane, on the nearest step. See them on the Patterns page.
 - Each track keeps its own copy of the audio. Editing the sample afterwards doesn't change your tracks.
 - **SAVE FILE** writes the track (audio, chops and pads) to a `.slicetrack` file. **LOAD FILE**
   (or dragging a `.slicetrack` onto the plugin) adds it as a new track on the next free channel.
@@ -361,7 +378,7 @@ codesign --force --deep -s - "$A/Standalone/SliceLab.app" && ditto "$A/Standalon
 - `Source/Sequencer.*`: patterns, lanes and steps, the song (rows of pattern blocks), recording, and the engine that plays them in time with Live
 - `Source/StemExport.*`: stem export (offline pattern and song render, recording from Live, WAV files); `ExportPanel.*`: its panel
 - `Source/PluginProcessor.*`: 32-voice slice sampler, MIDI-channel routing to tracks, undo, state save/load, `.slicetrack` files
-- `Source/WaveformView.*`, `PadGrid.*`, `Panels.*` (CHOP / TRIM / PAD / PROCESS tabs), `SamplerView.*` (Sampler page), `BassView.*` (Bass page), `DrumView.*` (Drums and Sequencer pages), `GridView.*` (Grid page), `TrackView.*` (tracks view waveform and panel), `TuneStrip.*` (key / tempo / pitch strip), `LibraryPanel.*` (sample library list), `Widgets.*` (MPC-style fields and buttons), `Theme.h`, `PluginEditor.*`: UI
+- `Source/WaveformView.*`, `PadGrid.*`, `Panels.*` (CHOP / TRIM / PAD / PROCESS tabs), `SamplerView.*` (Sampler page), `BassView.*` (Bass page), `DrumView.*` (Drums and Sequencer pages), `GridView.*` (Grid page), `PatternsView.*` (Patterns page), `TrackView.*` (tracks view waveform and panel), `TuneStrip.*` (key / tempo / pitch strip), `LibraryPanel.*` (sample library list), `Widgets.*` (MPC-style fields and buttons), `Theme.h`, `PluginEditor.*`: UI
 
 ## Licence
 SliceLab is free software under the GNU Affero General Public License v3 (see [LICENSE](LICENSE)). It is built with [JUCE](https://juce.com), used here under JUCE's AGPLv3 option.

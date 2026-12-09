@@ -1171,6 +1171,117 @@ int main()
             CHECK (p.getData().slices[0].tuneSemis == 5.0f && p.getProgramInfo (4).name.endsWith ("3"), "each keeps its slice's pad settings and number");
         }
 
+        // Pads cut on tracks: Any pad (the default), Same pad, Off
+        {
+            SliceLabProcessor p;
+            makeToneProcessor (p, 2.0, 220.0);
+            const int n = p.getData().numSamples();
+            p.applyEdit ([n] (SampleData& d) { d.slices = slicesFromBoundaries ({ n / 4, n / 2, 3 * n / 4 }, n); });
+            juce::String err;
+            CHECK (p.sliceToNewTrack (err) == 0 && p.getTrack (0).padsCut == Track::PadsCut::anyPad, "a new track's pads cut Any pad");
+            const int ch = p.getTrack (0).midiChannel;
+            auto hit = [&] (int note)
+            {
+                juce::AudioBuffer<float> io (2, 512);
+                juce::MidiBuffer m;
+                m.addEvent (juce::MidiMessage::noteOn (ch, note, 1.0f), 0);
+                p.processBlock (io, m);
+                for (int k = 0; k < 3; ++k) { juce::MidiBuffer none; p.processBlock (io, none); }   // the cut fades in 5 ms
+            };
+            auto sounding = [&]
+            {
+                int v = 0;
+                for (int i = 0; i < SliceLabProcessor::kMaxVoices; ++i)
+                    if (p.voiceSources[(size_t) i].load() == 0 && p.voicePlayheads[(size_t) i].load() >= 0) ++v;
+                return v;
+            };
+            hit (36); hit (37); hit (38);
+            CHECK (sounding() == 1, "Any pad: each hit stops what the track was playing (" + std::to_string (sounding()) + " sounding)");
+            p.setTrackPadsCut (0, Track::PadsCut::samePad);
+            hit (36); hit (37); hit (37);
+            CHECK (sounding() == 3, "Same pad: a pad stops only its own last hit (" + std::to_string (sounding()) + " sounding)");
+            p.setTrackPadsCut (0, Track::PadsCut::off);
+            hit (37);
+            CHECK (sounding() == 4, "Off: hits overlap (" + std::to_string (sounding()) + " sounding)");
+
+            juce::MemoryBlock state;
+            p.getStateInformation (state);
+            SliceLabProcessor q;
+            q.setStateInformation (state.getData(), (int) state.getSize());
+            CHECK (q.getNumTracks() == 1 && q.getTrack (0).padsCut == Track::PadsCut::off, "Pads cut is saved with the track");
+
+            if (auto snapshotPath = juce::SystemStats::getEnvironmentVariable ("SLICELAB_SNAPSHOT", {}); snapshotPath.isNotEmpty())
+            {
+                const int uid = p.getTrack (0).uid;
+                p.editSequencer ([uid] (seq::Sequencer& s)
+                {
+                    auto& a = s.patterns[0];
+                    for (int i : { 0, 4, 8, 12 }) a.lanes[1].steps[(size_t) i].on = true;
+                    for (int i : { 4, 12 }) a.lanes[3].steps[(size_t) i].on = true;
+                    seq::Lane b; b.kind = seq::LaneKind::bass;
+                    for (int i : { 0, 3, 6, 10 }) b.steps[(size_t) i].on = true;
+                    a.lanes.push_back (b);
+                    s.song.rows.push_back ({});
+                    s.song.rows.back().blocks.push_back ({ 0, 0, 4 });
+                    auto& c = s.patterns[2];
+                    seq::Lane t; t.kind = seq::LaneKind::trackPad; t.trackUid = uid;
+                    for (int i : { 0, 3, 6, 9, 12, 14, 15 }) t.steps[(size_t) i].on = true;
+                    c.lanes.push_back (t);
+                    auto& d = s.patterns[3];
+                    d.length = 32;
+                    for (int i = 0; i < 32; i += 2) d.lanes[2].steps[(size_t) i].on = true;
+                    seq::Lane t2 = t; t2.index = 1;
+                    d.lanes.push_back (t2);
+                    s.current = 2;
+                    s.recording = true;
+                });
+                auto snap = [&] (int page, const juce::String& suffix)
+                {
+                    p.viewMode = page;
+                    std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+                    ed->setSize (1100, 880);
+                    const auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+                    juce::File f (snapshotPath + suffix + ".png");
+                    f.deleteFile();
+                    juce::FileOutputStream fos (f);
+                    juce::PNGImageFormat().writeImageToStream (img, fos);
+                    std::cout << "  wrote snapshot " << f.getFullPathName() << "\n";
+                };
+                snap (SliceLabProcessor::kPatternsPage, "_patterns");
+                snap (1, "_tracks_rec");
+                p.editSequencer ([] (seq::Sequencer& s) { s.recording = false; });
+            }
+        }
+
+        // Patterns page: parts of a pattern, deleting a part or a whole pattern
+        {
+            seq::Sequencer s;
+            auto& pat = s.patterns[2];
+            pat.lanes[1].steps[0].on = pat.lanes[1].steps[4].on = true;          // a drum
+            seq::Lane tl; tl.kind = seq::LaneKind::trackPad; tl.index = 0; tl.trackUid = 7;
+            tl.steps[2].on = tl.steps[6].on = tl.steps[10].on = true;
+            pat.lanes.push_back (tl);
+            CHECK (seq::partsOf (s.patterns[0]).empty(), "a new pattern has no parts");
+            auto parts = seq::partsOf (pat);
+            CHECK (parts.size() == 2 && parts[0].kind == seq::RowKind::drums && parts[0].hits == 2
+                       && parts[1].kind == seq::RowKind::track && parts[1].trackUid == 7 && parts[1].hits == 3,
+                   "a pattern's parts: drums (2 hits) and the track (3 hits)");
+            const auto steps = seq::stepsWithHits (pat);
+            CHECK (steps.size() == 16 && steps[0] && steps[2] && ! steps[1], "the step strip shows where the hits are");
+
+            seq::SongRow drums; drums.kind = seq::RowKind::drums; drums.blocks.push_back ({ 2, 0, 2 });
+            seq::SongRow track; track.kind = seq::RowKind::track; track.trackUid = 7; track.blocks.push_back ({ 2, 0, 2 });
+            s.song.rows = { drums, track };
+            CHECK (s.patternInSong (2) && ! s.patternInSong (0), "it knows which patterns the song uses");
+            s.deletePart (2, seq::RowKind::track, 7);
+            parts = seq::partsOf (pat);
+            CHECK (parts.size() == 1 && parts[0].kind == seq::RowKind::drums && s.song.rows[1].blocks.empty() && s.song.rows[0].blocks.size() == 1,
+                   "deleting a part keeps the rest, and takes only that row's blocks off the Grid");
+            s.deletePattern (2);
+            CHECK (seq::partsOf (s.patterns[2]).empty() && ! s.patternInSong (2) && s.patterns[2].lanes.size() == seq::Sequencer::defaultLanes().size(),
+                   "deleting a pattern clears it and takes it off the Grid");
+        }
+
         // Flip to mono: one channel becomes a new mono program
         {
             SliceLabProcessor p;

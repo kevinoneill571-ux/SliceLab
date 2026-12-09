@@ -12,6 +12,7 @@
 #include "DrumView.h"
 #include "ExportPanel.h"
 #include "GridView.h"
+#include "PatternsView.h"
 #include "Widgets.h"
 #include "Theme.h"
 
@@ -62,8 +63,9 @@ private:
     bool drumMode() const noexcept { return proc.viewMode == SliceLabProcessor::kDrumPage; }
     bool seqMode() const noexcept { return proc.viewMode == SliceLabProcessor::kSeqPage; }
     bool gridMode() const noexcept { return proc.viewMode == SliceLabProcessor::kGridPage; }
+    bool patternsMode() const noexcept { return proc.viewMode == SliceLabProcessor::kPatternsPage; }
     /** Pages that fill the window (no pads on screen). */
-    bool fullPage() const noexcept { return bassMode() || drumMode() || seqMode() || gridMode(); }
+    bool fullPage() const noexcept { return bassMode() || drumMode() || seqMode() || gridMode() || patternsMode(); }
     void gotoTrack (int index);
     void gotoProgram (int index);
     void programChanged();
@@ -79,10 +81,11 @@ private:
     juce::TooltipWindow tooltips { this, 700 };
 
     // header
-    SegmentedControl viewSwitch { { "Sampler", "Edit", "Tracks", "Bass", "Drums", "Sequencer", "Grid" } };
+    SegmentedControl viewSwitch { { "Sampler", "Edit", "Tracks", "Bass", "Drums", "Sequencer", "Patterns", "Grid" } };
     /** The page (proc.viewMode) each button of viewSwitch shows, left to right. The page numbers
         are saved with the set, so they keep their old values whatever order the buttons are in. */
-    static constexpr int pageOfButton[] = { 2, 0, 1, 3, 4, 5, 6 };
+    static constexpr int pageOfButton[] = { 2, 0, 1, 3, 4, 5, 7, 6 };
+    static constexpr int numPageButtons = (int) std::size (pageOfButton);
     SampleBox sampleBox;
     juce::TextButton prevArrow { juce::String::fromUTF8 ("\xe2\x97\x80") }, nextArrow { juce::String::fromUTF8 ("\xe2\x96\xb6") };
     juce::Label statusLabel;
@@ -109,6 +112,7 @@ private:
     DrumView drumView;
     SequencerView seqView;
     GridView gridView;
+    PatternsView patternsView;
     SeqTransport transport;
     juce::TextButton libraryButton { "Library" };
 

@@ -264,6 +264,16 @@ TrackPanel::TrackPanel (SliceLabProcessor& p) : proc (p)
     };
     addAndMakeVisible (channel);
 
+    padsCut.setChoices ({ "Off", "Same pad", "Any pad" });
+    padsCut.setTooltip ("What a new hit stops.\nAny pad: whatever this track was playing (one sound at a time).\n"
+                        "Same pad: that pad's last hit.\nOff: hits overlap.");
+    padsCut.onChange = [this]
+    {
+        if (! hasTrack()) return;
+        proc.setTrackPadsCut (proc.currentTrack, (slicelab::Track::PadsCut) (int) padsCut.getValue());
+    };
+    addAndMakeVisible (padsCut);
+
     rename.onClick = [this] { renameCurrent(); };
     save.onClick   = [this] { saveCurrent(); };
     load.onClick   = [this] { loadTrack(); };
@@ -332,6 +342,7 @@ void TrackPanel::refresh()
     set (decay, s.decayMs);
     mute.setValue (s.muteGroup);
     channel.setValue (t.midiChannel - SliceLabProcessor::kFirstTrackChannel);
+    padsCut.setValue ((int) t.padsCut);
     reverse.setToggleState (s.reverse, juce::dontSendNotification);
     trigger.setSelected (s.mode == TriggerMode::noteOn ? 1 : 0);
     decay.setLabel (s.mode == TriggerMode::noteOn ? "Release" : "Decay");
@@ -352,7 +363,9 @@ void TrackPanel::resized()
     row2.removeFromLeft (10);
     mute.setBounds (row2.removeFromLeft (90));
     row2.removeFromLeft (8);
-    channel.setBounds (row2.removeFromLeft (90));
+    channel.setBounds (row2.removeFromLeft (80));
+    row2.removeFromLeft (8);
+    padsCut.setBounds (row2.removeFromLeft (110));
     row2.removeFromLeft (14);
     layoutCells (row2.reduced (0, 6), { { &rename, 1.0f }, { &save, 1.1f }, { &load, 1.1f }, { &remove, 1.0f } }, 6);
 }

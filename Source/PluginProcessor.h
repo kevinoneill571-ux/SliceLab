@@ -163,6 +163,7 @@ public:
     void deleteTrack (int index);
     void renameTrack (int index, const juce::String& name);
     void setTrackChannel (int index, int channel);
+    void setTrackPadsCut (int index, slicelab::Track::PadsCut);
     void assignChopToPad (int track, int pad, int chop);
     void resetTrackPads (int track);
     void setTrackPadParams (int track, int pad, const std::function<void (slicelab::Slice&)>& fn);
@@ -303,7 +304,7 @@ public:
     // remembered UI state
     slicelab::ChopSettings chopSettings;
     std::atomic<int> padBank { 0 };
-    std::atomic<int> viewMode { 0 };   // 0 = sample edit, 1 = tracks, 2 = sampler, 3 = bass, 4 = drums, 5 = sequencer
+    std::atomic<int> viewMode { 0 };   // 0 = sample edit, 1 = tracks, 2 = sampler, 3 = bass, 4 = drums, 5 = sequencer, 6 = grid, 7 = patterns
     std::atomic<int> currentTrack { 0 };   // read by the audio thread: channel 1 plays the track on screen
     int selectedTrackPad = 0;
 
@@ -339,6 +340,8 @@ public:
     static constexpr int kSeqPage = 5;
     /** The Grid page: the song, one row per instrument. */
     static constexpr int kGridPage = 6;
+    static constexpr int kPatternsPage = 7;
+    static constexpr int kLastPage = kPatternsPage;
     /** Voices the sequencer starts use this channel (past MIDI's 16) so their note-offs stay apart. */
     static constexpr int kSeqChannel = 17;
     const seq::Sequencer& getSequencer() const noexcept { return sequencer; }
