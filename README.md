@@ -62,8 +62,10 @@ Three small pages, so only a few fields show at once:
 Always on the tab: Reverse, One shot / Note on, and Snap 0X (move the slice ends to zero crossings).
 
 ### PROCESS tab (destructive, undoable)
-Target is **Range**, the selected **Slice**, or the **Whole** sample.
-- Top row, one click: Normalize, Reverse, Fade in/out, Silence, Discard.
+Choose **Range** to process a section you Shift-drag on the waveform, **Slice** to process the selected
+chop, or **Whole** to process the current sample from start to finish. These targets apply to tools
+such as Reverse, Fade in/out, Silence, and Discard.
+- **Normalize** always adjusts the whole sample using a single gain change.
 - **Crop** trims the whole sample. Drag the gold **In** and **Out** markers, or double-click
   either time field to type a position in seconds. **Apply crop** keeps the audio and chops
   between the markers.

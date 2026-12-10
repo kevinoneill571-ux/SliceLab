@@ -116,8 +116,10 @@ public:
     enum Tool { stretchTool = 0, pitchTool, gainTool, bitsTool, monoTool, fadeTool, copyTool, slicesTool, numTools };
 
 private:
-    bool getTarget (int& a, int& b);
-    void run (const juce::String& name, std::function<void (slicelab::SampleData&, int, int)> op, bool clearsRange);
+    enum class Scope { selectedTarget, wholeSample };
+    bool getTarget (int& a, int& b, Scope scope = Scope::selectedTarget);
+    void run (const juce::String& name, std::function<void (slicelab::SampleData&, int, int)> op,
+              bool clearsRange, Scope scope = Scope::selectedTarget);
     void toolChanged();
     void showCropControls (bool enabled);
     void startCrop();

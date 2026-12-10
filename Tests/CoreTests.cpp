@@ -520,6 +520,7 @@ int main()
             auto* undo = buttonNamed (buttonNamed, *editor, "Undo");
             auto* redo = buttonNamed (buttonNamed, *editor, "Redo");
             auto* process = buttonNamed (buttonNamed, *editor, "Process");
+            auto* normalize = buttonNamed (buttonNamed, *editor, "Normalize");
             auto* crop = buttonNamed (buttonNamed, *editor, "Crop");
             auto* applyCrop = buttonNamed (buttonNamed, *editor, "Apply crop");
             auto* cancelCrop = buttonNamed (buttonNamed, *editor, "Cancel");
@@ -534,6 +535,24 @@ int main()
             if (undo && redo && process && crop && applyCrop && cancelCrop && wave)
             {
                 process->onClick();
+                CHECK (normalize != nullptr && normalize->isVisible(), "Normalize is available on the Process page");
+                if (normalize != nullptr)
+                {
+                    auto expected = original;
+                    ops::normalise (expected, 0, expected.numSamples());
+                    normalize->onClick();
+                    const auto& normalized = p.getData().audio;
+                    bool wholeSampleNormalized = normalized.getNumSamples() == expected.numSamples();
+                    for (int ch = 0; wholeSampleNormalized && ch < normalized.getNumChannels(); ++ch)
+                    {
+                        const auto* start = normalized.getReadPointer (ch);
+                        wholeSampleNormalized = std::equal (start, start + normalized.getNumSamples(),
+                                                            expected.audio.getReadPointer (ch));
+                    }
+                    CHECK (wholeSampleNormalized && undo->isEnabled(),
+                           "Normalize uses the whole sample with Slice selected");
+                    undo->onClick();
+                }
                 editor->setSize (1000, 800);
                 CHECK (undo->isVisible() && redo->isVisible() && undo->getWidth() >= 48 && redo->getWidth() >= 48
                        && editor->getLocalBounds().contains (undo->getBoundsInParent())

@@ -610,9 +610,15 @@ void SlicePanel::resized()
 ProcessPanel::ProcessPanel (SliceLabProcessor& p, WaveformView& w) : proc (p), wave (w)
 {
     target.setSelected (1);
+    target.setTooltip ("Choose the audio to process: a Shift-dragged range, the selected slice, or the whole sample.");
     addAndMakeVisible (target);
 
-    normalise.onClick = [this] { run ("Normalized", [] (SampleData& d, int a, int b) { ops::normalise (d, a, b); }, false); };
+    normalise.onClick = [this]
+    {
+        run ("Normalized whole sample", [] (SampleData& d, int a, int b) { ops::normalise (d, a, b); },
+             false, Scope::wholeSample);
+    };
+    normalise.setTooltip ("Normalize the whole sample to a peak of -0.3 dBFS");
     reverse.onClick   = [this] { run ("Reversed",   [] (SampleData& d, int a, int b) { ops::reverse (d, a, b); }, false); };
     fadeIn.onClick    = [this] { run ("Faded in",   [] (SampleData& d, int a, int b) { ops::fadeIn (d, a, b); }, false); };
     fadeOut.onClick   = [this] { run ("Faded out",  [] (SampleData& d, int a, int b) { ops::fadeOut (d, a, b); }, false); };
@@ -857,10 +863,17 @@ void ProcessPanel::apply()
     }
 }
 
-bool ProcessPanel::getTarget (int& a, int& b)
+bool ProcessPanel::getTarget (int& a, int& b, Scope scope)
 {
     const auto& d = proc.getData();
     if (! d.hasAudio()) { if (onStatus) onStatus ("Load a sample first", true); return false; }
+
+    if (scope == Scope::wholeSample)
+    {
+        a = 0;
+        b = d.numSamples();
+        return true;
+    }
 
     switch (target.getSelected())
     {
@@ -884,10 +897,11 @@ bool ProcessPanel::getTarget (int& a, int& b)
     }
 }
 
-void ProcessPanel::run (const juce::String& name, std::function<void (SampleData&, int, int)> op, bool clearsRange)
+void ProcessPanel::run (const juce::String& name, std::function<void (SampleData&, int, int)> op,
+                        bool clearsRange, Scope scope)
 {
     int a = 0, b = 0;
-    if (! getTarget (a, b)) return;
+    if (! getTarget (a, b, scope)) return;
     if (name == "Discarded" && b - a >= proc.getData().numSamples())
     { if (onStatus) onStatus ("You can't discard the whole sample", true); return; }
 
