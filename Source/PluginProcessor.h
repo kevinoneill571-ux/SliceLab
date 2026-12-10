@@ -180,7 +180,7 @@ public:
     void setTrackPadsCut (int index, slicelab::Track::PadsCut);
     /** Rec: makes the first empty pattern (the one on screen if it's empty) ready for a take of the
         chosen length and starts the count-in. Returns the pattern, or -1 with `error` if none is empty. */
-    int startRecordingTake (juce::String& error);
+    int startRecordingTake (juce::String& error, std::optional<seq::RecordingSource> source = std::nullopt);
     /** Delete take: ends a take in progress and clears the pattern of the last take (and its Grid
         blocks), staying on it so the next Rec reuses the slot. Returns the pattern, or -1 if none. */
     int deleteLastTake();
@@ -369,6 +369,7 @@ public:
     const seq::Sequencer& getSequencer() const noexcept { return sequencer; }
     seq::Sequencer& getSequencerUnlocked() noexcept { return sequencer; }   // atomics only (transport, groove)
     void editSequencer (const std::function<void (seq::Sequencer&)>& fn, bool recordHistory = true);
+    void setToolbarPlayback (int target, bool play);
     int getSequencerVersion() const noexcept { return seqVersion.load(); }
     /** Writes what Rec caught into the pattern (the processor's timer does this every 20 ms). */
     void drainRecordedHits();
@@ -571,6 +572,7 @@ private:
     seq::Sequencer sequencer;
     std::atomic<int> seqVersion { 0 };
     std::array<seq::Event, 256> seqEvents;
+    std::atomic<bool> releaseToolbarNotes { false };
     struct PendingOff { int64_t due = 0; int source = 0, note = 0; bool used = false; };
     std::array<PendingOff, 128> pendingOffs;
     int64_t sampleClock = 0;

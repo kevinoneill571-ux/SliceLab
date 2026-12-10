@@ -60,6 +60,11 @@ private:
     void showTab (Tab);
     void setStatus (const juce::String&, bool isError = false);
     void refreshHistoryButtons();
+    void refreshToolbarPlayback();
+    void toolbarPlayback (bool play);
+    void toggleToolbarRecord();
+    void showToolbarRecordSetup();
+    void refreshPadSource();
     void applyHistoryEdit (bool redo);
     void refreshAll();
     void setViewMode (int mode);
@@ -100,6 +105,9 @@ private:
     juce::TextButton prevArrow { juce::String::fromUTF8 ("\xe2\x97\x80") }, nextArrow { juce::String::fromUTF8 ("\xe2\x96\xb6") };
     juce::Label statusLabel;
     juce::TextButton undoButton { "Undo" }, redoButton { "Redo" };
+    juce::TextButton toolbarPlay { "Play" }, toolbarStop { "Stop" }, toolbarRecord { "Rec" },
+                     toolbarRecordSetup { juce::String::fromUTF8 ("▾") };
+    juce::Label toolbarTarget;
     DataField master { "Master" };
     DataField tempo { "Tempo" };   // standalone app only: there's no Live to give the tempo
     juce::TextButton exportButton { "Export" };

@@ -51,6 +51,25 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
     addAndMakeVisible (undoButton);
     addAndMakeVisible (redoButton);
 
+    toolbarPlay.onClick = [this] { toolbarPlayback (true); };
+    toolbarStop.onClick = [this] { toolbarPlayback (false); };
+    toolbarRecord.onClick = [this] { toggleToolbarRecord(); };
+    toolbarRecord.getProperties().set ("solidRed", true);
+    toolbarRecord.setTitle ("Record pattern");
+    toolbarRecordSetup.onClick = [this] { showToolbarRecordSetup(); };
+    toolbarRecordSetup.setTitle ("Recording setup");
+    toolbarRecordSetup.setTooltip ("Set the count-in, take length and recording click");
+    toolbarPlay.setColour (juce::TextButton::buttonOnColourId, theme::pale);
+    toolbarPlay.setColour (juce::TextButton::textColourOnId, theme::markerText);
+    toolbarTarget.setFont (theme::font (13.0f));
+    toolbarTarget.setColour (juce::Label::textColourId, theme::textDim);
+    toolbarTarget.setJustificationType (juce::Justification::centredRight);
+    addAndMakeVisible (toolbarTarget);
+    addAndMakeVisible (toolbarPlay);
+    addAndMakeVisible (toolbarStop);
+    addAndMakeVisible (toolbarRecord);
+    addAndMakeVisible (toolbarRecordSetup);
+
     master.setRange (-48.0, 12.0, 0.1);
     master.setDragScale (0.15);
     master.setWheelStep (0.5);
@@ -153,24 +172,14 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
     zoomOut.setTooltip ("Zoom out (or use the scroll wheel over the waveform)");
     zoomIn.setTooltip ("Zoom in");
 
-    playButton.setTooltip ("Hold to play the selected slice / pad");
+    playButton.setButtonText ("Play slice");
+    playButton.setTooltip ("Hold to audition the selected slice on the Edit page");
     playButton.onStateChange = [this]
     {
-        if (playButton.isDown() && playingIndex < 0)
+        if (playButton.isDown() && playingIndex < 0 && proc.getData().hasAudio())
         {
-            if (tracksMode())
-            {
-                if (proc.currentTrack >= proc.getNumTracks()
-                    || ! proc.getTrack (proc.currentTrack).padHasChop (proc.selectedTrackPad)) return;
-                playingSource = proc.currentTrack;
-                playingIndex = proc.selectedTrackPad;
-            }
-            else
-            {
-                if (! proc.getData().hasAudio()) return;
-                playingSource = SliceLabProcessor::kEditorSource;
-                playingIndex = proc.getSelectedSlice();
-            }
+            playingSource = SliceLabProcessor::kEditorSource;
+            playingIndex = proc.getSelectedSlice();
             proc.uiNoteOn (playingSource, playingIndex, 0.9f);
         }
         else if (! playButton.isDown())
@@ -316,6 +325,16 @@ void SliceLabEditor::resized()
     redoButton.setBounds (historyControls.removeFromRight (57));
     historyControls.removeFromRight (6);
     undoButton.setBounds (historyControls.removeFromRight (57));
+    historyControls.removeFromRight (14);
+    toolbarRecordSetup.setBounds (historyControls.removeFromRight (28));
+    historyControls.removeFromRight (3);
+    toolbarRecord.setBounds (historyControls.removeFromRight (58));
+    historyControls.removeFromRight (8);
+    toolbarStop.setBounds (historyControls.removeFromRight (62));
+    historyControls.removeFromRight (6);
+    toolbarPlay.setBounds (historyControls.removeFromRight (62));
+    historyControls.removeFromRight (8);
+    toolbarTarget.setBounds (historyControls.removeFromRight (235));
 
     if (drumMode() || seqMode())
     {
@@ -418,12 +437,10 @@ void SliceLabEditor::resized()
         nextTrack.setBounds (b.removeFromLeft (120));
         b.removeFromLeft (6);
         resetPads.setBounds (b.removeFromLeft (120));
-        playButton.setBounds (b.removeFromRight (140));
         // record what you play on the pads into a pattern, as on the Drums and Sequencer pages
         b.removeFromLeft (24);
         transport.setBounds (b.removeFromLeft (juce::jmin (juce::jmax (0, b.getWidth() - 95), 440)));
         b.removeFromLeft (8);
-        b.removeFromRight (8);   // a gap before Play
         deleteTake.setBounds (b.removeFromLeft (juce::jmin (b.getWidth(), 120)));
     }
     else if (editMode())
@@ -441,7 +458,7 @@ void SliceLabEditor::resized()
         b.removeFromRight (8);
         slicePlus.setBounds (b.removeFromRight (70));
         b.removeFromRight (8);
-        playButton.setBounds (b.removeFromRight (72));
+        playButton.setBounds (b.removeFromRight (82));
         b.removeFromRight (8);
         zoomArea = b;
         const int zoomButtonWidth = juce::jlimit (20, 42, (b.getWidth() - 42) / 2);
@@ -474,6 +491,7 @@ void SliceLabEditor::askDeleteTake()
 void SliceLabEditor::setViewMode (int mode)
 {
     stopPlayButton();
+    const bool wasGrid = gridMode();
     if (showingDig && mode != kDigPage) digPage.pausePreview();
     showingDig = mode == kDigPage;
     if (! showingDig) proc.viewMode = juce::jlimit (0, (int) SliceLabProcessor::kLastPage, mode);
@@ -484,7 +502,8 @@ void SliceLabEditor::setViewMode (int mode)
     if (showingDig) digPage.open();
     const bool ed = editMode(), tr = tracksMode(), sm = samplerMode(), bm = bassMode(), dm = drumMode(), qm = seqMode(), gm = gridMode();
     // the Grid page plays the song; the Drums and Sequencer pages play the pattern you're editing
-    if (gm || dm || qm || tr || patternsMode()) proc.getSequencerUnlocked().songMode = gm;   // the Patterns page plays one pattern
+    if (wasGrid != gm) proc.getSequencerUnlocked().clearToolbarStop();
+    proc.getSequencerUnlocked().songMode = gm;
     const bool full = fullPage();
     for (int b = 0; b < numPageButtons; ++b)
         if (pageOfButton[b] == page()) viewSwitch.setSelected (b);
@@ -504,10 +523,7 @@ void SliceLabEditor::setViewMode (int mode)
         c->setVisible (sm);
     for (juce::Component* c : { (juce::Component*) &sampleBox, (juce::Component*) &prevArrow, (juce::Component*) &nextArrow })
         c->setVisible (! sm && ! full);
-    playButton.setVisible (! sm && ! full);
-    playButton.setButtonText (tr ? "Play slice" : "Play");
-    playButton.setTooltip (tr ? "Hold to play the selected pad's slice (pad A01, chop 1, to start with). Click a pad to choose another."
-                              : "Hold to play the selected slice");
+    playButton.setVisible (ed);
     bassView.setVisible (bm);
     bassView.presetBar.setVisible (bm);
     drumView.setVisible (dm);
@@ -515,6 +531,7 @@ void SliceLabEditor::setViewMode (int mode)
     seqView.setVisible (qm);
     gridView.setVisible (gm);
     patternsView.setVisible (patternsMode());
+    transport.setShowPatternPlay (dm || qm);
     transport.setVisible (dm || qm || tr);
     pads.setVisible (! full);
     if (bm) bassView.refresh();
@@ -536,7 +553,7 @@ void SliceLabEditor::setViewMode (int mode)
     }
     if (sm) samplerPanel.refresh();
 
-    pads.setSource (tr ? proc.currentTrack.load() : SliceLabProcessor::kEditorSource);
+    refreshPadSource();
     resized();
     refreshAll();
     repaint();
@@ -548,7 +565,7 @@ void SliceLabEditor::gotoTrack (int index)
     stopPlayButton();
     proc.currentTrack = juce::jlimit (0, proc.getNumTracks() - 1, index);
     proc.selectedTrackPad = 0;   // each track starts on its first pad (chop 1)
-    pads.setSource (proc.currentTrack);
+    refreshPadSource();
     refreshAll();
 }
 
@@ -670,6 +687,170 @@ void SliceLabEditor::refreshHistoryButtons()
     redoButton.setEnabled (proc.canRedo());
 }
 
+void SliceLabEditor::refreshPadSource()
+{
+    int source = tracksMode() && proc.getNumTracks() > 0 ? proc.currentTrack.load() : SliceLabProcessor::kEditorSource;
+    if (const auto take = proc.getSequencer().getRecordingSource(); take && take->kind == seq::LaneKind::trackPad)
+        for (int i = 0; i < proc.getNumTracks(); ++i)
+            if (proc.getTrack (i).uid == take->trackUid)
+            {
+                source = i;
+                break;
+            }
+    pads.setSource (source);
+}
+
+void SliceLabEditor::refreshToolbarPlayback()
+{
+    const auto& s = proc.getSequencer();
+    const auto takeState = s.getTakeState();
+    const bool taking = takeState != seq::TakeState::idle;
+    const int route = s.toolbarTarget();
+    const int index = proc.currentTrack.load();
+    const auto* track = index >= 0 && index < proc.getNumTracks() ? &proc.getTrack (index) : nullptr;
+    const bool grid = gridMode();
+    const bool gridPlaying = route == seq::Sequencer::toolbarGrid
+                          || (route == 0 && s.isRunning() && s.getSongBeat() >= 0.0);
+    const bool patternPlaying = route == 0 && ! gridPlaying && (s.isRunning() || s.isInternalPlay());
+    const bool trackPlaying = track != nullptr && route == track->uid;
+    const bool active = grid ? gridPlaying : trackPlaying || patternPlaying;
+    const auto separator = juce::String::fromUTF8 (" · ");
+    auto label = grid ? juce::String ("Grid arrangement")
+                      : track != nullptr ? "Track " + juce::String (index + 1) + separator + track->name
+                                         : juce::String ("No track selected");
+    if (taking)
+    {
+        const auto source = s.getRecordingSource();
+        if (source && source->kind == seq::LaneKind::bass) label = "Recording Bass";
+        else if (source && source->kind == seq::LaneKind::drum) label = "Recording Drums";
+        else if (source)
+        {
+            for (int i = 0; i < proc.getNumTracks(); ++i)
+                if (proc.getTrack (i).uid == source->trackUid)
+                {
+                    label = "Recording Track " + juce::String (i + 1) + separator + proc.getTrack (i).name;
+                    break;
+                }
+        }
+    }
+    else if (patternPlaying && ! grid)
+        label = "Pattern " + juce::String (s.current.load() + 1) + separator + "Playing";
+    else if (active)
+        label += separator + "Playing";
+    toolbarTarget.setText (label, juce::dontSendNotification);
+    toolbarPlay.setEnabled (! taking && (grid ? ! s.song.empty() && ! gridPlaying : track != nullptr && ! trackPlaying));
+    toolbarStop.setEnabled (taking || (grid ? gridPlaying : route > 0 || patternPlaying));
+    toolbarPlay.setToggleState (active && ! taking, juce::dontSendNotification);
+    toolbarPlay.setTooltip (grid ? "Play the Grid arrangement" : "Play the selected track's part of the current pattern");
+    toolbarStop.setTooltip (taking ? "Stop recording and playback" : grid ? "Stop the Grid arrangement" : "Stop playback");
+    toolbarPlay.setTitle (grid ? "Play Grid arrangement" : "Play selected track");
+    toolbarStop.setTitle ("Stop");
+
+    const bool countingIn = takeState == seq::TakeState::armed || takeState == seq::TakeState::countIn;
+    toolbarRecord.setButtonText (countingIn ? juce::String (s.countInBeatsLeft()) : juce::String ("Rec"));
+    toolbarRecord.setToggleState (taking, juce::dontSendNotification);
+    toolbarRecord.setEnabled (taking || bassMode() || drumMode() || track != nullptr);
+    toolbarRecord.setTooltip (taking ? "Finish the take and keep the pattern playing"
+                                     : bassMode() ? "Record a Bass pattern"
+                                     : drumMode() ? "Record a Drums pattern"
+                                                  : "Record a pattern for the selected track");
+}
+
+void SliceLabEditor::toolbarPlayback (bool play)
+{
+    auto& s = proc.getSequencerUnlocked();
+    if (s.getTakeState() != seq::TakeState::idle)
+    {
+        if (! play) proc.setToolbarPlayback (gridMode() ? seq::Sequencer::toolbarGrid : 0, false);
+    }
+    else if (gridMode())
+    {
+        proc.setToolbarPlayback (seq::Sequencer::toolbarGrid, play);
+    }
+    else if (play)
+    {
+        const int index = proc.currentTrack.load();
+        if (index < 0 || index >= proc.getNumTracks()) return;
+        const int uid = proc.getTrack (index).uid;
+        seq::SongRow row;
+        row.kind = seq::RowKind::track;
+        row.trackUid = uid;
+        if (! seq::patternHasRow (s.pattern(), row))
+        {
+            toolbarTarget.setTooltip ("The current pattern has no hits for the selected track.");
+            setStatus ("No hits for this track in the current pattern", true);
+            return;
+        }
+        toolbarTarget.setTooltip ({});
+        proc.setToolbarPlayback (uid, true);
+    }
+    else
+    {
+        const int route = s.toolbarTarget();
+        if (route >= 0) proc.setToolbarPlayback (route, false);
+    }
+    refreshPadSource();
+    refreshToolbarPlayback();
+}
+
+void SliceLabEditor::toggleToolbarRecord()
+{
+    auto& sequencer = proc.getSequencerUnlocked();
+    if (sequencer.getTakeState() != seq::TakeState::idle)
+        sequencer.stopTake();
+    else
+    {
+        seq::RecordingSource source;
+        if (bassMode()) source.kind = seq::LaneKind::bass;
+        else if (drumMode()) source.kind = seq::LaneKind::drum;
+        else
+        {
+            const int index = proc.currentTrack.load();
+            if (index < 0 || index >= proc.getNumTracks()) return;
+            source.trackUid = proc.getTrack (index).uid;
+        }
+        juce::String error;
+        if (proc.startRecordingTake (error, source) < 0)
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Record pattern", error);
+    }
+    refreshPadSource();
+    refreshToolbarPlayback();
+}
+
+void SliceLabEditor::showToolbarRecordSetup()
+{
+    const auto& sequencer = proc.getSequencer();
+    juce::Component::SafePointer<SliceLabEditor> safe (this);
+    juce::PopupMenu menu;
+    menu.addSectionHeader ("Count-in (the click always plays)");
+    for (int bars : { 1, 2, 4 })
+        menu.addItem (juce::String (bars) + (bars == 1 ? " bar" : " bars"), true, sequencer.countInBars.load() == bars,
+                      [safe, bars]
+        {
+            if (safe == nullptr) return;
+            const SliceLabProcessor::HistoryEdit edit (safe->proc);
+            safe->proc.getSequencerUnlocked().countInBars = bars;
+        });
+    menu.addSectionHeader ("Take length");
+    for (int bars : { 1, 2, 4, 8, 16 })
+        menu.addItem (juce::String (bars) + (bars == 1 ? " bar" : " bars"), true, sequencer.takeBars.load() == bars,
+                      [safe, bars]
+        {
+            if (safe == nullptr) return;
+            const SliceLabProcessor::HistoryEdit edit (safe->proc);
+            safe->proc.getSequencerUnlocked().takeBars = bars;
+        });
+    menu.addSectionHeader ("While recording");
+    menu.addItem ("Click", true, sequencer.clickWhileRecording.load(), [safe]
+    {
+        if (safe == nullptr) return;
+        const SliceLabProcessor::HistoryEdit edit (safe->proc);
+        auto& s = safe->proc.getSequencerUnlocked();
+        s.clickWhileRecording = ! s.clickWhileRecording.load();
+    });
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (toolbarRecordSetup));
+}
+
 void SliceLabEditor::applyHistoryEdit (bool redo)
 {
     if (redo ? ! proc.canRedo() : ! proc.canUndo()) return;
@@ -706,7 +887,7 @@ void SliceLabEditor::refreshAll()
     if (tracksMode())
     {
         if (proc.currentTrack >= numTracks) proc.currentTrack = juce::jmax (0, numTracks - 1);
-        if (pads.getSource() != proc.currentTrack) pads.setSource (proc.currentTrack);
+        refreshPadSource();
 
         if (numTracks > 0)
         {
@@ -796,6 +977,7 @@ void SliceLabEditor::refreshAll()
     }
 
     refreshHistoryButtons();
+    refreshToolbarPlayback();
     chopPanel.refresh();
     trimPanel.refresh();
     slicePanel.refresh();
@@ -844,7 +1026,9 @@ void SliceLabEditor::timerCallback()
         refreshAll();
     }
 
+    refreshPadSource();
     pads.tick();
+    refreshToolbarPlayback();
     if (bassMode()) bassView.tick();
     else if (drumMode()) { drumView.tick(); transport.tick(); }
     else if (seqMode()) { seqView.tick(); transport.tick(); }

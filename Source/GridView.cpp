@@ -139,26 +139,18 @@ GridView::GridView (SliceLabProcessor& p) : proc (p), comboLook (std::make_uniqu
     hscroll.addListener (this);
     addAndMakeVisible (hscroll);
 
-    for (auto* b : { &loopBtn, &playBtn, &msBtn, &copyBtn, &pasteBtn, &deleteBtn, &zoomOut, &zoomIn })
+    for (auto* b : { &loopBtn, &msBtn, &copyBtn, &pasteBtn, &deleteBtn, &zoomOut, &zoomIn })
     {
         styleKey (*b);
         addAndMakeVisible (b);
     }
     loopBtn.setTooltip ("Loop the bars marked on the ruler (drag across the bar numbers to mark them) when SliceLab plays by itself");
-    playBtn.setTooltip ("Plays the song from the start of the loop (or bar 1) when Live is stopped.\n"
-                        "When Live plays, the song follows Live's position: bar 1 here is bar 1 in Live.");
     msBtn.setTooltip ("Show or hide each track's Mute and Solo buttons");
     copyBtn.setTooltip ("Copy the selected block");
     pasteBtn.setTooltip ("Paste: click free bars on the copied block's track to drop copies there. Click Paste again to stop.");
     deleteBtn.setTooltip ("Delete the selected block (or press Delete)");
 
     loopBtn.onClick = [this] { proc.editSequencer ([] (seq::Sequencer& s) { s.song.loop = ! s.song.loop; }); refresh(); };
-    playBtn.onClick = [this]
-    {
-        auto& s = proc.getSequencerUnlocked();
-        s.setInternalPlay (! s.isInternalPlay());
-        refresh();
-    };
     msBtn.onClick = [this] { showMuteSolo = ! showMuteSolo; layoutRows(); refresh(); };
     copyBtn.onClick = [this] { copySelected(); };
     pasteBtn.onClick = [this]
@@ -256,14 +248,9 @@ void GridView::layoutRows()
 void GridView::refresh()
 {
     const auto& s = proc.getSequencer();
-    const bool host = s.isHostDriven() && s.isRunning();
-    playBtn.setButtonText (host ? "Live" : s.isInternalPlay() ? "Stop" : "Play");
-    playBtn.setToggleState (s.isRunning(), juce::dontSendNotification);
     loopBtn.setToggleState (s.song.loop, juce::dontSendNotification);
     msBtn.setToggleState (showMuteSolo, juce::dontSendNotification);
     pasteBtn.setToggleState (pasting, juce::dontSendNotification);
-    lastRunning = s.isRunning();
-    lastHost = host;
     emptyNote.setVisible (s.song.rows.empty());
     updateScrollBar();
     canvas.repaint();
@@ -280,7 +267,6 @@ void GridView::tick()
         rebuildRows();
         refresh();
     }
-    if (s.isRunning() != lastRunning || (s.isHostDriven() && s.isRunning()) != lastHost) refresh();
     const double beat = s.getSongBeat();
     if (std::abs (beat - lastBeat) > 1.0e-6)
     {
@@ -306,8 +292,8 @@ void GridView::resized()
     auto r = getLocalBounds().reduced (10);
     auto keys = r.removeFromBottom (32);
     softKeys = keys;
-    std::array<juce::TextButton*, 8> ks { &loopBtn, &playBtn, &msBtn, &copyBtn, &pasteBtn, &deleteBtn, &zoomOut, &zoomIn };
-    const int kw = (keys.getWidth() - 6 * 7) / 8;
+    std::array<juce::TextButton*, 7> ks { &loopBtn, &msBtn, &copyBtn, &pasteBtn, &deleteBtn, &zoomOut, &zoomIn };
+    const int kw = (keys.getWidth() - 6 * ((int) ks.size() - 1)) / (int) ks.size();
     for (auto* k : ks) { k->setBounds (keys.removeFromLeft (kw)); keys.removeFromLeft (6); }
     r.removeFromBottom (4);
     hint.setBounds (r.removeFromBottom (18));

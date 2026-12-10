@@ -262,12 +262,13 @@ A step sequencer runs across the whole plugin: it plays the drums, and also **ch
 - **Bass lane**: **+ ADD LANE → Bass** gives the pattern its own bass notes, played by the Bass page's synth.
   Each on-step shows its note (C1 ...) and length (L2 = two steps). Drag a step up or down (or use the mouse
   wheel) to change its note; a click without dragging switches it off. In **Repeat** mode a click lengthens the note.
-- **Rec** records a **take**: what you play on the pads, a MIDI keyboard, the drum names and bass notes.
+- **Rec** in the top banner records a **take**. On Bass or Drums it records the synth on that page.
+  Elsewhere it records the selected track. The source is fixed when you arm the take. Other instruments
+  can sound in the background without adding notes to the take.
   Takes save the played timing and velocity. During playback, **Quantize On** snaps recorded hit starts
   to the selected grid (1/64, 1/32, 1/16, 1/8 or 1/4, default 1/16). Toggle **Quantize Off** to hear
   the saved timing again. Bass notes keep their pitch and duration in both modes.
-  Takes saved by an older version with quantization already applied retain their saved timing. The grid choice is independent of the pattern's step size. The same Rec is on the Tracks, Drums
-  and Sequencer pages.
+  Takes saved by an older version with quantization already applied retain their saved timing. The grid choice is independent of the pattern's step size.
   - Each take goes into the **next empty pattern** (the one on screen if it's empty), so every take is its own
     pattern and its own row on the Patterns page. Combine them on the Grid.
   - The button beside Rec (**1 in · 2 bars ▾**, or just **▾** where there's less room) sets the **count-in**
@@ -278,7 +279,8 @@ A step sequencer runs across the whole plugin: it plays the drums, and also **ch
     next downbeat. If Live or the sequencer is already playing, the count-in starts at the next bar line.
     A hit just before the first step lands on it.
   - Rec turns solid red and shows the beats left of the count-in, then REC. It stops by itself at the end of the
-    take (the pattern keeps playing); press it again to stop early. Moving Live's song position ends a take.
+    take (the pattern keeps playing). Press Rec again to finish early, or **Stop** to end both the take
+    and playback. After a take ends, **Stop** also stops its automatic loop.
   - The click is only heard: it isn't in stems, exports or resampling.
 - Not in this version: fills, live note repeat and recording knob moves.
 
@@ -309,11 +311,13 @@ up as soon as one of the 16 patterns has steps for that instrument.
   **double-click** it to open that pattern on the Sequencer page.
 - The bar numbers along the top are the **ruler**: drag across them to mark the loop. Grid lines show bars, beats
   and (when zoomed in) 16ths.
-- Keys along the bottom: **Loop** (loop the marked bars), **Play** (plays the song when Live is stopped; when Live
-  plays, the song follows Live, bar 1 = bar 1), **Mute / Solo** (shows an M and S button on each row), **Copy** and
+- Use **Play** and **Stop** next to Undo and Redo to run the Grid arrangement. With Live playing, the
+  arrangement follows Live's position. **Stop** silences the arrangement while Live keeps running.
+- Keys along the bottom: **Loop** (loop the marked bars), **Mute / Solo** (shows an M and S button on each row), **Copy** and
   **Paste** (copy a block, then click free bars on the same row to drop copies; click Paste again or press Esc to
   stop), **Delete** (or the Delete key) and **Zoom − / +**. ⌘C and ⌘V work too.
-- The Grid page plays the song; the Drums and Sequencer pages play the pattern on screen, as before.
+- Outside Grid, the banner's **Play** and **Stop** control the selected track's part of the current pattern.
+  The Drums and Sequencer pages also have their own pattern audition in the recording controls.
 - To mix in Live, **EXPORT → Pattern: Song** renders the whole song with one stem per instrument (see below).
 
 ## Export stems (audio files for Live)
@@ -376,6 +380,8 @@ The plugin switches to the **TRACKS** view (use the EDIT / TRACKS switch at the 
 - The sample editor's own slices also play on any other channel that no track uses.
 - **Paging**: ◀ ▶ next to the track name, PREV TRACK / NEXT TRACK, the left/right arrow keys,
   or click the track name for a list.
+- **Play / Stop** in the top banner audition the selected track's pad hits in the current pattern.
+  The track selection follows you to other pages. On Grid, the same buttons control the arrangement.
 - **Pads**: click a pad to select it (even an empty one). Its settings show below the waveform:
   **CHOP** (which chop it plays, or None), Tune, Fine, Level, Pan, Attack, Decay, Reverse,
   One shot / Note on, and Mute group. Or click a chop on the waveform to put it on the selected pad.
@@ -383,12 +389,8 @@ The plugin switches to the **TRACKS** view (use the EDIT / TRACKS switch at the 
 - **PADS CUT** decides what a new hit stops. *Any pad* (the default): each hit stops whatever the track was
   playing, so one sound plays at a time. *Same pad*: hitting a pad again stops its own last hit, and other
   pads ring on. *Off*: hits overlap. Mute groups still work on top of this.
-- **Recording patterns**: the bottom bar has the same pattern controls as the Drums and Sequencer pages:
-  ◀ **Pattern** ▶, **REC**, the Rec setup and **PLAY**. Press REC, play the pads after the count-in, and the take
-  goes into the next empty pattern, each pad on its own lane, on the nearest step (see **Rec** under Drums).
-  See your takes on the Patterns page.
-- **PLAY SLICE** (bottom right): hold it to hear the selected pad's slice. Click a pad to choose it; each track
-  starts on pad A01 (chop 1), also when you switch tracks or open a set.
+- **Recording patterns**: select a track, press **Rec** in the top banner, and play its pads after the
+  count-in. Each played pad gets its own lane in the next empty pattern. Find takes on the Patterns page.
 - **DELETE TAKE** (after the Rec controls) clears the take you just recorded and stays on its pattern, so the next
   REC records into the same slot: try again without using up patterns. During a take it stops it and clears it.
   If the Grid's song uses that pattern, it asks first.

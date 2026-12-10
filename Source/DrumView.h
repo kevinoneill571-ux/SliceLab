@@ -22,6 +22,7 @@ class SeqTransport : public juce::Component
 {
 public:
     explicit SeqTransport (SliceLabProcessor&);
+    void setShowPatternPlay (bool show);
     void resized() override;
     void paint (juce::Graphics&) override;
     void refresh();
@@ -32,11 +33,10 @@ private:
     void showPatternMenu();
     SliceLabProcessor& proc;
     juce::TextButton prev { juce::String::fromUTF8 ("\xe2\x97\x80") }, next { juce::String::fromUTF8 ("\xe2\x96\xb6") },
-                     patternBox, rec { "Rec" }, recSetup, quantize, division, play { "Play" };
-    void showRecSetup();
-    void toggleRec();
+                     patternBox, quantize, division, play { "Play" };
     bool lastRunning = false, lastHost = false, lastQuantize = true;
-    int lastTake = -1, lastBeatsLeft = -1, lastCurrent = -1, lastDivision = 16;
+    int lastRoute = 0;
+    int lastCurrent = -1, lastDivision = 16;
 };
 
 /** Swing, probability, flam, step size and pattern length. */

@@ -195,16 +195,9 @@ SeqTransport::SeqTransport (SliceLabProcessor& p) : proc (p)
     play.onClick = [this]
     {
         auto& s = proc.getSequencerUnlocked();
-        s.setInternalPlay (! s.isInternalPlay());
+        s.setInternalPlay (s.toolbarTarget() != 0 || ! s.isInternalPlay());
         refresh();
     };
-    rec.setTooltip ("Rec: records a take into the next empty pattern. It counts in (the number shows the beats left),\n"
-                    "then it records what you play until the end of the take.\n"
-                    "Press again to stop early. Set the count-in, take length and click with the button beside it.");
-    rec.getProperties().set ("solidRed", true);
-    rec.onClick = [this] { toggleRec(); };
-    recSetup.setTooltip ("Rec setup: count-in (1, 2 or 4 bars, with a click), take length (1 to 16 bars) and the click while recording");
-    recSetup.onClick = [this] { showRecSetup(); };
     quantize.setTooltip ("Switch recorded patterns between the selected grid and their saved timing.");
     quantize.setColour (juce::TextButton::buttonOnColourId, theme::marker);
     quantize.setColour (juce::TextButton::textColourOnId, theme::markerText);
@@ -231,45 +224,8 @@ SeqTransport::SeqTransport (SliceLabProcessor& p) : proc (p)
             safe->refresh();
         });
     };
-    for (auto* b : { &prev, &next, &patternBox, &rec, &recSetup, &quantize, &division, &play }) addAndMakeVisible (b);
+    for (auto* b : { &prev, &next, &patternBox, &quantize, &division, &play }) addAndMakeVisible (b);
     refresh();
-}
-
-void SeqTransport::toggleRec()
-{
-    auto& s = proc.getSequencerUnlocked();
-    if (s.getTakeState() != seq::TakeState::idle)
-        s.stopTake();
-    else
-    {
-        juce::String err;
-        if (proc.startRecordingTake (err) < 0)
-            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "No empty pattern", err);
-    }
-    refresh();
-}
-
-void SeqTransport::showRecSetup()
-{
-    auto& s = proc.getSequencerUnlocked();
-    juce::PopupMenu m;
-    m.addSectionHeader ("Count-in (the click always plays)");
-    for (int b : { 1, 2, 4 })
-        m.addItem (juce::String (b) + (b == 1 ? " bar" : " bars"), true, s.countInBars.load() == b, [this, b]
-        { const SliceLabProcessor::HistoryEdit history (proc); proc.getSequencerUnlocked().countInBars = b; refresh(); });
-    m.addSectionHeader ("Take length");
-    for (int b : { 1, 2, 4, 8, 16 })
-        m.addItem (juce::String (b) + (b == 1 ? " bar" : " bars"), true, s.takeBars.load() == b, [this, b]
-        { const SliceLabProcessor::HistoryEdit history (proc); proc.getSequencerUnlocked().takeBars = b; refresh(); });
-    m.addSectionHeader ("While recording");
-    m.addItem ("Click", true, s.clickWhileRecording.load(), [this]
-    {
-        const SliceLabProcessor::HistoryEdit history (proc);
-        auto& q = proc.getSequencerUnlocked();
-        q.clickWhileRecording = ! q.clickWhileRecording.load();
-        refresh();
-    });
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (recSetup));
 }
 
 void SeqTransport::stepPattern (int delta)
@@ -310,34 +266,27 @@ void SeqTransport::refresh()
     patternBox.setButtonText ((patternBox.getWidth() < 80 ? "Pat " : "Pattern ") + juce::String (s.current.load() + 1));
     prev.setEnabled (s.current.load() > 0);
     next.setEnabled (s.current.load() < seq::kNumPatterns - 1);
-    const bool host = s.isHostDriven() && s.isRunning();
-    play.setToggleState (s.isRunning(), juce::dontSendNotification);
-    play.setButtonText (host ? "Live" : s.isInternalPlay() ? "Stop" : "Play");
-    const auto take = s.getTakeState();
-    const int left = s.countInBeatsLeft();
-    rec.setToggleState (take != seq::TakeState::idle, juce::dontSendNotification);
-    rec.setButtonText (take == seq::TakeState::armed || take == seq::TakeState::countIn ? juce::String (left) : juce::String ("Rec"));
-    const int ci = s.countInBars.load(), tb = s.takeBars.load();
-    recSetup.setButtonText (recSetup.getWidth() >= 90 ? juce::String (ci) + " in " + juce::String::fromUTF8 ("\xc2\xb7 ") + juce::String (tb)
-                                                          + (tb == 1 ? " bar " : " bars ") + juce::String::fromUTF8 ("\xe2\x96\xbe")
-                                                        : juce::String::fromUTF8 ("\xe2\x96\xbe"));
+    const bool patternPlayback = s.toolbarTarget() == 0;
+    const bool host = patternPlayback && s.isHostDriven() && s.isRunning();
+    play.setToggleState (patternPlayback && s.isRunning(), juce::dontSendNotification);
+    play.setButtonText (host ? "Live" : patternPlayback && s.isInternalPlay() ? "Stop" : "Play");
     lastQuantize = s.quantizeOn.load();
     lastDivision = s.quantizeDivision.load();
     quantize.setButtonText (lastQuantize ? "Quantize On" : "Quantize Off");
     quantize.setToggleState (lastQuantize, juce::dontSendNotification);
     division.setButtonText ("1/" + juce::String (lastDivision));
-    lastTake = (int) take;
-    lastBeatsLeft = left;
     lastCurrent = s.current.load();
     lastRunning = s.isRunning();
     lastHost = host;
+    lastRoute = s.toolbarTarget();
 }
 
 void SeqTransport::tick()
 {
     const auto& s = proc.getSequencer();
-    if (s.isRunning() != lastRunning || (s.isHostDriven() && s.isRunning()) != lastHost
-        || (int) s.getTakeState() != lastTake || s.countInBeatsLeft() != lastBeatsLeft || s.current.load() != lastCurrent
+    if (s.toolbarTarget() != lastRoute || s.isRunning() != lastRunning
+        || (s.toolbarTarget() == 0 && s.isHostDriven() && s.isRunning()) != lastHost
+        || s.current.load() != lastCurrent
         || s.quantizeOn.load() != lastQuantize || s.quantizeDivision.load() != lastDivision)
         refresh();
 }
@@ -350,21 +299,20 @@ void SeqTransport::paint (juce::Graphics& g)
                 juce::Justification::bottomLeft);
 }
 
+void SeqTransport::setShowPatternPlay (bool show)
+{
+    play.setVisible (show);
+}
+
 void SeqTransport::resized()
 {
     auto r = getLocalBounds();
     const bool compact = getWidth() < 360;
-    play.setBounds (r.removeFromRight (compact ? 40 : 64).reduced (0, 6));
-    r.removeFromRight (4);
-    // the setup button shows its settings when there's room (Tracks and Sequencer pages), else just a ▾
-    division.setBounds (r.removeFromRight (compact ? 37 : 46).reduced (0, 6));
-    r.removeFromRight (2);
-    quantize.setBounds (r.removeFromRight (compact ? 82 : 99).reduced (0, 6));
-    r.removeFromRight (4);
-    const bool roomy = getWidth() >= 495;
-    recSetup.setBounds (r.removeFromRight (roomy ? 104 : 20).reduced (0, 6));
-    r.removeFromRight (2);
-    rec.setBounds (r.removeFromRight (compact ? 35 : 50).reduced (0, 6));
+    if (play.isVisible())
+    {
+        play.setBounds (r.removeFromRight (compact ? 40 : 64).reduced (0, 6));
+        r.removeFromRight (4);
+    }
     r.removeFromRight (8);
     prev.setBounds (r.removeFromLeft (compact ? 19 : 30).reduced (0, 6));
     r.removeFromLeft (4);

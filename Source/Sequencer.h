@@ -4,6 +4,7 @@
 #include <array>
 #include <atomic>
 #include <functional>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -153,6 +154,12 @@ namespace seq
     /** Does this pattern have any steps for this row's instrument? */
     bool patternHasRow (const Pattern&, const SongRow&) noexcept;
 
+    struct RecordingSource
+    {
+        LaneKind kind = LaneKind::trackPad;
+        int trackUid = 0;
+    };
+
     /** A hit on a pad or key while recording, for the message thread to write into the pattern. */
     struct RecordedHit
     {
@@ -220,7 +227,8 @@ namespace seq
         /** Message thread: starts a take into pattern `index` (made ready by the caller). From a stop
             it starts the sequencer `countInBars` bars before the pattern's first step; while running,
             the count-in starts at the next bar line. */
-        void startTake (int index);
+        void startTake (int index, std::optional<RecordingSource> source = std::nullopt);
+        std::optional<RecordingSource> getRecordingSource() const noexcept;
         /** Message thread: ends the take now (what was recorded stays). */
         void stopTake();
         /** The pattern the last take went into (-1 = none yet this session), for Delete take. */
@@ -237,7 +245,16 @@ namespace seq
         /** Audio thread, after process(): the clicks in this block. */
         int getClicks (const Click*& out) const noexcept { out = clicks.data(); return numClicks; }
 
-        bool playsSong() const noexcept { return songMode.load (std::memory_order_relaxed) && ! song.empty(); }
+        static constexpr int toolbarGrid = -1;
+        static constexpr int toolbarStopped = -2;
+        // A positive target is a track UID. Zero follows the normal page and host transport.
+        int toolbarTarget() const noexcept { return toolbarRoute.load(); }
+        bool playsSong() const noexcept
+        {
+            const int route = toolbarTarget();
+            return ! getRecordingSource().has_value()
+                   && (route == toolbarGrid || (route == 0 && songMode.load())) && ! song.empty();
+        }
         /** Where the song is, in beats (-1 = stopped), for the Grid page's playhead. */
         double getSongBeat() const noexcept { return songBeat.load (std::memory_order_relaxed); }
         /** The beat at a sample of the block being played (for recording). */
@@ -265,7 +282,10 @@ namespace seq
 
         //==============================================================================
         // Transport (UI)
-        void setInternalPlay (bool on) noexcept { paused.store (false); internalPlay.store (on); if (on) restartRequested.store (true); }
+        void setInternalPlay (bool on) noexcept;
+        void playFromToolbar (int target) noexcept;
+        void stopFromToolbar (int target) noexcept;
+        void clearToolbarStop() noexcept;
 
         /** Patterns page: play pattern `index` on its own (from where it was paused, if it was), pause it
             (it holds its place), or stop it (back to the start). Only when Live isn't playing. */
@@ -301,10 +321,13 @@ namespace seq
         /** Hits of `pat` (only `row`'s lanes; nullptr = all) between beats [lo, hi), with the
             pattern's step 0 at `origin`. Beat `w0` is sample `sampleBase`. */
         void emit (const Pattern& pat, int patIndex, const SongRow* row, double origin, double lo, double hi,
-                   double w0, int sampleBase, double beatsPerSample, int numSamples, double bpm, Event* out, int maxEvents, int& count);
+                   double w0, int sampleBase, double beatsPerSample, int numSamples, double bpm, Event* out, int maxEvents, int& count,
+                   bool trackPreview = false);
         std::atomic<double> songBeat { -1.0 };
         void runTake (double start, double end, double bps, int numSamples, double sr);
-        std::atomic<int> takeState { 0 }, takePat { 0 };
+        std::atomic<int> takeState { 0 }, takePat { 0 }, takeSourceKind { -1 }, takeSourceUid { 0 };
+        std::atomic<int> takeMonitorPattern { -1 }, takeMonitorTrack { 0 };
+        double takeMonitorOrigin = 0.0;
         std::atomic<double> takeStart { 0.0 }, countStart { 0.0 }, takeEnd { 0.0 }, nowBeat { 0.0 };
         /** A take keeps its own count of beats played: Live's position plus this. When Live jumps (its loop
             wrapping back, say) mid-take, this takes up the jump, so the take carries on for all its bars. */
@@ -317,6 +340,7 @@ namespace seq
         double blockStart = 0.0, blockBeatsPerSample = 0.0;
         struct HeldNote { int note = -1; int pattern = -1; int step = 0; size_t hit = 0; double beat = 0.0; };
         HeldNote held;
+        std::atomic<int> toolbarRoute { 0 };
         std::atomic<bool> internalPlay { false }, restartRequested { false }, paused { false };
         std::atomic<int> pausedPattern { -1 }, pausedStep { -1 };
         std::atomic<bool> running { false }, hostDriven { false };

@@ -90,7 +90,7 @@ private:
     juce::ScrollBar hscroll { false };
     std::vector<std::unique_ptr<TrackRow>> rows;
     std::vector<int> chosen;                  // pattern picked in each row's drop-down
-    juce::TextButton loopBtn { "Loop" }, playBtn { "Play" }, msBtn { "Mute / Solo" }, copyBtn { "Copy" },
+    juce::TextButton loopBtn { "Loop" }, msBtn { "Mute / Solo" }, copyBtn { "Copy" },
                      pasteBtn { "Paste" }, deleteBtn { "Delete" }, zoomOut { juce::String::fromUTF8 ("Zoom \xe2\x88\x92") }, zoomIn { "Zoom +" };
     juce::Label hint, emptyNote;
 
@@ -106,7 +106,6 @@ private:
     int loopAnchor = 0, dragOffset = 0;
     int lastVersion = -1, lastDataVersion = -1;
     double lastBeat = -2.0;
-    bool lastRunning = false, lastHost = false;
 
     static constexpr int rulerHeight = 28, rowHeight = 46, columnWidth = 210, msExtra = 48;
     friend class Canvas;

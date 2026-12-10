@@ -950,6 +950,215 @@ int main()
             CHECK (timg2.isValid() && ep.getNumTracks() == 0, "tracks view paints with no tracks");
         }
 
+        std::cout << "Shared playback controls\n";
+        {
+            SliceLabProcessor tp;
+            tp.setPlayConfigDetails (0, 2, SR, 512);
+            tp.prepareToPlay (SR, 512);
+            juce::String error;
+            CHECK (tp.loadFile (tmp, error) && tp.sliceToNewTrack (error) == 0 && tp.sliceToNewTrack (error) == 1,
+                   "load two tracks for the shared transport");
+            if (tp.getNumTracks() == 2)
+            {
+                const int first = tp.getTrack (0).uid, second = tp.getTrack (1).uid;
+                tp.currentTrack = 1;
+                tp.viewMode = 1;
+                auto trackLane = [] (int uid)
+                {
+                    seq::Lane lane;
+                    lane.kind = seq::LaneKind::trackPad;
+                    lane.trackUid = uid;
+                    lane.steps[0].on = true;
+                    return lane;
+                };
+                tp.editSequencer ([&] (seq::Sequencer& s)
+                {
+                    s.pattern().lanes.push_back (trackLane (first));
+                    s.pattern().lanes.push_back (trackLane (second));
+                    s.pattern().lanes[1].steps[0].on = true;
+                    s.patterns[1].lanes.push_back (trackLane (first));
+                });
+                tp.editSequencer ([&] (seq::Sequencer& s)
+                {
+                    for (auto& row : s.song.rows)
+                        if (row.kind == seq::RowKind::track && row.trackUid == first) row.blocks.push_back ({ 1, 0, 1 });
+                });
+                std::unique_ptr<juce::AudioProcessorEditor> editor (tp.createEditor());
+                juce::Button *playButton = nullptr, *stopButton = nullptr, *undoButton = nullptr;
+                SegmentedControl* pages = nullptr;
+                for (auto* child : editor->getChildren())
+                {
+                    if (auto* button = dynamic_cast<juce::Button*> (child))
+                    {
+                        if (button->getButtonText() == "Play") playButton = button;
+                        if (button->getButtonText() == "Stop") stopButton = button;
+                        if (button->getButtonText() == "Undo") undoButton = button;
+                    }
+                    if (pages == nullptr) pages = dynamic_cast<SegmentedControl*> (child);
+                }
+                CHECK (playButton && stopButton && undoButton && pages, "the shared controls are in the editor banner");
+                if (playButton && stopButton && undoButton && pages)
+                {
+                    juce::AudioBuffer<float> out (2, 512);
+                    juce::MidiBuffer midi;
+                    const auto playBounds = playButton->getBounds(), stopBounds = stopButton->getBounds();
+                    CHECK (playBounds.getY() == undoButton->getY() && stopBounds.getY() == undoButton->getY(),
+                           "Play and Stop sit beside Undo in the banner");
+                    playButton->onClick();
+                    tp.processBlock (out, midi);
+                    CHECK (tp.getTriggerCount (0, 0) == 0 && tp.getTriggerCount (1, 0) == 1,
+                           "Tracks Play triggers only the selected track");
+                    for (int page : { 4, 5 })
+                    {
+                        pages->setSelected (page, true);
+                        CHECK (playButton->getBounds() == playBounds && stopButton->getBounds() == stopBounds
+                               && stopButton->isEnabled() && tp.getSequencer().toolbarTarget() == second,
+                               "the selected track keeps playing across Bass and Drums");
+                    }
+                    stopButton->onClick();
+                    tp.processBlock (out, midi);
+                    CHECK (! tp.getSequencer().isRunning() && out.getMagnitude (300, 212) < 1.0e-6f,
+                           "banner Stop cuts the track's sequenced audio");
+                    playButton->onClick();
+                    tp.processBlock (out, midi);
+                    CHECK (tp.getTriggerCount (1, 0) == 2, "Play on Drums still starts the selected track");
+
+                    pages->setSelected (8, true);
+                    CHECK (playButton->getBounds() == playBounds && stopButton->getBounds() == stopBounds,
+                           "Grid uses the same banner buttons");
+                    playButton->onClick();
+                    tp.processBlock (out, midi);
+                    CHECK (tp.getSequencer().getSongBeat() >= 0.0 && tp.getTriggerCount (0, 0) == 1
+                           && tp.getTriggerCount (1, 0) == 2,
+                           "Grid Play emits the arranged pattern without adding the selected track's hits");
+                    stopButton->onClick();
+                    tp.processBlock (out, midi);
+                    CHECK (! tp.getSequencer().isRunning(), "banner Stop stops the Grid arrangement");
+
+                    auto& sq = tp.getSequencerUnlocked();
+                    std::array<seq::Event, 8> events {};
+                    CHECK (sq.process (512, SR, 120, true, 0, events.data(), 8) == 0,
+                           "a stopped Grid stays silent while Live runs");
+                    playButton->onClick();
+                    CHECK (sq.process (512, SR, 120, true, 0, events.data(), 8) == 1 && events[0].trackUid == first,
+                           "Grid Play resumes the arrangement with Live's clock");
+                }
+            }
+        }
+
+        std::cout << "Banner recording source\n";
+        {
+            SliceLabProcessor p;
+            p.setPlayConfigDetails (0, 2, SR, 512);
+            p.prepareToPlay (SR, 512);
+            juce::String error;
+            p.loadFile (tmp, error);
+            p.sliceToNewTrack (error);
+            p.sliceToNewTrack (error);
+            CHECK (p.getNumTracks() == 2, "created two tracks for the recording source checks");
+            if (p.getNumTracks() == 2)
+            {
+                const int first = p.getTrack (0).uid;
+                const int second = p.getTrack (1).uid;
+                p.currentTrack = 1;
+                p.viewMode = 1;
+                p.editSequencer ([second] (seq::Sequencer& s)
+                {
+                    s.takeBars = 1;
+                    auto& lanes = s.pattern().lanes;
+                    seq::Lane track;
+                    track.kind = seq::LaneKind::trackPad;
+                    track.trackUid = second;
+                    for (int step = 0; step < 16; ++step) track.steps[(size_t) step].on = true;
+                    lanes.push_back (track);
+                });
+                std::unique_ptr<juce::AudioProcessorEditor> editor (p.createEditor());
+                juce::Button *rec = nullptr, *playButton = nullptr, *stopButton = nullptr;
+                SegmentedControl* pages = nullptr;
+                for (auto* child : editor->getChildren())
+                {
+                    if (auto* button = dynamic_cast<juce::Button*> (child))
+                    {
+                        if (button->getButtonText() == "Rec") rec = button;
+                        if (button->getButtonText() == "Play") playButton = button;
+                        if (button->getButtonText() == "Stop") stopButton = button;
+                    }
+                    if (pages == nullptr) pages = dynamic_cast<SegmentedControl*> (child);
+                }
+                CHECK (rec && playButton && stopButton && pages && rec->getY() == stopButton->getY(),
+                       "Rec sits next to Play and Stop on the banner");
+                if (rec && playButton && stopButton && pages)
+                {
+                    auto& sq = p.getSequencerUnlocked();
+                    juce::AudioBuffer<float> io (2, 512);
+                    auto advance = [&] (seq::TakeState target)
+                    {
+                        for (int block = 0; block < 600 && sq.getTakeState() != target; ++block)
+                        {
+                            juce::MidiBuffer none;
+                            p.processBlock (io, none);
+                        }
+                        return sq.getTakeState() == target;
+                    };
+                    auto sendMixedHits = [&]
+                    {
+                        juce::MidiBuffer midi;
+                        midi.addEvent (juce::MidiMessage::noteOn (1, 36, 1.0f), 0);
+                        midi.addEvent (juce::MidiMessage::noteOn (2, 36, 1.0f), 16);
+                        midi.addEvent (juce::MidiMessage::noteOn (3, 36, 1.0f), 32);
+                        midi.addEvent (juce::MidiMessage::noteOn (10, 36, 1.0f), 48);
+                        midi.addEvent (juce::MidiMessage::noteOn (16, 48, 1.0f), 64);
+                        midi.addEvent (juce::MidiMessage::noteOff (1, 36), 256);
+                        midi.addEvent (juce::MidiMessage::noteOff (16, 48), 272);
+                        p.processBlock (io, midi);
+                        p.drainRecordedHits();
+                    };
+                    auto onlyPart = [&] (seq::RowKind kind, int uid)
+                    {
+                        const auto parts = seq::partsOf (sq.patterns[(size_t) sq.lastTake.load()]);
+                        return parts.size() == 1 && parts[0].kind == kind && parts[0].trackUid == uid;
+                    };
+
+                    playButton->onClick();
+                    juce::MidiBuffer empty;
+                    p.processBlock (io, empty);
+                    const auto before = p.getTriggerCount (1, 0);
+                    pages->setSelected (4, true);
+                    CHECK (rec->isEnabled(), "Bass has access to banner Rec");
+                    rec->onClick();
+                    CHECK (advance (seq::TakeState::recording) && p.getTriggerCount (1, 0) > before,
+                           "the previous track keeps playing during the Bass count-in");
+                    sendMixedHits();
+                    CHECK (onlyPart (seq::RowKind::bass, 0), "the Bass take excludes drums and track input");
+                    CHECK (! sq.recordCutoff (80), "a Bass take cannot capture drum cutoff automation");
+                    CHECK (advance (seq::TakeState::idle) && sq.isRunning() && sq.toolbarTarget() == 0,
+                           "a finished take loops without an explicit Play click");
+                    pages->setSelected (5, true);
+                    CHECK (stopButton->isEnabled(), "Stop is enabled while the finished take loops");
+                    stopButton->onClick();
+                    p.processBlock (io, empty);
+                    CHECK (! sq.isRunning(), "Stop ends the automatic loop directly");
+
+                    rec->onClick();
+                    CHECK (advance (seq::TakeState::recording), "Drums can arm a take from the banner");
+                    sendMixedHits();
+                    CHECK (onlyPart (seq::RowKind::drums, 0), "the Drums take excludes bass and track input");
+                    stopButton->onClick();
+                    p.processBlock (io, empty);
+
+                    pages->setSelected (2, true);
+                    p.currentTrack = 0;
+                    rec->onClick();
+                    CHECK (advance (seq::TakeState::recording), "Edit can arm a take for the selected track");
+                    p.currentTrack = 1;
+                    pages->setSelected (3, true);
+                    sendMixedHits();
+                    CHECK (onlyPart (seq::RowKind::track, first), "the track take stays locked after changing tracks");
+                    stopButton->onClick();
+                }
+            }
+        }
+
         std::cout << "Keyboard\n";
         {
             SliceLabProcessor kp;

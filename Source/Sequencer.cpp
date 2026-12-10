@@ -43,8 +43,16 @@ std::vector<Lane> Sequencer::defaultLanes()
     return l;
 }
 
-void Sequencer::startTake (int index)
+void Sequencer::startTake (int index, std::optional<RecordingSource> source)
 {
+    const int previous = current.load();
+    const bool monitor = source && running.load() && ! playsSong() && previous != index;
+    takeMonitorPattern = monitor ? previous : -1;
+    takeMonitorTrack = monitor ? juce::jmax (0, toolbarTarget()) : 0;
+    toolbarRoute = 0;
+    takeSourceUid = source ? source->trackUid : 0;
+    takeSourceKind = source ? (int) source->kind : -1;
+    held = {};
     takePat.store (juce::jlimit (0, kNumPatterns - 1, index));
     current = takePat.load();
     lastTake = takePat.load();
@@ -53,6 +61,14 @@ void Sequencer::startTake (int index)
     recording = true;
     if (fromStop) setInternalPlay (true);   // before arming, so the audio thread never sees a stopped take
     takeState.store ((int) TakeState::armed);
+}
+
+std::optional<RecordingSource> Sequencer::getRecordingSource() const noexcept
+{
+    if (getTakeState() == TakeState::idle) return std::nullopt;
+    const int kind = takeSourceKind.load();
+    if (kind < 0) return std::nullopt;
+    return RecordingSource { (LaneKind) kind, takeSourceUid.load() };
 }
 
 void Sequencer::stopTake()
@@ -97,6 +113,7 @@ void Sequencer::runTake (double hostStart, double hostEnd, double bps, int numSa
         countStart.store (ts - ci);
         takeStart.store (ts);
         takeEnd.store (ts + juce::jlimit (1, 16, takeBars.load()) * kBeatsPerBar);
+        takeMonitorOrigin = patternOrigin;
         patternOrigin = ts;                  // the take's first step is the pattern's first step
         st = TakeState::countIn;
     }
@@ -123,8 +140,38 @@ void Sequencer::runTake (double hostStart, double hostEnd, double bps, int numSa
     }
 }
 
+void Sequencer::setInternalPlay (bool on) noexcept
+{
+    toolbarRoute = 0;
+    paused = false;
+    internalPlay = on;
+    if (on) restartRequested = true;
+}
+
+void Sequencer::playFromToolbar (int target) noexcept
+{
+    stopTake();
+    setInternalPlay (true);
+    toolbarRoute = target;
+}
+
+void Sequencer::stopFromToolbar (int target) noexcept
+{
+    stopTake();
+    stop();
+    // Suppress Live-driven notes for this route until playback is requested again.
+    toolbarRoute = target == toolbarGrid || hostDriven.load() ? toolbarStopped : 0;
+}
+
+void Sequencer::clearToolbarStop() noexcept
+{
+    int expected = toolbarStopped;
+    toolbarRoute.compare_exchange_strong (expected, 0);
+}
+
 void Sequencer::auditionPlay (int index) noexcept
 {
+    toolbarRoute = 0;
     index = juce::jlimit (0, kNumPatterns - 1, index);
     if (getTakeState() != TakeState::idle) stopTake();
     const bool resume = paused.load() && pausedPattern.load() == index;
@@ -154,6 +201,7 @@ void Sequencer::auditionStop() noexcept
 
 void Sequencer::stop() noexcept
 {
+    toolbarRoute = 0;
     paused.store (false);
     internalPlay.store (false);
     running.store (false);
@@ -376,6 +424,7 @@ bool Sequencer::syncRows (const std::function<bool (int)>& trackExists, const st
 
 bool Sequencer::recordCutoff (int value)
 {
+    if (const auto source = getRecordingSource(); source && source->kind != LaneKind::drum) return false;
     const int st = shownStep.load (std::memory_order_relaxed);
     if (getTakeState() != TakeState::recording || ! running.load (std::memory_order_relaxed) || st < 0) return false;
     auto& pat = pattern();
@@ -475,7 +524,8 @@ void Sequencer::applyRecordedHit (const RecordedHit& h)
 
 //==============================================================================
 void Sequencer::emit (const Pattern& pat, int patIndex, const SongRow* row, double origin, double lo, double hi,
-                      double w0, int sampleBase, double bps, int numSamples, double bpm, Event* out, int maxEvents, int& count)
+                      double w0, int sampleBase, double bps, int numSamples, double bpm, Event* out, int maxEvents, int& count,
+                      bool trackPreview)
 {
     if (hi <= lo) return;
     const double sb = stepBeats (pat.stepSize);
@@ -491,11 +541,17 @@ void Sequencer::emit (const Pattern& pat, int patIndex, const SongRow* row, doub
     const Lane* accentLane = nullptr;
     for (const auto& l : pat.lanes)
     {
-        if (l.isSound()) anySolo = anySolo || l.solo;
+        if (l.isSound())
+        {
+            if (! trackPreview || row->owns (l)) anySolo = anySolo || l.solo;
+        }
         else if (accentLane == nullptr && ! l.mute) accentLane = &l;
     }
     // Solo wins over mute: a soloed lane plays even if it's muted (as on the RD-8)
-    auto audible = [&] (const Lane& l) { return anySolo ? l.solo : ! l.mute; };
+    auto audible = [&] (const Lane& l)
+    {
+        return (! trackPreview || row->owns (l)) && (anySolo ? l.solo : ! l.mute);
+    };
 
     const int64_t firstN = juce::jmax ((int64_t) 0, (int64_t) std::floor ((lo - origin) / sb) - 2 - quantizeLookaround);
     const int64_t lastN = (int64_t) std::floor ((hi - origin) / sb) + 1 + quantizeLookaround + flamLookahead;
@@ -617,7 +673,9 @@ int Sequencer::process (int numSamples, double sr, double bpm, bool hostPlaying,
     wasHostPlaying = hostPlaying;
 
     double start = 0.0;
-    if (hostPlaying)
+    const int route = toolbarTarget();
+    const bool stoppedByToolbar = route == toolbarStopped;
+    if (hostPlaying && ! stoppedByToolbar)
     {
         start = hostPpq;
         hostDriven.store (true, std::memory_order_relaxed);
@@ -640,6 +698,7 @@ int Sequencer::process (int numSamples, double sr, double bpm, bool hostPlaying,
     {
         if (getTakeState() != TakeState::idle && getTakeState() != TakeState::armed) stopTake();   // stopped mid-take
         numClicks = 0;
+        hostDriven.store (hostPlaying, std::memory_order_relaxed);
         running.store (false, std::memory_order_relaxed);
         shownStep.store (-1, std::memory_order_relaxed);
         cutoffNow.store (-1, std::memory_order_relaxed);
@@ -655,20 +714,41 @@ int Sequencer::process (int numSamples, double sr, double bpm, bool hostPlaying,
     blockStart = start;
     blockBeatsPerSample = bps;
     lastEnd = end;
-    if (! playsSong()) runTake (start, end, bps, numSamples, sr);
-    else if (getTakeState() != TakeState::idle) stopTake();
+    const bool songPlayback = playsSong();
+    if (! songPlayback && route == 0) runTake (start, end, bps, numSamples, sr);
+    else
+    {
+        numClicks = 0;
+        if (getTakeState() != TakeState::idle) stopTake();
+    }
 
-    if (! playsSong())
+    if (! songPlayback)
     {
         if (! hostPlaying) internalPpq = end;
         songBeat.store (-1.0, std::memory_order_relaxed);
         const auto& pat = pattern();
-        // the pattern's step 0 at the origin, moved back by whole loops so it also plays before it
-        const double patBeats = juce::jlimit (1, kMaxSteps, pat.length) * stepBeats (pat.stepSize);
-        const double org = patternOrigin - std::ceil (patternOrigin / patBeats - 1.0e-9) * patBeats;   // in (-patBeats, 0]
+        const auto loopOrigin = [] (const Pattern& p, double beat)
+        {
+            const double length = juce::jlimit (1, kMaxSteps, p.length) * stepBeats (p.stepSize);
+            return beat - std::ceil (beat / length - 1.0e-9) * length;
+        };
+        const double org = loopOrigin (pat, patternOrigin);
         const double rel = start - org;
         shownStep.store (rel < 0.0 ? -1 : (int) std::floor (rel / stepBeats (pat.stepSize)), std::memory_order_relaxed);
-        emit (pat, current.load(), nullptr, org, start, end, start, 0, bps, numSamples, bpm, out, maxEvents, count);
+        if (route == toolbarGrid) { stop(); return 0; } // The arrangement was cleared during playback.
+
+        // While a new take records into an empty slot, a pattern already playing can stay audible.
+        // Its sequenced hits go straight to playback and never enter the take's input queue.
+        const int monitor = getTakeState() != TakeState::idle ? takeMonitorPattern.load() : -1;
+        const auto& audiblePattern = monitor >= 0 ? patterns[(size_t) monitor] : pat;
+        const double audibleOrigin = monitor >= 0 ? loopOrigin (audiblePattern, takeMonitorOrigin) : org;
+        SongRow trackRow;
+        trackRow.kind = RowKind::track;
+        trackRow.trackUid = monitor >= 0 ? takeMonitorTrack.load() : route;
+        const bool trackPreview = trackRow.trackUid > 0;
+        if (trackPreview) cutoffNow.store (-1, std::memory_order_relaxed);
+        emit (audiblePattern, monitor >= 0 ? monitor : current.load(), trackPreview ? &trackRow : nullptr,
+              audibleOrigin, start, end, start, 0, bps, numSamples, bpm, out, maxEvents, count, trackPreview);
         return count;
     }
 
