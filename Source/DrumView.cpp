@@ -264,6 +264,8 @@ void SeqTransport::refresh()
 {
     const auto& s = proc.getSequencer();
     patternBox.setButtonText ((patternBox.getWidth() < 80 ? "Pat " : "Pattern ") + juce::String (s.current.load() + 1));
+    patternBox.setTooltip (s.pattern().drumKit ? "This pattern plays its saved drum settings. Current knobs apply to live hits and new captures."
+                                             : "The pattern playing and on screen. Click to copy or clear it.");
     prev.setEnabled (s.current.load() > 0);
     next.setEnabled (s.current.load() < seq::kNumPatterns - 1);
     const bool patternPlayback = s.toolbarTarget() == 0;
@@ -669,6 +671,7 @@ DrumView::DrumView (SliceLabProcessor& p)
     : proc (p), s (p.apvts), fltType (p.apvts, "drum_flt_hp", { "LP", "HP" }), groove (p), cells (p)
 {
     struct K { juce::String id, label; };
+    const juce::String hatDecayTooltip = "Hi-hat decay: 0% keeps the attack, 100% plays the full sound";
     for (int c = 0; c <= DrumSynth::numVoices; ++c)
     {
         auto col = std::make_unique<Column>();
@@ -685,8 +688,10 @@ DrumView::DrumView (SliceLabProcessor& p)
             const int v = col->voice;
             const juce::String base = "drum_" + DrumSynth::voiceId (v) + "_";
             knobs.push_back ({ base + "level", "Level" });
-            for (auto [suffix, label] : { std::pair { "tune", "Tune" }, std::pair { "tone", "Tone" }, std::pair { "decay", "Decay" } })
+            for (auto [suffix, label] : { std::pair { "tune", "Tune" }, std::pair { "tone", "Tone" } })
                 if (s.getParameter (base + suffix) != nullptr) knobs.push_back ({ base + suffix, label });
+            const auto decayId = DrumSynth::isHat (v) ? DrumSynth::hatDecayParamId (v, false) : base + "decay";
+            if (s.getParameter (decayId) != nullptr) knobs.push_back ({ decayId, "Decay" });
             if (v == DrumSynth::snare) knobs.push_back ({ "drum_sd_snappy", "Snappy" });
             if (v == DrumSynth::clap)  knobs.push_back ({ "drum_cp_length", "Length" });
             const auto standardNote = DrumSynth::midiNote (v);
@@ -715,11 +720,13 @@ DrumView::DrumView (SliceLabProcessor& p)
                 add ("attack", "Attack");
                 add ("tone", "Tone");
                 add ("snappy", "Snappy");
-                add ("decay", "Decay");
+                if (DrumSynth::isHat (v)) hk.push_back ({ DrumSynth::hatDecayParamId (v, true), "Decay" });
+                else                    add ("decay", "Decay");
                 for (const auto& k : hk)
                 {
                     col->hKnobs.push_back (std::make_unique<ParamKnob> (s, k.id, k.label));
                     col->hKnobs.back()->arcColour = theme::orange;
+                    if (DrumSynth::isHat (v) && k.label == "Decay") col->hKnobs.back()->setTooltip (hatDecayTooltip);
                     addChildComponent (*col->hKnobs.back());
                 }
             }
@@ -731,6 +738,7 @@ DrumView::DrumView (SliceLabProcessor& p)
         for (const auto& k : knobs)
         {
             col->knobs.push_back (std::make_unique<ParamKnob> (s, k.id, k.label));
+            if (DrumSynth::isHat (col->voice) && k.label == "Decay") col->knobs.back()->setTooltip (hatDecayTooltip);
             addAndMakeVisible (*col->knobs.back());
         }
         col->name.setClickingTogglesState (false);

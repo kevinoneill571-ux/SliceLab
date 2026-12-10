@@ -594,16 +594,14 @@ int SliceLabProcessor::startRecordingTake (juce::String& error, std::optional<se
     editSequencer ([&] (seq::Sequencer& s)
     {
         // the pattern on screen if it's empty, else the first empty one: each take gets its own pattern
-        const int cur = s.current.load();
-        if (seq::partsOf (s.patterns[(size_t) cur]).empty() && ! s.patternInSong (cur)) target = cur;
-        for (int i = 0; target < 0 && i < seq::kNumPatterns; ++i)
-            if (seq::partsOf (s.patterns[(size_t) i]).empty() && ! s.patternInSong (i)) target = i;
+        target = s.emptyPatternSlot (s.current.load());
         if (target < 0) return;
         auto& p = s.patterns[(size_t) target];
         p = seq::Pattern{};
         p.lanes = seq::Sequencer::defaultLanes();
         p.stepSize = seq::sixteenth;
         p.length = juce::jlimit (1, seq::kMaxSteps, juce::jlimit (1, 16, s.takeBars.load()) * 16);
+        if (source && source->kind == seq::LaneKind::drum) p.drumKit = drums.captureKit();
         s.startTake (target, source);
     }, false);
     if (target >= 0)
@@ -613,6 +611,37 @@ int SliceLabProcessor::startRecordingTake (juce::String& error, std::optional<se
     }
     if (target < 0) error = "All 16 patterns have something in them. Delete one on the Patterns page to record a new take.";
     return target;
+}
+
+int SliceLabProcessor::captureDrumPattern (juce::String& error)
+{
+    drainRecordedHits();
+    const auto parts = seq::partsOf (sequencer.pattern());
+    if (std::none_of (parts.begin(), parts.end(), [] (const seq::PatternPart& part) { return part.kind == seq::RowKind::drums; }))
+    {
+        error = "Add drum steps before saving a drum pattern.";
+        return -1;
+    }
+
+    const int slot = sequencer.emptyPatternSlot();
+    if (slot < 0)
+    {
+        error = "All 16 pattern slots are in use. Free one on the Patterns page to save this beat.";
+        return -1;
+    }
+
+    editSequencer ([slot, kit = drums.captureKit()] (seq::Sequencer& s)
+    {
+        auto beat = s.pattern();
+        beat.drumKit = kit;
+        std::erase_if (beat.lanes, [] (const seq::Lane& lane)
+        {
+            return lane.kind != seq::LaneKind::drum && lane.kind != seq::LaneKind::accent;
+        });
+        s.patterns[(size_t) slot] = std::move (beat);
+        if (s.lastTake.load() == slot) s.lastTake = -1; // This slot can no longer be deleted as a live take.
+    });
+    return slot;
 }
 
 void SliceLabProcessor::drainRecordedHits()
@@ -658,8 +687,9 @@ void SliceLabProcessor::fireSequencerEvent (const seq::Event& e)
     if (e.kind == seq::LaneKind::drum)
     {
         const bool played = e.playedVelocity >= 0.0f;
+        const auto& kit = sequencer.patterns[(size_t) e.pattern].drumKit;
         drums.trigger (e.index, e.accent || (played && e.playedVelocity >= 110.0f / 127.0f),
-                       e.level * (played ? e.playedVelocity : 1.0f));
+                       e.level * (played ? e.playedVelocity : 1.0f), kit ? &*kit : nullptr);
         return;
     }
     if (e.kind == seq::LaneKind::bass)
@@ -882,19 +912,32 @@ void SliceLabProcessor::uiNoteOff (int source, int index)
     if (w.blockSize1 > 0) uiEvents[(size_t) w.startIndex1] = { source, index, 0.0f, false };
 }
 
+void SliceLabProcessor::uiTypingPad (int trackUid, int pad, bool down)
+{
+    const juce::AbstractFifo::ScopedWrite w (uiFifo, 1);
+    if (w.blockSize1 > 0) uiEvents[(size_t) w.startIndex1] = { kEditorSource, pad, 0.9f, down, trackUid, true };
+}
+
 void SliceLabProcessor::handleUiEvents()
 {
     const int n = uiFifo.getNumReady();
     const juce::AbstractFifo::ScopedRead r (uiFifo, n);
     auto handle = [this] (const UiEvent& e)
     {
+        const bool forTrack = e.typing && e.trackUid > 0;
+        const int source = forTrack ? trackIndexForUid (e.trackUid) : e.source;
+        if (forTrack && source < 0) return;
+        // Keep typing-key note-offs separate from mouse-held pads and independent of Low Key.
+        const int channel = e.typing ? kSeqChannel + 1 : 0;
+        const int note = e.typing ? e.index : getRootNote() + e.index;
         if (e.on)
         {
-            startVoice (e.source, e.index, getRootNote() + e.index, 0, e.velocity);
-            if (e.source == kEditorSource) recordHit (seq::LaneKind::chop, e.index, 0, 0, false, e.velocity);
-            else if (e.source >= 0 && e.source < (int) tracks.size()) recordHit (seq::LaneKind::trackPad, e.index, tracks[(size_t) e.source]->uid, 0, false, e.velocity);
+            startVoice (source, e.index, note, channel, e.velocity);
+            if (source == kEditorSource) recordHit (seq::LaneKind::chop, e.index, 0, 0, false, e.velocity);
+            else if (source >= 0 && source < (int) tracks.size())
+                recordHit (seq::LaneKind::trackPad, e.index, tracks[(size_t) source]->uid, 0, false, e.velocity);
         }
-        else releaseVoices (e.source, getRootNote() + e.index, 0);
+        else releaseVoices (source, note, channel);
     };
     for (int i = 0; i < r.blockSize1; ++i) handle (uiEvents[(size_t) (r.startIndex1 + i)]);
     for (int i = 0; i < r.blockSize2; ++i) handle (uiEvents[(size_t) (r.startIndex2 + i)]);

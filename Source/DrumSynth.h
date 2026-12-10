@@ -27,6 +27,24 @@ class DrumSynth
 public:
     enum Voice { kick, snare, lowTom, midTom, hiTom, rim, clap, cowbell, cymbal, openHat, closedHat, numVoices };
 
+    struct VoiceSettings
+    {
+        float level = 75.0f, tune = 50.0f, tone = 50.0f, decay = 50.0f;
+        float hatDecay = 100.0f, snappy = 50.0f, attack = 50.0f, length = 40.0f;
+        bool alt = false;
+    };
+
+    struct Kit
+    {
+        std::array<VoiceSettings, numVoices> voices {};
+        float accent = 50.0f;
+        bool hybrid = false;
+
+        juce::ValueTree toTree() const;
+        static Kit fromTree (const juce::ValueTree&);
+    };
+
+    Kit captureKit() const noexcept;
     static void addParameters (juce::AudioProcessorValueTreeState::ParameterLayout&);
     void attach (juce::AudioProcessorValueTreeState&);
 
@@ -34,7 +52,7 @@ public:
     void reset();
 
     /** Starts a hit. Accented hits are louder by the Accent level; `gain` scales it (flams). */
-    void trigger (int voice, bool accent, float gain = 1.0f);
+    void trigger (int voice, bool accent, float gain = 1.0f, const Kit* savedKit = nullptr);
     /** Adds the drums (mono, on both channels) into the buffer. For stems, `voiceOut` (numVoices
         mono buffers, null entries skipped) also gets each voice on its own, through its own copy
         of the FX bus, so a voice sounds as it does in the mix. */
@@ -65,6 +83,8 @@ public:
     juce::String nameOf (int voice) const;
     /** Hybrid parameter id for a voice's knob: "drumh_bd_tune" ... */
     static juce::String hybridParamId (int voice, const juce::String& knob);
+    static bool isHat (int voice) noexcept { return voice == openHat || voice == closedHat; }
+    static juce::String hatDecayParamId (int voice, bool hybrid);
 
     /** Hit counters for the page's voice lights. */
     uint32_t getHitCount (int voice) const noexcept { return hits[(size_t) voice].load (std::memory_order_relaxed); }
@@ -110,6 +130,8 @@ private:
     {
         bool active = false;
         bool alt = false;
+        bool hasSavedSettings = false;
+        float savedTone = 50.0f, savedSnappy = 50.0f, savedClapLength = 40.0f;
         float gain = 1.0f;                 // output scale: level, accent (for voices without a trigger circuit), flam
         double t = 0.0;                    // seconds since the hit
         double vTrig = 4.0;                // trigger pulse height in volts (accent makes it taller)
@@ -146,9 +168,21 @@ private:
         std::atomic<float>* hTune[numVoices] {};
         std::atomic<float>* hDecay[numVoices] {};
         std::atomic<float>* hTone {}, * hSnappy {}, * hAttack {};
+        std::atomic<float>* hatDecay[2][2] {};   // machine, then open / closed
     } p;
     HybridDrums hybridDrums;
 
+    struct HatTail
+    {
+        float multiplier = 1.0f, gain = 1.0f;
+        int attackSamples = 0;
+
+        void start (double amount, double sampleRate) noexcept;
+        float apply (float sample) noexcept;
+    };
+    std::array<std::array<HatTail, 2>, 2> hatTails;  // independent tails for Analog and Hybrid
+
+    VoiceSettings voiceSettings (int voice, bool hybrid) const noexcept;
     float renderVoice (int v, VoiceState&) noexcept;
     double renderKick (VoiceState&) noexcept;
     double renderMetal (int v, VoiceState&, double high, double low) noexcept;

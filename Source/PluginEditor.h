@@ -32,6 +32,8 @@ public:
     void paintOverChildren (juce::Graphics&) override;
     void resized() override;
     bool keyPressed (const juce::KeyPress&) override;
+    bool keyStateChanged (bool isKeyDown) override;
+    void focusOfChildComponentChanged (FocusChangeType) override;
 
     bool isInterestedInFileDrag (const juce::StringArray& files) override;
     void filesDropped (const juce::StringArray& files, int x, int y) override;
@@ -63,6 +65,7 @@ private:
     void refreshToolbarPlayback();
     void toolbarPlayback (bool play);
     void toggleToolbarRecord();
+    void startToolbarTake (seq::RecordingSource);
     void showToolbarRecordSetup();
     void refreshPadSource();
     void applyHistoryEdit (bool redo);
@@ -90,6 +93,8 @@ private:
     void showTrackMenu();
     void doSliceToNewTrack();
     void stopPlayButton();
+    bool playTypingPad (const juce::KeyPress&);
+    bool releaseTypingPads (bool force);
 
     SliceLabProcessor& proc;
     theme::LookAndFeel lnf;
@@ -145,6 +150,10 @@ private:
     void askDeleteTake();
     Tab currentTab = Tab::chop;
     int playingSource = 0, playingIndex = -1;
+    static constexpr char typingPadKeys[] = "AWSEDFTGYHUJKOLP";
+    static constexpr int typingPadsPerBank = (int) std::size (typingPadKeys) - 1;
+    struct HeldTypingPad { int index = -1, trackUid = 0; };
+    std::array<HeldTypingPad, typingPadsPerBank> heldTypingPads;
 
     // pads
     PadGrid pads;

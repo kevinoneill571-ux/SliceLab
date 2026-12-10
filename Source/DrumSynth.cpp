@@ -23,9 +23,10 @@ namespace
 
     juce::String pct (float v, int) { return juce::String (juce::roundToInt (v)) + "%"; }
 
-    void addPct (Layout& l, const juce::String& id, const juce::String& name, float min, float def)
+    void addPct (Layout& l, const juce::String& id, const juce::String& name, float min, float def,
+                 int version = 1)
     {
-        l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { id, 1 }, "Drum " + name,
+        l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { id, version }, "Drum " + name,
                                                              juce::NormalisableRange<float> (min, 100.0f), def,
                                                              juce::AudioParameterFloatAttributes().withLabel ("%")
                                                                  .withStringFromValueFunction (pct)));
@@ -73,6 +74,11 @@ juce::String DrumSynth::nameOf (int v) const
 juce::String DrumSynth::hybridParamId (int v, const juce::String& knob)
 {
     return juce::String ("drumh_") + ids[juce::jlimit (0, numVoices - 1, v)] + "_" + knob;
+}
+
+juce::String DrumSynth::hatDecayParamId (int v, bool hybrid)
+{
+    return (hybrid ? "drumh_" : "drum_") + voiceId (v) + "_decay_amount";
 }
 
 void DrumSynth::addParameters (Layout& l)
@@ -129,6 +135,12 @@ void DrumSynth::addParameters (Layout& l)
     addPct (l, hybridParamId (snare, "tone"), "Hybrid Snare Tone", 0, 50);
     addPct (l, hybridParamId (snare, "snappy"), "Hybrid Snare Snappy", 0, 50);
     addBool (l, "drum_rd9_midi_map", "RD-9 MIDI Map", false);
+
+    // Keep the circuit decay parameters for saved projects, automation and calibration.
+    for (int machine = 0; machine < 2; ++machine)
+        for (int v : { openHat, closedHat })
+            addPct (l, hatDecayParamId (v, machine != 0),
+                    (machine != 0 ? "Hybrid " : "") + voiceName (v) + " Decay Amount", 0, 100, 2);
 }
 
 void DrumSynth::attach (juce::AudioProcessorValueTreeState& s)
@@ -164,6 +176,9 @@ void DrumSynth::attach (juce::AudioProcessorValueTreeState& s)
     p.hAttack = s.getRawParameterValue (hybridParamId (kick, "attack"));
     p.hTone = s.getRawParameterValue (hybridParamId (snare, "tone"));
     p.hSnappy = s.getRawParameterValue (hybridParamId (snare, "snappy"));
+    for (int machine = 0; machine < 2; ++machine)
+        for (int v : { openHat, closedHat })
+            p.hatDecay[machine][v - openHat] = s.getRawParameterValue (hatDecayParamId (v, machine != 0));
 }
 
 //==============================================================================
@@ -349,6 +364,7 @@ void DrumSynth::prepare (double sampleRate)
 void DrumSynth::reset()
 {
     for (auto& v : vs) v = VoiceState{};
+    for (auto& tails : hatTails) tails.fill (HatTail {});
     bus = FxBus{};
     for (auto& b : voiceBus) b = FxBus{};
     hybridDrums.reset();
@@ -401,33 +417,140 @@ float DrumSynth::noise() noexcept
 }
 
 //==============================================================================
-void DrumSynth::trigger (int v, bool accent, float gain)
+void DrumSynth::HatTail::start (double amount, double sampleRate) noexcept
+{
+    // Leave the attack intact. At minimum, the extra envelope falls 20 dB every 5 ms.
+    const double shorten = 1.0 - amount;
+    multiplier = (float) std::exp (-std::log (10.0) * shorten * shorten / (0.005 * sampleRate));
+    gain = 1.0f;
+    attackSamples = (int) std::round (0.002 * sampleRate);
+}
+
+float DrumSynth::HatTail::apply (float sample) noexcept
+{
+    if (multiplier == 1.0f) return sample;
+    if (attackSamples > 0)
+        --attackSamples;
+    else
+        gain = gain > 1.0e-6f ? gain * multiplier : 0.0f;
+
+    return sample * gain;
+}
+
+DrumSynth::VoiceSettings DrumSynth::voiceSettings (int v, bool hybrid) const noexcept
+{
+    VoiceSettings settings;
+    settings.level = param (hybrid ? p.hLevel[v] : p.level[v], settings.level);
+    settings.tune = param (hybrid ? p.hTune[v] : p.tune[v], settings.tune);
+    settings.tone = param (hybrid ? p.hTone : p.tone[v], settings.tone);
+    settings.decay = param (hybrid ? p.hDecay[v] : p.decay[v], settings.decay);
+    if (isHat (v))
+        settings.hatDecay = param (p.hatDecay[hybrid ? 1 : 0][v - openHat], settings.hatDecay);
+    settings.snappy = param (hybrid ? p.hSnappy : p.snappy, settings.snappy);
+    settings.attack = param (p.hAttack, settings.attack);
+    settings.length = param (p.clapLength, settings.length);
+    settings.alt = ! hybrid && param (p.alt[v], 0.0f) > 0.5f;
+    return settings;
+}
+
+DrumSynth::Kit DrumSynth::captureKit() const noexcept
+{
+    Kit kit;
+    kit.hybrid = isHybrid();
+    kit.accent = param (p.accent, kit.accent);
+    for (int v = 0; v < numVoices; ++v)
+        kit.voices[(size_t) v] = voiceSettings (v, kit.hybrid);
+    return kit;
+}
+
+namespace
+{
+    const std::pair<const char*, float DrumSynth::VoiceSettings::*> kitProperties[] {
+        { "level", &DrumSynth::VoiceSettings::level }, { "tune", &DrumSynth::VoiceSettings::tune },
+        { "tone", &DrumSynth::VoiceSettings::tone }, { "decay", &DrumSynth::VoiceSettings::decay },
+        { "hatDecay", &DrumSynth::VoiceSettings::hatDecay }, { "snappy", &DrumSynth::VoiceSettings::snappy },
+        { "attack", &DrumSynth::VoiceSettings::attack }, { "length", &DrumSynth::VoiceSettings::length }
+    };
+
+    float kitValue (const juce::ValueTree& tree, const char* name, float fallback)
+    {
+        const auto value = (float) tree.getProperty (name, fallback);
+        return std::isfinite (value) ? juce::jlimit (0.0f, 100.0f, value) : fallback;
+    }
+}
+
+juce::ValueTree DrumSynth::Kit::toTree() const
+{
+    juce::ValueTree tree ("DRUM_KIT");
+    tree.setProperty ("hybrid", hybrid, nullptr);
+    tree.setProperty ("accent", accent, nullptr);
+    for (int v = 0; v < numVoices; ++v)
+    {
+        juce::ValueTree voice ("VOICE");
+        voice.setProperty ("index", v, nullptr);
+        const auto& settings = voices[(size_t) v];
+        for (const auto& [name, member] : kitProperties)
+            voice.setProperty (name, settings.*member, nullptr);
+        if (settings.alt) voice.setProperty ("alt", true, nullptr);
+        tree.appendChild (voice, nullptr);
+    }
+    return tree;
+}
+
+DrumSynth::Kit DrumSynth::Kit::fromTree (const juce::ValueTree& tree)
+{
+    Kit kit;
+    kit.hybrid = (bool) tree.getProperty ("hybrid", false);
+    kit.accent = kitValue (tree, "accent", kit.accent);
+    for (const auto& voice : tree)
+    {
+        const int v = (int) voice.getProperty ("index", -1);
+        if (! voice.hasType ("VOICE") || v < 0 || v >= numVoices) continue;
+        auto& settings = kit.voices[(size_t) v];
+        for (const auto& [name, member] : kitProperties)
+            settings.*member = kitValue (voice, name, settings.*member);
+        settings.alt = (bool) voice.getProperty ("alt", false);
+    }
+    return kit;
+}
+
+void DrumSynth::trigger (int v, bool accent, float gain, const Kit* savedKit)
 {
     if (v < 0 || v >= numVoices) return;
     auto& s = vs[(size_t) v];
-    const double accentAmt = param (p.accent, 50.0f) / 100.0;
-    if (isHybrid())
+    const bool hybrid = savedKit != nullptr ? savedKit->hybrid : isHybrid();
+    const double accentAmt = (savedKit != nullptr ? savedKit->accent : param (p.accent, 50.0f)) / 100.0;
+    const auto settings = savedKit != nullptr ? savedKit->voices[(size_t) v] : voiceSettings (v, hybrid);
+    if (isHat (v))
     {
-        // the other machine's voice (if still ringing) carries on: only the new hit changes
+        const size_t machine = hybrid ? 1 : 0, hat = (size_t) (v - openHat);
+        hatTails[machine][hat].start (settings.hatDecay / 100.0, sr);
+    }
+    const double tune = settings.tune / 100.0;
+    const double decay = settings.decay / 100.0;
+    const double tone = settings.tone / 100.0;
+    if (hybrid)
+    {
+        // A voice from the other machine can still ring while this hit plays.
         HybridDrums::Knobs k;
-        k.tune = param (p.hTune[v], 50.0f) / 100.0;
-        k.decay = param (p.hDecay[v], 50.0f) / 100.0;
-        k.tone = param (p.hTone, 50.0f) / 100.0;
-        k.snappy = param (p.hSnappy, 50.0f) / 100.0;
-        k.attack = param (p.hAttack, 50.0f) / 100.0;
-        const double hLevel = param (p.hLevel[v], 75.0f) / 75.0;
-        hybridDrums.trigger (v, accent, accentAmt, (float) (hLevel * gain), k);
+        k.tune = tune;
+        k.decay = decay;
+        k.tone = tone;
+        k.snappy = settings.snappy / 100.0;
+        k.attack = settings.attack / 100.0;
+        hybridDrums.trigger (v, accent, accentAmt, (float) (settings.level / 75.0 * gain), k);
         ++hits[(size_t) v];
         return;
     }
-    const double level = param (p.level[v], 75.0f) / 100.0;
-    const double tune = param (p.tune[v], 50.0f) / 100.0;
-    const double decay = param (p.decay[v], 50.0f) / 100.0;
-    const double tone = param (p.tone[v], 50.0f) / 100.0;
+    const double level = settings.level / 100.0;
 
     // The filters keep ringing from the last hit (as the circuit does); only the timing restarts.
     s.active = true;
-    s.alt = isAlt (v);
+    s.alt = settings.alt;
+    s.hasSavedSettings = savedKit != nullptr;
+    s.savedTone = settings.tone;
+    s.savedSnappy = settings.snappy;
+    s.savedClapLength = settings.length;
     s.t = 0.0;
     s.vTrig = vNormal + (accent ? vAccentRange * accentAmt : 0.0);
     ++hits[(size_t) v];
@@ -771,8 +894,8 @@ float DrumSynth::renderVoice (int v, VoiceState& s) noexcept
             const double highFraction = (snarePulseLength - s.t) * sr;
             const double low = s.core1.process (s.in1.stepPulse (s.vTrig, highFraction));
             const double high = s.core2.process (s.in2.stepPulse (s.vTrig, highFraction));
-            const double snappy = param (p.snappy, 50.0f) / 100.0;
-            const double tone = param (p.tone[v], 50.0f) / 100.0;
+            const double snappy = (s.hasSavedSettings ? s.savedSnappy : param (p.snappy, 50.0f)) / 100.0;
+            const double tone = (s.hasSavedSettings ? s.savedTone : param (p.tone[v], 50.0f)) / 100.0;
             // Noise: the generator's 130 mV rms, through the VCA (gain set by Snappy, VR9 10k)
             // (the envelope is charged by the same trigger, so accent lifts it too).
             const double nz = s.post2.process (s.post1.process (noiseNow * 0.225 * s.env1 * snappy * s.vTrig / vNormal * snareNoise));
@@ -835,7 +958,8 @@ float DrumSynth::renderVoice (int v, VoiceState& s) noexcept
                 const double burstAge = t < burstInterval ? juce::jmax (0.0, t - clapPulseLength)
                                                           : std::fmod (t, burstInterval);
                 const double burst = t < 3.0 * burstInterval ? std::exp (-burstAge / 0.0028) : 0.0;
-                const double len = 0.045 + 0.33 * param (p.clapLength, 40.0f) / 100.0;
+                const double length = (s.hasSavedSettings ? s.savedClapLength : param (p.clapLength, 40.0f)) / 100.0;
+                const double len = 0.045 + 0.33 * length;
                 const double tail = t > 0.022 ? 0.75 * std::exp (-4.6 * (t - 0.022) / len) : 0.0;
                 env = juce::jmax (burst, tail);
                 if (t > 0.03 && tail < 1.0e-4) s.active = false;
@@ -993,7 +1117,15 @@ void DrumSynth::render (float* left, float* right, int numSamples, float* const*
             const bool stem = voiceOut != nullptr && voiceOut[v] != nullptr;
             const bool hy = hybridDrums.isActive (v);
             if (! s.active && ! hy && ! (stem && send[v] && ! voiceBus[(size_t) v].settled())) continue;
-            const float x = (s.active ? renderVoice (v, s) : 0.0f) + (hy ? hybridDrums.render (v) : 0.0f);
+            float analog = s.active ? renderVoice (v, s) : 0.0f;
+            float hybrid = hy ? hybridDrums.render (v) : 0.0f;
+            if (isHat (v))
+            {
+                const auto hat = (size_t) (v - openHat);
+                analog = hatTails[0][hat].apply (analog);
+                hybrid = hatTails[1][hat].apply (hybrid);
+            }
+            const float x = analog + hybrid;
             if (send[v]) sent += x; else dry += x;
             if (stem) voiceOut[v][i] += (send[v] ? processFx (voiceBus[(size_t) v], x, c) : x) * vol;
         }

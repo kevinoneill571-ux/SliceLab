@@ -126,6 +126,11 @@ the LOW KEY field (a note name like `C2` or a number). The low key is saved with
 also applies to tracks. In Live, the plugin hears your keyboard when its track is armed
 (selecting a MIDI track arms it by default).
 
+With the SliceLab window focused on **Edit** or **Tracks**, type
+`A W S E D F T G Y H U J K O L P` to play pads 1–16 of the visible bank. **P** plays A16 in bank A,
+B16 in bank B, and so on. On Tracks the keys play the selected track. These typing shortcuts follow
+the visible bank independently of Live's octave setting; incoming MIDI still follows **LOW KEY**.
+
 The edited audio and all slices are saved inside the Live set, so the original file isn't needed.
 
 ### Dig and load to pads
@@ -191,7 +196,7 @@ keep ringing between hits, as the circuit does, so fast repeats don't restart fr
   Each has its own knobs (Level, Tune, Tone, Decay, Snappy or Length, as the voice has them). The toms switch to
   **congas**, the rim shot to **claves** and the clap to **maracas**. The closed hat cuts off the open hat.
   The original's own knobs work as they did: the kick's Tone and Decay, the snare's Tone (how much of its upper
-  drum) and Snappy, the toms' tuning, the cymbal's Tone and Decay, the open hat's Decay. The extras are tuned to
+  drum) and Snappy, the toms' tuning, and the cymbal's Tone and Decay. The extras are tuned to
   leave the original sound at 12 o'clock: Tune on the kick and snare, Tune and Tone on the hats. The hats' Tune
   moves their pitch up to an octave either way without changing the cymbal.
 - **Analog / Hybrid** (top right of the Voices panel) switches between two drum machines. **Analog** is the
@@ -206,6 +211,9 @@ keep ringing between hits, as the circuit does, so fast repeats don't restart fr
   the kick's Attack, the snare's Tone and Snappy. The hats also get a Tune knob the original didn't have: it
   moves their pitch up to an octave either way (12 o'clock is the original sound). Patterns, MIDI notes, Accent, Volume, Send, mute / solo and
   stems work the same in both. Switching machines lets the hits already playing ring on.
+- **Hi-hat Decay** has a separate knob on Open hat and Closed hat in both Analog and Hybrid.
+  At 0% you hear the initial transient. At 100%, the default, the full modeled decay plays through.
+  Existing hat decay automation still sets the underlying modeled decay.
 - **Click a voice's name** to hear it and to show its steps in the step row at the bottom.
 - **Accent** makes the trigger pulse taller, as on the original (a normal hit is 4 V, Accent at full makes it
   14 V): steps on the Accent lane, and notes played with velocity 110 or more. Accented hits are louder, and the
@@ -262,9 +270,16 @@ A step sequencer runs across the whole plugin: it plays the drums, and also **ch
 - **Bass lane**: **+ ADD LANE → Bass** gives the pattern its own bass notes, played by the Bass page's synth.
   Each on-step shows its note (C1 ...) and length (L2 = two steps). Drag a step up or down (or use the mouse
   wheel) to change its note; a click without dragging switches it off. In **Repeat** mode a click lengthens the note.
-- **Rec** in the top banner records a **take**. On Bass or Drums it records the synth on that page.
-  Elsewhere it records the selected track. The source is fixed when you arm the take. Other instruments
-  can sound in the background without adding notes to the take.
+- On **Drums**, use the page's pattern **Play** button to hear programmed drum steps alongside the existing
+  sample-based pattern. **Rec** in the top banner saves the drum part to the first free pattern slot. It
+  copies the steps, accents, and drum filter automation. It also saves the current drum model and voice knob
+  positions, including hi-hat Decay, Tune, Tone where available, and Level. The copy plays those saved settings
+  in Patterns and on Grid, while manual hits use the current knobs. The source pattern stays selected and
+  playback continues.
+- For live **takes**, **Rec** records the Bass synth on Bass and the selected track on the other pages.
+  On Drums, choose **Record live drum hits** in the menu beside Rec. The source is fixed when you arm
+  the take. A live drum take saves its knob positions when armed. Other instruments can sound in the
+  background without adding notes to it.
   Takes save the played timing and velocity. During playback, **Quantize On** snaps recorded hit starts
   to the selected grid (1/64, 1/32, 1/16, 1/8 or 1/4, default 1/16). Toggle **Quantize Off** to hear
   the saved timing again. Bass notes keep their pitch and duration in both modes.

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <juce_data_structures/juce_data_structures.h>
+#include "DrumSynth.h"
 #include <array>
 #include <atomic>
 #include <functional>
@@ -83,6 +84,7 @@ namespace seq
         int length = 16;             // 1..kMaxSteps
         int stepSize = sixteenth;
         std::vector<Lane> lanes;
+        std::optional<DrumSynth::Kit> drumKit; // recorded knob positions; older patterns use the live kit
         /** Filter automation (the RD-8's): the drum filter's cutoff on each step, 0..255 of the
             knob's turn, -1 = none. The value holds until the next step that has one. */
         std::array<int16_t, kMaxSteps> cutoff;
@@ -183,6 +185,7 @@ namespace seq
     {
         int offset = 0;              // sample in the block
         int lane = 0;
+        int pattern = -1;            // source pattern for arrangement playback and saved drum settings
         LaneKind kind = LaneKind::drum;
         int index = 0, trackUid = 0;
         bool accent = false;
@@ -264,6 +267,8 @@ namespace seq
         bool syncRows (const std::function<bool (int)>& trackExists, const std::vector<int>& trackUidsInOrder);
         /** Patterns page: is pattern `index` used in the song (on any row)? */
         bool patternInSong (int index) const noexcept;
+        /** An unused pattern slot that is also free of Grid blocks, or -1. */
+        int emptyPatternSlot (int preferred = -1) const;
         /** Patterns page: clears pattern `index` back to a new one (default lanes, no steps,
             16 steps of 1/16) and removes its blocks from the song. */
         void deletePattern (int index);

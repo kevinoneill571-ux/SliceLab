@@ -324,6 +324,24 @@ bool Sequencer::patternInSong (int index) const noexcept
     return false;
 }
 
+int Sequencer::emptyPatternSlot (int preferred) const
+{
+    const auto isFree = [this] (int index)
+    {
+        const auto& pattern = patterns[(size_t) index];
+        return ! patternInSong (index) && ! pattern.hasCutoff()
+            && std::none_of (pattern.lanes.begin(), pattern.lanes.end(), [] (const Lane& lane)
+            {
+                return ! lane.hits.empty()
+                    || std::any_of (lane.steps.begin(), lane.steps.end(), [] (const Step& step) { return step.on; });
+            });
+    };
+    if (preferred >= 0 && preferred < kNumPatterns && isFree (preferred)) return preferred;
+    for (int index = 0; index < kNumPatterns; ++index)
+        if (index != preferred && isFree (index)) return index;
+    return -1;
+}
+
 void Sequencer::deletePattern (int index)
 {
     if (index < 0 || index >= kNumPatterns) return;
@@ -343,6 +361,7 @@ void Sequencer::deletePart (int index, RowKind kind, int trackUid)
     {
         for (auto& l : p.lanes) if (laneInPart (l, kind, trackUid)) l.clear();
         p.cutoff.fill (-1);
+        p.drumKit.reset();
     }
     else
         p.lanes.erase (std::remove_if (p.lanes.begin(), p.lanes.end(), [&] (const Lane& l) { return laneInPart (l, kind, trackUid); }),
@@ -610,6 +629,7 @@ void Sequencer::emit (const Pattern& pat, int patIndex, const SongRow* row, doub
                 e = Event{};
                 e.offset = juce::jlimit (0, numSamples - 1, sampleBase + (int) ((t - w0) / bps));
                 e.lane = li;
+                e.pattern = patIndex;
                 e.kind = lane.kind;
                 e.index = lane.index;
                 e.trackUid = lane.trackUid;
@@ -853,6 +873,7 @@ juce::ValueTree Sequencer::toTree (const std::function<int (int)>& uidToIndex) c
         juce::ValueTree pt ("PATTERN");
         pt.setProperty ("length", p.length, nullptr);
         pt.setProperty ("stepSize", p.stepSize, nullptr);
+        if (p.drumKit) pt.appendChild (p.drumKit->toTree(), nullptr);
         if (p.hasCutoff())
         {
             juce::StringArray cs;   // "step:value"
@@ -1002,6 +1023,8 @@ void Sequencer::fromTree (const juce::ValueTree& t, const std::function<int (int
         auto& p = patterns[(size_t) pi++];
         p.length = juce::jlimit (1, kMaxSteps, (int) pt.getProperty ("length", 16));
         p.stepSize = juce::jlimit (0, numStepSizes - 1, (int) pt.getProperty ("stepSize", (int) sixteenth));
+        if (const auto kit = pt.getChildWithName ("DRUM_KIT"); kit.isValid())
+            p.drumKit = DrumSynth::Kit::fromTree (kit);
         p.cutoff.fill (-1);
         for (const auto& tok : juce::StringArray::fromTokens (pt.getProperty ("cutoff").toString(), " ", {}))
         {
@@ -1012,6 +1035,7 @@ void Sequencer::fromTree (const juce::ValueTree& t, const std::function<int (int
         p.lanes.clear();
         for (const auto& lt : pt)
         {
+            if (! lt.hasType ("LANE")) continue;
             if (p.lanes.size() >= (size_t) kMaxLanes) break;
             Lane l;
             l.kind = (LaneKind) juce::jlimit (0, kNumLaneKinds - 1, (int) lt.getProperty ("kind", 1));

@@ -181,6 +181,8 @@ public:
     /** Rec: makes the first empty pattern (the one on screen if it's empty) ready for a take of the
         chosen length and starts the count-in. Returns the pattern, or -1 with `error` if none is empty. */
     int startRecordingTake (juce::String& error, std::optional<seq::RecordingSource> source = std::nullopt);
+    /** Saves the current pattern's drum part in a free slot. The source stays selected and playing. */
+    int captureDrumPattern (juce::String& error);
     /** Delete take: ends a take in progress and clears the pattern of the last take (and its Grid
         blocks), staying on it so the next Rec reuses the slot. Returns the pattern, or -1 if none. */
     int deleteLastTake();
@@ -311,6 +313,7 @@ public:
     // play exactly the source they show, whatever the MIDI channel routing is.
     void uiNoteOn (int source, int index, float velocity);
     void uiNoteOff (int source, int index);
+    void uiTypingPad (int trackUid, int pad, bool down);
 
     /** Hit counters for pad lights. */
     uint32_t getTriggerCount (int source, int index) const noexcept
@@ -488,7 +491,14 @@ private:
         juce::MemoryBlock encoded;              // compressed audio cache for saving
     };
 
-    struct UiEvent { int source = -1, index = 0; float velocity = 0.0f; bool on = true; };
+    struct UiEvent
+    {
+        int source = -1, index = 0;
+        float velocity = 0.0f;
+        bool on = true;
+        int trackUid = 0;  // typing keys keep the track identity across edits
+        bool typing = false;
+    };
 
     void handleMidi (const juce::MidiMessage&);
     void handleUiEvents();

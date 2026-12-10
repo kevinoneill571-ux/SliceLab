@@ -1139,10 +1139,10 @@ int main()
                     p.processBlock (io, empty);
                     CHECK (! sq.isRunning(), "Stop ends the automatic loop directly");
 
-                    rec->onClick();
-                    CHECK (advance (seq::TakeState::recording), "Drums can arm a take from the banner");
+                    CHECK (p.startRecordingTake (error, seq::RecordingSource { seq::LaneKind::drum, 0 }) >= 0
+                           && advance (seq::TakeState::recording), "the live-drums recording option arms a take");
                     sendMixedHits();
-                    CHECK (onlyPart (seq::RowKind::drums, 0), "the Drums take excludes bass and track input");
+                    CHECK (onlyPart (seq::RowKind::drums, 0), "the live Drums take excludes bass and track input");
                     stopButton->onClick();
                     p.processBlock (io, empty);
 
@@ -1155,6 +1155,248 @@ int main()
                     sendMixedHits();
                     CHECK (onlyPart (seq::RowKind::track, first), "the track take stays locked after changing tracks");
                     stopButton->onClick();
+                }
+            }
+        }
+
+        std::cout << "Capture programmed drum steps\n";
+        {
+            SliceLabProcessor p;
+            p.setPlayConfigDetails (0, 2, SR, 512);
+            p.prepareToPlay (SR, 512);
+            p.viewMode = SliceLabProcessor::kDrumPage;
+            p.editSequencer ([] (seq::Sequencer& s)
+            {
+                auto& source = s.pattern();
+                source.length = 24;
+                source.stepSize = seq::sixteenthTriplet;
+                source.lanes[0].steps[0].on = true;
+                auto& kick = source.lanes[1];
+                kick.length = 12;
+                kick.steps[0].on = true;
+                kick.steps[0].flam = true;
+                kick.steps[0].repeat = 2;
+                kick.steps[0].prob = true;
+                kick.addHit ({ 0, 0.4, 0.0, 0.5f, 36 });
+                source.cutoff[5] = 140;
+                seq::Lane chop;
+                chop.kind = seq::LaneKind::chop;
+                chop.steps[4].on = true;
+                source.lanes.push_back (chop);
+
+                // Neither a hidden step nor a Grid-referenced slot may be overwritten.
+                s.patterns[1].lanes[2].steps[31].on = true;
+                seq::SongRow row;
+                row.blocks.push_back ({ 2, 0, 1 });
+                s.song.rows.push_back (row);
+                s.lastTake = 3;  // A cleared live take formerly used the free slot.
+            }, false);
+            auto& sq = p.getSequencerUnlocked();
+            auto patternTree = [&sq] (int index)
+            {
+                return sq.toTree ([] (int) { return -1; }).getChild (index);
+            };
+            const auto sourceBefore = patternTree (0);
+            sq.setInternalPlay (true);
+            juce::AudioBuffer<float> output (2, 512);
+            juce::MidiBuffer midi;
+            p.processBlock (output, midi);
+
+            std::unique_ptr<juce::AudioProcessorEditor> editor (p.createEditor());
+            juce::Button* rec = nullptr;
+            for (auto* child : editor->getChildren())
+                if (auto* button = dynamic_cast<juce::Button*> (child); button && button->getButtonText() == "Rec")
+                    rec = button;
+            CHECK (rec != nullptr, "the Drums page exposes Rec");
+            if (rec)
+            {
+                rec->onClick();
+                CHECK (sq.current.load() == 0 && sq.isInternalPlay() && sq.isRunning()
+                       && sq.getTakeState() == seq::TakeState::idle && patternTree (0).isEquivalentTo (sourceBefore),
+                       "Drums Rec keeps the source selected, preserves its steps, and lets playback continue");
+                const auto& saved = sq.patterns[3];
+                const auto parts = seq::partsOf (saved);
+                CHECK (parts.size() == 1 && parts.front().kind == seq::RowKind::drums
+                       && saved.length == 24 && saved.stepSize == seq::sixteenthTriplet
+                       && saved.lanes[0].steps[0].on && saved.cutoff[5] == 140
+                       && saved.lanes[1].length == 12 && saved.lanes[1].steps[0] == sq.pattern().lanes[1].steps[0]
+                       && saved.lanes[1].hitsAt (0).size() == 1 && sq.patterns[1].lanes[2].steps[31].on
+                       && sq.patternInSong (2),
+                       "the copy keeps drum timing and step edits, skipping occupied and Grid-referenced slots");
+                CHECK (sq.lastTake.load() == -1, "a drum copy does not inherit the previous Delete Take target");
+                const auto savedBeforeUndo = patternTree (3);
+                p.undo();
+                CHECK (seq::partsOf (sq.patterns[3]).empty() && patternTree (0).isEquivalentTo (sourceBefore),
+                       "Undo removes the drum copy while preserving the source");
+                p.redo();
+                CHECK (patternTree (3).isEquivalentTo (savedBeforeUndo), "Redo restores the drum copy");
+            }
+
+            juce::String error;
+            p.editSequencer ([] (seq::Sequencer& s)
+            {
+                s.current = 4;
+                s.pattern().lanes[1].steps[0].on = false;
+            }, false);
+            CHECK (p.captureDrumPattern (error) < 0 && error.isNotEmpty(), "capture reports when there are no drum steps");
+            p.editSequencer ([] (seq::Sequencer& s)
+            {
+                for (auto& pattern : s.patterns) pattern.lanes[1].steps[0].on = true;
+            }, false);
+            const auto fullBefore = patternTree (4);
+            CHECK (p.captureDrumPattern (error) < 0 && patternTree (4).isEquivalentTo (fullBefore),
+                   "a full pattern bank leaves the current beat intact");
+        }
+
+        std::cout << "Saved drum pattern settings\n";
+        for (const bool hybrid : { false, true })
+        {
+            SliceLabProcessor p;
+            auto setKnob = [] (SliceLabProcessor& processor, const juce::String& id, float value)
+            {
+                if (auto* parameter = processor.apvts.getParameter (id))
+                    parameter->setValueNotifyingHost (parameter->convertTo0to1 (value));
+            };
+            setKnob (p, "drum_hybrid", hybrid ? 1.0f : 0.0f);
+            const juce::String prefix = hybrid ? "drumh_oh_" : "drum_oh_";
+            setKnob (p, prefix + "level", 71.0f);
+            setKnob (p, prefix + "tune", 67.0f);
+            setKnob (p, prefix + "tone", 19.0f);  // Analog has a dedicated tone knob.
+            setKnob (p, prefix + "decay_amount", 35.0f);
+            p.editSequencer ([] (seq::Sequencer& s) { s.pattern().lanes[1 + DrumSynth::openHat].steps[0].on = true; }, false);
+            juce::String error;
+            const int captured = p.captureDrumPattern (error);
+            const std::string name = hybrid ? "Hybrid" : "Analog";
+            CHECK (captured == 1 && p.getSequencer().patterns[1].drumKit.has_value(), name + " capture saves the kit");
+            if (captured != 1 || ! p.getSequencer().patterns[1].drumKit) continue;
+            const auto& savedKit = *p.getSequencer().patterns[1].drumKit;
+            const auto& hat = savedKit.voices[DrumSynth::openHat];
+            CHECK (savedKit.hybrid == hybrid && std::abs (hat.level - 71.0f) < .001f
+                   && std::abs (hat.tune - 67.0f) < .001f && std::abs (hat.hatDecay - 35.0f) < .001f
+                   && (hybrid || std::abs (hat.tone - 19.0f) < .001f), name + " preserves the hat's knob positions");
+
+            p.editSequencer ([captured] (seq::Sequencer& s)
+            {
+                for (auto& row : s.song.rows)
+                    if (row.kind == seq::RowKind::drums) row.blocks.push_back ({ captured, 0, 1 });
+            }, false);
+            juce::MemoryBlock state;
+            p.getStateInformation (state);
+            auto render = [&] (bool changeKnobs, bool grid, int index)
+            {
+                SliceLabProcessor playback;
+                playback.setPlayConfigDetails (0, 2, SR, 512);
+                playback.prepareToPlay (SR, 512);
+                playback.setStateInformation (state.getData(), (int) state.getSize());
+                if (changeKnobs)
+                {
+                    setKnob (playback, "drum_hybrid", hybrid ? 0.0f : 1.0f);
+                    setKnob (playback, "drum_oh_level", 0.0f);
+                    setKnob (playback, "drumh_oh_level", 0.0f);
+                }
+                auto& sequence = playback.getSequencerUnlocked();
+                sequence.current = index;
+                sequence.songMode = grid;
+                sequence.setInternalPlay (true);
+                juce::AudioBuffer<float> block (2, 512);
+                juce::MidiBuffer midi;
+                playback.processBlock (block, midi);
+                return block;
+            };
+            const auto originalSound = render (false, false, captured);
+            const auto recalled = render (true, true, 0); // Grid plays pattern 2 while pattern 1 is selected.
+            const auto oldPattern = render (true, false, 0);
+            const auto* originalStart = originalSound.getReadPointer (0);
+            CHECK (originalSound.getMagnitude (0, 512) > .01f
+                   && std::equal (originalStart, originalStart + 512, recalled.getReadPointer (0)),
+                   name + " Grid playback recalls the saved sound after reload and live knob changes");
+            CHECK (oldPattern.getMagnitude (0, 512) < 1.0e-6f,
+                   name + " patterns without saved settings still use the live kit");
+            const int liveTake = p.startRecordingTake (error, seq::RecordingSource { seq::LaneKind::drum, 0 });
+            CHECK (liveTake >= 0 && p.getSequencer().patterns[(size_t) liveTake].drumKit.has_value(),
+                   name + " live drum takes also snapshot the kit");
+        }
+
+        std::cout << "Bank-aware typing shortcuts\n";
+        {
+            SliceLabProcessor p;
+            p.setPlayConfigDetails (0, 2, SR, 512);
+            p.prepareToPlay (SR, 512);
+            juce::String error;
+            if (p.loadFile (tmp, error))
+            {
+                p.applyEdit ([] (SampleData& d)
+                {
+                    const Slice playable = d.slices.front();
+                    d.slices.assign (SliceLabProcessor::kMaxSlices, playable);
+                });
+                p.sliceToNewTrack (error);
+                p.sliceToNewTrack (error);
+            }
+            CHECK (p.getNumTracks() == 2, "created tracks for bank-aware typing playback");
+            if (p.getNumTracks() == 2)
+            {
+                constexpr int a16 = 15, b16 = 31;
+                p.setTrackPadParams (1, a16, [] (Slice& s) { s.mode = TriggerMode::noteOn; s.decayMs = 1.0f; });
+                p.currentTrack = 1;
+                p.viewMode = 1;
+                std::unique_ptr<juce::AudioProcessorEditor> editor (p.createEditor());
+                SegmentedControl* pages = nullptr;
+                for (auto* child : editor->getChildren())
+                    if ((pages = dynamic_cast<SegmentedControl*> (child)) != nullptr) break;
+                CHECK (pages != nullptr, "the editor exposes its page selector");
+                const juce::KeyPress plainP ('p', {}, 'p');
+                const juce::KeyPress modifiedP ('p', juce::ModifierKeys::shiftModifier, 'P');
+                CHECK (! editor->keyPressed (modifiedP), "modified P stays available to the host");
+                CHECK (editor->keyPressed (plainP), "Tracks handles P in bank A");
+                p.padBank = 1;
+                CHECK (editor->keyPressed (plainP), "an OS repeat is handled after changing banks");
+
+                juce::AudioBuffer<float> output (2, 512);
+                juce::MidiBuffer midi;
+                p.processBlock (output, midi);
+                CHECK (p.getTriggerCount (1, a16) == 1 && p.getTriggerCount (0, a16) == 0
+                       && p.getTriggerCount (1, b16) == 0 && output.getMagnitude (0, 512) > 0.01f,
+                       "holding P plays only the original A16 on the selected track");
+                p.setRootNote (48);
+                CHECK (editor->keyStateChanged (false), "releasing P sends the original pad's note-off");
+                p.processBlock (output, midi);
+                CHECK (output.getMagnitude (128, 384) < 1.0e-6f, "Note On releases after both bank and Low Key change");
+
+                auto playsBank = [&] (int source, int bank)
+                {
+                    p.padBank = bank;
+                    const std::string keys = "awsedftgyhujkolp";
+                    bool handled = true;
+                    for (const char key : keys)
+                        handled = editor->keyPressed (juce::KeyPress (key, {}, (juce::juce_wchar) key)) && handled;
+                    p.processBlock (output, midi);
+                    editor->keyStateChanged (false);
+                    p.processBlock (output, midi);
+                    for (int i = 0; i < 16; ++i)
+                        handled = handled && p.getTriggerCount (source, bank * 16 + i) == 1;
+                    return handled;
+                };
+                CHECK (playsBank (1, 1), "all 16 typing keys play bank B on Tracks, including P for B16");
+
+                if (pages != nullptr)
+                {
+                    pages->setSelected (2, true);
+                    constexpr int edit = SliceLabProcessor::kEditorSource;
+                    CHECK (playsBank (edit, 7), "all 16 typing keys play bank H on Edit, including P for H16");
+                    midi.addEvent (juce::MidiMessage::noteOn (1, p.getRootNote(), 1.0f), 0);
+                    p.processBlock (output, midi);
+                    CHECK (p.getTriggerCount (edit, 0) == 1, "incoming MIDI keeps its absolute Low Key mapping in bank H");
+                    midi.clear();
+                    pages->setSelected (3, true);
+                    p.padBank = 1;
+                    p.assignChopToPad (1, b16, -1);
+                    CHECK (editor->keyPressed (plainP), "empty B16 consumes P on Tracks");
+                    p.processBlock (output, midi);
+                    CHECK (p.getTriggerCount (1, b16) == 1 && p.getTriggerCount (1, a16) == 1,
+                           "empty B16 cannot fall through to another pad");
+                    pages->setSelected (4, true);
+                    CHECK (! editor->keyPressed (plainP), "P remains available to the host outside Edit and Tracks");
                 }
             }
         }
@@ -2367,6 +2609,73 @@ int main()
             for (auto* c : ed->getChildren())
                 if (auto* bv = dynamic_cast<BassView*> (c)) bv->showFx (true);
             snap ("_bassfx");
+        }
+    }
+
+    std::cout << "Hi-hat decay controls\n";
+    {
+        SliceLabProcessor p;
+        constexpr double rate = 48000.0;
+        auto renderHat = [&] (int voice)
+        {
+            // Use a fresh circuit so the free-running filter state matches across hits.
+            DrumSynth drums;
+            drums.attach (p.apvts);
+            drums.prepare (rate);
+            std::vector<float> left ((size_t) (rate * 0.12)), right (left.size());
+            drums.trigger (voice, false);
+            drums.render (left.data(), right.data(), (int) left.size());
+            return left;
+        };
+        auto tailLevel = [] (const std::vector<float>& samples)
+        {
+            double squares = 0.0;
+            for (size_t i = (size_t) (rate * 0.012); i < (size_t) (rate * 0.075); ++i)
+                squares += samples[i] * samples[i];
+            return std::sqrt (squares);
+        };
+        for (const bool hybrid : { false, true })
+        {
+            const auto machine = std::string (hybrid ? "Hybrid " : "Analog ");
+            p.apvts.getParameter ("drum_hybrid")->setValueNotifyingHost (hybrid ? 1.0f : 0.0f);
+            p.viewMode = SliceLabProcessor::kDrumPage;
+            std::unique_ptr<juce::AudioProcessorEditor> editor (p.createEditor());
+            auto countVisibleDecay = [] (auto&& self, juce::Component& parent) -> int
+            {
+                int count = 0;
+                for (auto* child : parent.getChildren())
+                {
+                    if (! child->isVisible()) continue;
+                    if (auto* knob = dynamic_cast<ParamKnob*> (child);
+                        knob && knob->getTooltip().startsWith ("Hi-hat decay:")) ++count;
+                    count += self (self, *child);
+                }
+                return count;
+            };
+            CHECK (countVisibleDecay (countVisibleDecay, *editor) == 2, machine + "shows both hat Decay knobs");
+            for (const int voice : { DrumSynth::openHat, DrumSynth::closedHat })
+            {
+                const int other = voice == DrumSynth::openHat ? DrumSynth::closedHat : DrumSynth::openHat;
+                auto* decay = p.apvts.getParameter (DrumSynth::hatDecayParamId (voice, hybrid));
+                const auto label = machine + DrumSynth::voiceName (voice).toStdString();
+                CHECK (decay != nullptr && juce::approximatelyEqual (decay->getValue(), 1.0f), label + " defaults to 100%");
+                if (decay == nullptr) continue;
+                const auto full = renderHat (voice);
+                const auto otherFull = renderHat (other);
+                decay->setValueNotifyingHost (0.5f);
+                const auto middle = renderHat (voice);
+                decay->setValueNotifyingHost (0.0f);
+                const auto shortHit = renderHat (voice);
+                const auto attackEnd = shortHit.begin() + (int) (rate * 0.002);
+                CHECK (std::equal (shortHit.begin(), attackEnd, full.begin())
+                       && tailLevel (shortHit) < 0.07 * tailLevel (full)
+                       && tailLevel (shortHit) < tailLevel (middle)
+                       && tailLevel (middle) < tailLevel (full),
+                       label + " retains the attack and shortens the tail");
+                CHECK (renderHat (other) == otherFull, label + " decay leaves the other hat alone");
+                decay->setValueNotifyingHost (1.0f);
+                CHECK (renderHat (voice) == full, label + " returns to the original sound at 100%");
+            }
         }
     }
 

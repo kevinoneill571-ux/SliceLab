@@ -255,6 +255,7 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
 SliceLabEditor::~SliceLabEditor()
 {
     stopTimer();
+    releaseTypingPads (true);
     proc.finishHistoryEdit();
     stopPlayButton();
     setLookAndFeel (nullptr);
@@ -490,6 +491,7 @@ void SliceLabEditor::askDeleteTake()
 
 void SliceLabEditor::setViewMode (int mode)
 {
+    if (mode != page()) releaseTypingPads (true);
     stopPlayButton();
     const bool wasGrid = gridMode();
     if (showingDig && mode != kDigPage) digPage.pausePreview();
@@ -562,6 +564,7 @@ void SliceLabEditor::setViewMode (int mode)
 void SliceLabEditor::gotoTrack (int index)
 {
     if (proc.getNumTracks() == 0) return;
+    releaseTypingPads (true);
     stopPlayButton();
     proc.currentTrack = juce::jlimit (0, proc.getNumTracks() - 1, index);
     proc.selectedTrackPad = 0;   // each track starts on its first pad (chop 1)
@@ -579,6 +582,7 @@ void SliceLabEditor::gotoProgram (int index)
 
 void SliceLabEditor::programChanged()
 {
+    releaseTypingPads (true);
     processPanel.cancelCrop();
     // another program is on screen (from here, the library, MIDI program change or a deletion)
     lastProgramSwitch = proc.getProgramSwitchCount();
@@ -697,6 +701,7 @@ void SliceLabEditor::refreshPadSource()
                 source = i;
                 break;
             }
+    if (source != pads.getSource()) releaseTypingPads (true);
     pads.setSource (source);
 }
 
@@ -752,7 +757,7 @@ void SliceLabEditor::refreshToolbarPlayback()
     toolbarRecord.setEnabled (taking || bassMode() || drumMode() || track != nullptr);
     toolbarRecord.setTooltip (taking ? "Finish the take and keep the pattern playing"
                                      : bassMode() ? "Record a Bass pattern"
-                                     : drumMode() ? "Record a Drums pattern"
+                                     : drumMode() ? "Save the programmed drum steps and current drum settings as a new pattern"
                                                   : "Record a pattern for the selected track");
 }
 
@@ -798,23 +803,32 @@ void SliceLabEditor::toggleToolbarRecord()
     auto& sequencer = proc.getSequencerUnlocked();
     if (sequencer.getTakeState() != seq::TakeState::idle)
         sequencer.stopTake();
+    else if (drumMode())
+    {
+        juce::String error;
+        const int slot = proc.captureDrumPattern (error);
+        if (slot < 0) setStatus (error, true);
+        else setStatus ("Saved drum beat to Pattern " + juce::String (slot + 1));
+    }
+    else if (bassMode())
+    {
+        startToolbarTake ({ seq::LaneKind::bass, 0 });
+    }
     else
     {
-        seq::RecordingSource source;
-        if (bassMode()) source.kind = seq::LaneKind::bass;
-        else if (drumMode()) source.kind = seq::LaneKind::drum;
-        else
-        {
-            const int index = proc.currentTrack.load();
-            if (index < 0 || index >= proc.getNumTracks()) return;
-            source.trackUid = proc.getTrack (index).uid;
-        }
-        juce::String error;
-        if (proc.startRecordingTake (error, source) < 0)
-            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Record pattern", error);
+        const int index = proc.currentTrack.load();
+        if (index < 0 || index >= proc.getNumTracks()) return;
+        startToolbarTake ({ seq::LaneKind::trackPad, proc.getTrack (index).uid });
     }
     refreshPadSource();
     refreshToolbarPlayback();
+}
+
+void SliceLabEditor::startToolbarTake (seq::RecordingSource source)
+{
+    juce::String error;
+    if (proc.startRecordingTake (error, source) < 0)
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Record pattern", error);
 }
 
 void SliceLabEditor::showToolbarRecordSetup()
@@ -822,6 +836,16 @@ void SliceLabEditor::showToolbarRecordSetup()
     const auto& sequencer = proc.getSequencer();
     juce::Component::SafePointer<SliceLabEditor> safe (this);
     juce::PopupMenu menu;
+    if (drumMode() && sequencer.getTakeState() == seq::TakeState::idle)
+    {
+        menu.addItem ("Record live drum hits", [safe]
+        {
+            if (safe == nullptr || ! safe->drumMode() || safe->proc.getSequencer().getTakeState() != seq::TakeState::idle) return;
+            safe->startToolbarTake ({ seq::LaneKind::drum, 0 });
+            safe->refreshToolbarPlayback();
+        });
+        menu.addSeparator();
+    }
     menu.addSectionHeader ("Count-in (the click always plays)");
     for (int bars : { 1, 2, 4 })
         menu.addItem (juce::String (bars) + (bars == 1 ? " bar" : " bars"), true, sequencer.countInBars.load() == bars,
@@ -1027,6 +1051,7 @@ void SliceLabEditor::timerCallback()
     }
 
     refreshPadSource();
+    releaseTypingPads (! hasKeyboardFocus (true));
     pads.tick();
     refreshToolbarPlayback();
     if (bassMode()) bassView.tick();
@@ -1066,6 +1091,7 @@ bool SliceLabEditor::keyPressed (const juce::KeyPress& key)
     if (key == juce::KeyPress ('z', juce::ModifierKeys::commandModifier, 0)) { applyHistoryEdit (false); return true; }
     if (key == juce::KeyPress ('z', juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier, 0))
     { applyHistoryEdit (true); return true; }
+    if ((tracksMode() || editMode()) && playTypingPad (key)) return true;
     if (tracksMode())
     {
         if (key == juce::KeyPress::leftKey)  { gotoTrack (proc.currentTrack - 1); return true; }
@@ -1091,6 +1117,60 @@ bool SliceLabEditor::keyPressed (const juce::KeyPress& key)
 }
 
 //==============================================================================
+bool SliceLabEditor::playTypingPad (const juce::KeyPress& key)
+{
+    const int code = key.getKeyCode();
+    if (code < 'A' || code > 'z' || key.getModifiers().isAnyModifierKeyDown()
+        || dynamic_cast<juce::TextEditor*> (getCurrentlyFocusedComponent()) != nullptr
+        || proc.isLearningLowKey()) return false;
+
+    const auto* end = typingPadKeys + typingPadsPerBank;
+    const auto* found = std::find (typingPadKeys, end, (char) juce::CharacterFunctions::toUpperCase ((juce::juce_wchar) code));
+    if (found == end) return false;
+    const int slot = (int) (found - typingPadKeys);
+    auto& held = heldTypingPads[(size_t) slot];
+    if (held.index >= 0) return true;  // ignore OS key repeat, even if the bank changes while held
+
+    const int index = proc.padBank.load() * typingPadsPerBank + slot;
+    const int source = pads.getSource();
+    int uid = 0;
+    if (source >= 0)
+    {
+        if (source >= proc.getNumTracks() || ! proc.getTrack (source).padHasChop (index)) return true;
+        uid = proc.getTrack (source).uid;
+    }
+    else if (index < 0 || index >= (int) proc.getData().slices.size())
+        return true;
+
+    held = { index, uid };
+    proc.uiTypingPad (uid, index, true);
+    return true;
+}
+
+bool SliceLabEditor::keyStateChanged (bool isKeyDown)
+{
+    return ! isKeyDown && releaseTypingPads (false);
+}
+
+void SliceLabEditor::focusOfChildComponentChanged (FocusChangeType)
+{
+    if (! hasKeyboardFocus (true)) releaseTypingPads (true);
+}
+
+bool SliceLabEditor::releaseTypingPads (bool force)
+{
+    bool released = false;
+    for (size_t i = 0; i < heldTypingPads.size(); ++i)
+    {
+        auto& held = heldTypingPads[i];
+        if (held.index < 0 || (! force && juce::KeyPress::isKeyCurrentlyDown (typingPadKeys[i]))) continue;
+        proc.uiTypingPad (held.trackUid, held.index, false);
+        held = {};
+        released = true;
+    }
+    return released;
+}
+
 void SliceLabEditor::openFileChooser()
 {
     auto start = lastFolder.isDirectory() ? lastFolder
