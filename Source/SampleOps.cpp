@@ -160,11 +160,18 @@ void discard (SampleData& d, int a, int b)
 void crop (SampleData& d, int a, int b)
 {
     if (! clampRange (d, a, b)) return;
-    const int n = d.numSamples();
-    if (b < n) replaceRange (d, b, n, juce::AudioBuffer<float> (d.audio.getNumChannels(), 0));
-    if (a > 0) replaceRange (d, 0, a, juce::AudioBuffer<float> (d.audio.getNumChannels(), 0));
-    if (d.slices.empty())
-        d.slices = slicesFromBoundaries ({}, d.numSamples());
+    if (a == 0 && b == d.numSamples()) return;
+
+    for (auto& slice : d.slices)
+    {
+        const int loop = slice.start + slice.loopOffset;
+        slice.start = juce::jlimit (a, b, slice.start) - a;
+        slice.end = juce::jlimit (a, b, slice.end) - a;
+        slice.loopOffset = juce::jlimit (0, juce::jmax (0, slice.length() - 32), loop - a - slice.start);
+    }
+    d.audio = copyRange (d.audio, a, b);
+    sanitiseSlices (d.slices, d.numSamples());
+    if (d.slices.empty()) d.slices = slicesFromBoundaries ({}, d.numSamples());
 }
 
 //==============================================================================

@@ -63,14 +63,21 @@ Always on the tab: Reverse, One shot / Note on, and Snap 0X (move the slice ends
 
 ### PROCESS tab (destructive, undoable)
 Target is **Range**, the selected **Slice**, or the **Whole** sample.
-- Top row, one click: Normalize, Reverse, Fade in/out, Silence, Crop, Discard.
+- Top row, one click: Normalize, Reverse, Fade in/out, Silence, Discard.
+- **Crop** trims the whole sample. Drag the gold **In** and **Out** markers, or double-click
+  either time field to type a position in seconds. **Apply crop** keeps the audio and chops
+  between the markers.
 - **Tool** list, set its values, then **Apply**: Time stretch (25-400 %, keeping pitch), Pitch shift
   (+-24 st, with or without keeping the length), Gain change (+-18 dB), Bit reduce (1-16 bits),
   Flip to mono (left, right or both mixed, as a new mono program; the stereo original stays as it is), Fade shape (Linear, Log, Exp, Sqrt, Square, Sine),
   **Copy to new program** (the target becomes a new program, this one isn't changed) and
   **Slices to programs** (every slice becomes its own program, keeping its pad settings).
 
-Slice points follow every edit. Undo/Redo: buttons or Cmd+Z / Cmd+Shift+Z (16 levels).
+Slice points follow every edit. **Undo** and **Redo** share one history across SliceLab pages,
+including sample and pad edits, programs, tracks, patterns, Grid edits, and sound controls.
+On every page, they sit at the right end of the banner directly below the navigation.
+A drag is one edit. Use the buttons or Cmd+Z and Cmd+Shift+Z (up to 16 edits per instance).
+Preview, navigation, and writes to files do not create history entries.
 
 ## Standalone app (without Live)
 
@@ -118,6 +125,30 @@ also applies to tracks. In Live, the plugin hears your keyboard when its track i
 (selecting a MIDI track arms it by default).
 
 The edited audio and all slices are saved inside the Live set, so the original file isn't needed.
+
+### Dig and load to pads
+
+**Dig** sits just before **Edit** in SliceLab's top bar. It opens Crate-Digger's Home screen
+the first time you use it in that window. Open a sound, adjust the trim if needed, then click
+**Send to Edit** inside the expanded result. Individual stems have their own **Send to Edit** button. Each send
+adds a program to the sample library, detects transients, and opens the assigned pads on **Edit**.
+Use **Edit → Library** to revisit earlier sends. Saving the Live Set includes all the programs, and
+**Save library** lets you reopen them in another Set. Returning to **Dig** restores your search or
+crate. A fresh SliceLab instance still opens on **Edit**.
+
+The Dig prototype uses the helper and web assets from the updated Crate-Digger VST3 or AU and
+the runtime from the Crate-Digger Mac app. There is no need to open a separate Crate-Digger window.
+
+### From Crate-Digger
+
+In Crate-Digger, click **Open in SliceLab** on a trimmed selection or one separated stem.
+On SliceLab's **Edit** page, choose **Crate-Digger → Receive Sample**. You can also do this first
+to wait for a send in that instance. SliceLab opens the audio in a separate program when
+you're already working on a sample. The BPM and key estimates are used when available.
+Use the same menu for **Original Tempo** or **Project Tempo**, then hold **Play** to audition.
+**Chop to Pads** finds transients and maps the resulting slices in order. **Source Credit** shows
+the transferred attribution, which is saved with the program.
+
 
 ## Bass (mono bass synth)
 The **BASS** page is a mono bass synth modelled on the MPC's Bassline plugin. It fills the whole window: there are
@@ -229,8 +260,11 @@ A step sequencer runs across the whole plugin: it plays the drums, and also **ch
 - **Bass lane**: **+ ADD LANE → Bass** gives the pattern its own bass notes, played by the Bass page's synth.
   Each on-step shows its note (C1 ...) and length (L2 = two steps). Drag a step up or down (or use the mouse
   wheel) to change its note; a click without dragging switches it off. In **Repeat** mode a click lengthens the note.
-- **Rec** records a **take**: what you play on the pads, a MIDI keyboard, the drum names and bass notes, each put
-  on the nearest step (bass notes keep the note and how long you held it). The same Rec is on the Tracks, Drums
+- **Rec** records a **take**: what you play on the pads, a MIDI keyboard, the drum names and bass notes.
+  Takes save the played timing and velocity. During playback, **Quantize On** snaps recorded hit starts
+  to the selected grid (1/64, 1/32, 1/16, 1/8 or 1/4, default 1/16). Toggle **Quantize Off** to hear
+  the saved timing again. Bass notes keep their pitch and duration in both modes.
+  Takes saved by an older version with quantization already applied retain their saved timing. The grid choice is independent of the pattern's step size. The same Rec is on the Tracks, Drums
   and Sequencer pages.
   - Each take goes into the **next empty pattern** (the one on screen if it's empty), so every take is its own
     pattern and its own row on the Patterns page. Combine them on the Grid.
@@ -310,7 +344,7 @@ Live. MIDI works as before; this is extra.
 
 ## Sample library (programs)
 Like programs on the MPC: keep many chopped samples in one SliceLab and flip between them.
-Each program is one sample with its own chops, pad settings, key / tempo / pitch, chop settings and undo history.
+Each program is one sample with its own chops, pad settings, key / tempo / pitch, and chop settings.
 
 - **◀ ▶** beside the program name (or the Left / Right arrow keys) step through the programs. The pads always show the program on screen, and your MIDI keyboard plays it.
 - **LIBRARY** lists every program with its key, BPM, number of chops and length. Click one to show it; double-click to rename.

@@ -81,12 +81,16 @@ namespace
             {
                 st.ties = (uint8_t) (st.on ? (st.ties >= seq::kMaxTies ? 1 : st.ties * 2) : 1);
                 st.on = true;
+                for (auto& hit : lane.hitsAt (step)) hit.holdBeats = 0.0;
                 return;
             }
         }
         switch (mode)
         {
-            case EditMode::steps:  st.on = paintOn; break;
+            case EditMode::steps:
+                st.on = paintOn;
+                if (! paintOn) std::erase_if (lane.hits, [step] (const auto& hit) { return hit.step == step; });
+                break;
             case EditMode::prob:   st.prob = ! st.prob; st.on = st.on || st.prob; break;
             case EditMode::flam:   st.flam = ! st.flam; st.on = st.on || st.flam; break;
             case EditMode::repeat: st.repeat = (uint8_t) (st.repeat >= 8 ? 1 : st.repeat * 2); st.on = true; break;
@@ -195,13 +199,39 @@ SeqTransport::SeqTransport (SliceLabProcessor& p) : proc (p)
         refresh();
     };
     rec.setTooltip ("Rec: records a take into the next empty pattern. It counts in (the number shows the beats left),\n"
-                    "then what you play on the pads or keys goes in on the nearest step, and it stops at the end of the take.\n"
+                    "then it records what you play until the end of the take.\n"
                     "Press again to stop early. Set the count-in, take length and click with the button beside it.");
     rec.getProperties().set ("solidRed", true);
     rec.onClick = [this] { toggleRec(); };
     recSetup.setTooltip ("Rec setup: count-in (1, 2 or 4 bars, with a click), take length (1 to 16 bars) and the click while recording");
     recSetup.onClick = [this] { showRecSetup(); };
-    for (auto* b : { &prev, &next, &patternBox, &rec, &recSetup, &play }) addAndMakeVisible (b);
+    quantize.setTooltip ("Switch recorded patterns between the selected grid and their saved timing.");
+    quantize.setColour (juce::TextButton::buttonOnColourId, theme::marker);
+    quantize.setColour (juce::TextButton::textColourOnId, theme::markerText);
+    quantize.onClick = [this]
+    {
+        auto& s = proc.getSequencerUnlocked();
+        const SliceLabProcessor::HistoryEdit history (proc);
+        s.quantizeOn = ! s.quantizeOn.load();
+        refresh();
+    };
+    division.setTooltip ("Playback grid for recorded hits when Quantize is on.");
+    division.onClick = [this]
+    {
+        juce::PopupMenu menu;
+        const int currentDivision = proc.getSequencer().quantizeDivision.load();
+        for (const int value : { 64, 32, 16, 8, 4 })
+            menu.addItem (value, "1/" + juce::String (value), true, value == currentDivision);
+        juce::Component::SafePointer<SeqTransport> safe (this);
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (division), [safe] (int value)
+        {
+            if (safe == nullptr || value == 0) return;
+            const SliceLabProcessor::HistoryEdit history (safe->proc);
+            safe->proc.getSequencerUnlocked().quantizeDivision = value;
+            safe->refresh();
+        });
+    };
+    for (auto* b : { &prev, &next, &patternBox, &rec, &recSetup, &quantize, &division, &play }) addAndMakeVisible (b);
     refresh();
 }
 
@@ -226,14 +256,15 @@ void SeqTransport::showRecSetup()
     m.addSectionHeader ("Count-in (the click always plays)");
     for (int b : { 1, 2, 4 })
         m.addItem (juce::String (b) + (b == 1 ? " bar" : " bars"), true, s.countInBars.load() == b, [this, b]
-        { proc.getSequencerUnlocked().countInBars = b; refresh(); });
+        { const SliceLabProcessor::HistoryEdit history (proc); proc.getSequencerUnlocked().countInBars = b; refresh(); });
     m.addSectionHeader ("Take length");
     for (int b : { 1, 2, 4, 8, 16 })
         m.addItem (juce::String (b) + (b == 1 ? " bar" : " bars"), true, s.takeBars.load() == b, [this, b]
-        { proc.getSequencerUnlocked().takeBars = b; refresh(); });
+        { const SliceLabProcessor::HistoryEdit history (proc); proc.getSequencerUnlocked().takeBars = b; refresh(); });
     m.addSectionHeader ("While recording");
     m.addItem ("Click", true, s.clickWhileRecording.load(), [this]
     {
+        const SliceLabProcessor::HistoryEdit history (proc);
         auto& q = proc.getSequencerUnlocked();
         q.clickWhileRecording = ! q.clickWhileRecording.load();
         refresh();
@@ -290,6 +321,11 @@ void SeqTransport::refresh()
     recSetup.setButtonText (recSetup.getWidth() >= 90 ? juce::String (ci) + " in " + juce::String::fromUTF8 ("\xc2\xb7 ") + juce::String (tb)
                                                           + (tb == 1 ? " bar " : " bars ") + juce::String::fromUTF8 ("\xe2\x96\xbe")
                                                         : juce::String::fromUTF8 ("\xe2\x96\xbe"));
+    lastQuantize = s.quantizeOn.load();
+    lastDivision = s.quantizeDivision.load();
+    quantize.setButtonText (lastQuantize ? "Quantize On" : "Quantize Off");
+    quantize.setToggleState (lastQuantize, juce::dontSendNotification);
+    division.setButtonText ("1/" + juce::String (lastDivision));
     lastTake = (int) take;
     lastBeatsLeft = left;
     lastCurrent = s.current.load();
@@ -301,7 +337,8 @@ void SeqTransport::tick()
 {
     const auto& s = proc.getSequencer();
     if (s.isRunning() != lastRunning || (s.isHostDriven() && s.isRunning()) != lastHost
-        || (int) s.getTakeState() != lastTake || s.countInBeatsLeft() != lastBeatsLeft || s.current.load() != lastCurrent)
+        || (int) s.getTakeState() != lastTake || s.countInBeatsLeft() != lastBeatsLeft || s.current.load() != lastCurrent
+        || s.quantizeOn.load() != lastQuantize || s.quantizeDivision.load() != lastDivision)
         refresh();
 }
 
@@ -316,17 +353,22 @@ void SeqTransport::paint (juce::Graphics& g)
 void SeqTransport::resized()
 {
     auto r = getLocalBounds();
-    play.setBounds (r.removeFromRight (64).reduced (0, 6));
-    r.removeFromRight (6);
+    const bool compact = getWidth() < 360;
+    play.setBounds (r.removeFromRight (compact ? 40 : 64).reduced (0, 6));
+    r.removeFromRight (4);
     // the setup button shows its settings when there's room (Tracks and Sequencer pages), else just a ▾
-    const bool roomy = getWidth() >= 340;
+    division.setBounds (r.removeFromRight (compact ? 37 : 46).reduced (0, 6));
+    r.removeFromRight (2);
+    quantize.setBounds (r.removeFromRight (compact ? 82 : 99).reduced (0, 6));
+    r.removeFromRight (4);
+    const bool roomy = getWidth() >= 495;
     recSetup.setBounds (r.removeFromRight (roomy ? 104 : 20).reduced (0, 6));
     r.removeFromRight (2);
-    rec.setBounds (r.removeFromRight (50).reduced (0, 6));
+    rec.setBounds (r.removeFromRight (compact ? 35 : 50).reduced (0, 6));
     r.removeFromRight (8);
-    prev.setBounds (r.removeFromLeft (30).reduced (0, 6));
+    prev.setBounds (r.removeFromLeft (compact ? 19 : 30).reduced (0, 6));
     r.removeFromLeft (4);
-    next.setBounds (r.removeFromRight (30).reduced (0, 6));
+    next.setBounds (r.removeFromRight (compact ? 19 : 30).reduced (0, 6));
     r.removeFromRight (4);
     patternBox.setBounds (r.reduced (0, 6));
     refresh();   // labels depend on the widths
@@ -356,6 +398,11 @@ GrooveControls::GrooveControls (SliceLabProcessor& p) : proc (p)
     flam.onChange = [this] { proc.editSequencer ([v = juce::roundToInt (flam.getValue())] (seq::Sequencer& s) { s.flam = v; }); };
     stepSize.onChange = [this] { proc.editSequencer ([v = juce::roundToInt (stepSize.getValue())] (seq::Sequencer& s) { s.pattern().stepSize = v; }); };
     length.onChange = [this] { proc.editSequencer ([v = juce::roundToInt (length.getValue())] (seq::Sequencer& s) { s.pattern().length = v; }); };
+    for (auto* control : { &swing, &prob, &flam, &length })
+    {
+        control->onGestureStart = [this] { proc.beginHistoryEdit(); };
+        control->onGestureEnd = [this] { proc.endHistoryEdit(); };
+    }
     for (auto* f : { &swing, &prob, &flam, &stepSize, &length }) addAndMakeVisible (f);
     refresh();
 }
@@ -558,7 +605,13 @@ void StepCells::setBassNote (int step, int note)
     {
         auto& pat = s.pattern();
         const int li = laneOf ? laneOf (pat, false) : -1;
-        if (li >= 0 && li < (int) pat.lanes.size()) pat.lanes[(size_t) li].steps[(size_t) step].note = (uint8_t) juce::jlimit (0, 127, note);
+        if (li >= 0 && li < (int) pat.lanes.size())
+        {
+            auto& lane = pat.lanes[(size_t) li];
+            auto& st = lane.steps[(size_t) step];
+            st.note = (uint8_t) juce::jlimit (0, 127, note);
+            for (auto& hit : lane.hitsAt (step)) hit.note = st.note;
+        }
     });
     repaint();
 }
@@ -581,6 +634,7 @@ void StepCells::setCutoffAt (const juce::MouseEvent& e)
 
 void StepCells::mouseDown (const juce::MouseEvent& e)
 {
+    proc.beginHistoryEdit();
     pitchStep = -1;
     lastCell = cellAt (e.getPosition());
     if (lastCell < 0) return;
@@ -617,6 +671,7 @@ void StepCells::mouseUp (const juce::MouseEvent&)
         repaint();
     }
     pitchStep = -1;
+    proc.endHistoryEdit();
 }
 
 void StepCells::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
@@ -799,7 +854,7 @@ DrumView::DrumView (SliceLabProcessor& p)
     channel.setTooltip ("The drums use the selected note map on this MIDI channel, on any page.\n"
                         "On the Drums page, every channel no track uses plays them from the pads too.\n"
                         "If a SliceLab track uses this channel, the track plays instead.");
-    channel.onChange = [this] { proc.drumChannel = juce::roundToInt (channel.getValue()); };
+    channel.onChange = [this] { const SliceLabProcessor::HistoryEdit history (proc); proc.drumChannel = juce::roundToInt (channel.getValue()); };
     showMachine (proc.isDrumHybrid());
     selectColumn (1);
 }
@@ -908,6 +963,7 @@ void DrumView::tick()
         {
             bool wrote = false;
             const int v = juce::roundToInt (cut * 255.0f);
+            const SliceLabProcessor::HistoryEdit history (proc);
             proc.editSequencer ([&wrote, v] (seq::Sequencer& sq) { wrote = sq.recordCutoff (v); });
             if (wrote) cells.repaint();
             else if (proc.getSequencer().pattern().hasCutoff())

@@ -77,6 +77,7 @@ float SamplerScreen::levelToY (float db) const
 void SamplerScreen::setThresholdFromY (int y)
 {
     const float t = juce::jlimit (0.0f, 1.0f, (float) (meterArea.getBottom() - y) / (float) meterArea.getHeight());
+    const SliceLabProcessor::HistoryEdit history (proc);
     proc.sampler.thresholdDb = (float) std::round (kMeterFloorDb + t * -kMeterFloorDb);
     if (onThresholdChanged) onThresholdChanged();
     repaint();
@@ -254,6 +255,7 @@ SamplerPanel::SamplerPanel (SliceLabProcessor& p) : proc (p)
     input.setChoices ({ "Sidechain", "SliceLab output" });
     input.onChange = [this]
     {
+        const SliceLabProcessor::HistoryEdit history (proc);
         auto& sm = proc.sampler;
         const int v = (int) input.getValue();
         if (! proc.isStandaloneApp()) { sm.source = v == 1 ? RecSource::resample : RecSource::sidechain; return; }
@@ -266,10 +268,10 @@ SamplerPanel::SamplerPanel (SliceLabProcessor& p) : proc (p)
         refresh();
     };
     channels.setChoices ({ "Stereo", "Mono" });
-    channels.onChange = [this] { proc.sampler.mono = (int) channels.getValue() == 1; };
+    channels.onChange = [this] { const SliceLabProcessor::HistoryEdit history (proc); proc.sampler.mono = (int) channels.getValue() == 1; };
     threshold.setRange (-60, 0, 1);
     threshold.textFromValue = [] (double v) { return juce::String ((int) v) + " dB"; };
-    threshold.onChange = [this] { proc.sampler.thresholdDb = (float) threshold.getValue(); };
+    threshold.onChange = [this] { const SliceLabProcessor::HistoryEdit history (proc); proc.sampler.thresholdDb = (float) threshold.getValue(); };
     maxLength.setRange (5, 300, 5);
     maxLength.setDragScale (1.0);
     maxLength.setWheelStep (5.0);
@@ -280,10 +282,15 @@ SamplerPanel::SamplerPanel (SliceLabProcessor& p) : proc (p)
                                      + t.fromFirstOccurrenceOf (":", false, false).getDoubleValue();
         return t.getDoubleValue();
     };
-    maxLength.onChange = [this] { proc.sampler.maxSeconds = (int) maxLength.getValue(); };
+    maxLength.onChange = [this] { const SliceLabProcessor::HistoryEdit history (proc); proc.sampler.maxSeconds = (int) maxLength.getValue(); };
     method.setChoices ({ "Sample", "Slice" });
-    method.onChange = [this] { proc.sampler.sliceMethod = (int) method.getValue() == 1; };
+    method.onChange = [this] { const SliceLabProcessor::HistoryEdit history (proc); proc.sampler.sliceMethod = (int) method.getValue() == 1; };
     for (auto* f : { &input, &channels, &threshold, &maxLength, &method }) addAndMakeVisible (f);
+    for (auto* f : { &threshold, &maxLength })
+    {
+        f->onGestureStart = [this] { proc.beginHistoryEdit(); };
+        f->onGestureEnd = [this] { proc.endHistoryEdit(); };
+    }
 
     if (proc.isStandaloneApp())
         input.setTooltip ("In 1+2 ...: your audio interface's inputs, as stereo pairs or one at a time (mono).\n"

@@ -4,7 +4,12 @@
 
 using namespace slicelab;
 
-namespace { constexpr int kMinSliceLen = 64; }
+namespace
+{
+constexpr int kMinSliceLen = 64;
+constexpr float handleHitWidth = 7.0f;
+const juce::Colour cropColour (0xffe8b747);
+}
 
 WaveformView::WaveformView (SliceLabProcessor& p) : proc (p)
 {
@@ -44,6 +49,7 @@ void WaveformView::rebuildPeaksIfStale()
 
 void WaveformView::audioChanged()
 {
+    if (peaksRevision != proc.getAudioRevision()) setCropMode (false);
     rebuildPeaksIfStale();
     const int n = proc.getData().numSamples();
     if (rangeEnd > n) clearRange();
@@ -97,7 +103,7 @@ void WaveformView::resized()
 {
     auto r = getLocalBounds();
     rulerArea = r.removeFromTop (20);
-    overviewArea = r.removeFromBottom (12);
+    overviewArea = r.removeFromBottom (22);
     waveArea = r;
 }
 
@@ -124,22 +130,144 @@ int WaveformView::sliceAt (int pos) const
     return -1;
 }
 
-WaveformView::Handle WaveformView::hitTestHandle (float x) const
+juce::Rectangle<float> WaveformView::startTag (float x, int index) const
 {
-    const auto& sl = proc.getData().slices;
-    Handle best;
-    float bestDist = 6.0f;
+    const auto width = juce::GlyphArrangement::getStringWidthInt (theme::font (14.0f, true), juce::String (index + 1));
+    return { juce::jmax ((float) waveArea.getX() + 2.0f, x + 2.0f), waveArea.getY() + 4.0f,
+             juce::jmax (20.0f, width + 10.0f), 20.0f };
+}
 
+juce::Rectangle<float> WaveformView::endTag (float x) const
+{
+    return { x - 20.0f, waveArea.getBottom() - 24.0f, 18.0f, 20.0f };
+}
+
+WaveformView::Handle WaveformView::hitTestHandle (juce::Point<int> point) const
+{
+    if (! waveArea.contains (point)) return {};
+
+    const auto& sl = proc.getData().slices;
+    const int selected = proc.getSelectedSlice();
+    if (selected >= 0 && selected < (int) sl.size()
+        && endTag (sampleToX (sl[(size_t) selected].end)).contains (point.toFloat()))
+        return { selected, false };
+
+    Handle nearest, tagHit;
+    float distance = handleHitWidth;
+    float lastTagRight = -1.0e9f;
     for (int i = 0; i < (int) sl.size(); ++i)
     {
-        const float ds = std::abs (sampleToX (sl[(size_t) i].start) - x);
-        if (ds < bestDist && sl[(size_t) i].start > 0) { bestDist = ds; best = { i, true }; }
+        const auto& slice = sl[(size_t) i];
+        const float x = sampleToX (slice.start);
+        const float startDistance = std::abs (x - point.x);
+        if (x >= waveArea.getX() && x <= waveArea.getRight() && startDistance < distance)
+        {
+            distance = startDistance;
+            nearest = { i, true };
+        }
 
-        const bool shared = i + 1 < (int) sl.size() && sl[(size_t) i + 1].start == sl[(size_t) i].end;
-        const float de = std::abs (sampleToX (sl[(size_t) i].end) - x);
-        if (! shared && de < bestDist) { bestDist = de; best = { i, false }; }
+        const bool shared = i + 1 < (int) sl.size() && sl[(size_t) i + 1].start == slice.end;
+        const float endX = sampleToX (slice.end);
+        const float endDistance = std::abs (endX - point.x);
+        if (! shared && endX >= waveArea.getX() && endX <= waveArea.getRight() && endDistance < distance)
+        {
+            distance = endDistance;
+            nearest = { i, false };
+        }
+
+        const auto tag = startTag (x, i);
+        if (x >= waveArea.getX() - 30 && x <= waveArea.getRight() + 1
+            && (tag.getX() > lastTagRight + 2.0f || i == selected))
+        {
+            if (tag.contains (point.toFloat())) tagHit = { i, true };
+            lastTagRight = tag.getRight();
+        }
     }
-    return best;
+    return nearest.slice >= 0 ? nearest : tagHit;
+}
+
+void WaveformView::setCropMode (bool enabled)
+{
+    if (cropMode == enabled) return;
+    cropMode = enabled;
+    if (enabled)
+    {
+        cropStart = 0;
+        cropEnd = proc.getData().numSamples();
+        zoomToFit();
+    }
+    else if (drag == Drag::cropStart || drag == Drag::cropEnd)
+        drag = Drag::none;
+
+    if (onCropChanged) onCropChanged();
+    repaint();
+}
+
+void WaveformView::setCropEdge (bool start, int position)
+{
+    if (! cropMode || cropEnd <= cropStart) return;
+    if (start) cropStart = juce::jlimit (0, cropEnd - 1, position);
+    else       cropEnd = juce::jlimit (cropStart + 1, proc.getData().numSamples(), position);
+    if (onCropChanged) onCropChanged();
+    repaint();
+}
+
+float WaveformView::cropEdgeX (int position) const
+{
+    const float x = sampleToX (position);
+    const auto right = (float) waveArea.getRight();
+    return x <= right ? juce::jmin (x, right - 1.0f) : x;
+}
+
+bool WaveformView::overCropStart (int x) const
+{
+    return std::abs (x - cropEdgeX (cropStart)) <= std::abs (x - cropEdgeX (cropEnd));
+}
+
+void WaveformView::drawCrop (juce::Graphics& g)
+{
+    const float left = (float) waveArea.getX(), right = (float) waveArea.getRight();
+    const float y = (float) waveArea.getY(), height = (float) waveArea.getHeight();
+    g.setColour (juce::Colours::black.withAlpha (0.64f));
+    g.fillRect (left, y, juce::jlimit (left, right, sampleToX (cropStart)) - left, height);
+    const float fadeFrom = juce::jlimit (left, right, sampleToX (cropEnd));
+    g.fillRect (fadeFrom, y, right - fadeFrom, height);
+
+    g.setFont (theme::font (13.0f, true));
+    for (const bool start : { true, false })
+    {
+        const float x = cropEdgeX (start ? cropStart : cropEnd);
+        if (x < left || x >= right) continue;
+
+        const auto tag = cropTag (start);
+        g.setColour (cropColour);
+        g.fillRect (x - 1.0f, y, 3.0f, height);
+        g.fillRect (tag);
+        g.setColour (theme::markerText);
+        g.drawText (start ? "IN" : "OUT", tag, juce::Justification::centred);
+    }
+}
+
+juce::Rectangle<float> WaveformView::cropTag (bool start) const
+{
+    const float x = cropEdgeX (start ? cropStart : cropEnd);
+    if (x < waveArea.getX() || x >= waveArea.getRight()) return {};
+
+    constexpr float width = 36.0f;
+    const float left = (float) waveArea.getX();
+    const float tx = juce::jlimit (left, juce::jmax (left, waveArea.getRight() - width),
+                                   start ? x + 2.0f : x - width - 1.0f);
+    return { tx, (float) (start ? waveArea.getY() + 4 : waveArea.getBottom() - 24), width, 20.0f };
+}
+
+int WaveformView::hitTestCrop (juce::Point<int> point) const
+{
+    if (! waveArea.contains (point)) return -1;
+    if (cropTag (true).contains (point.toFloat())) return 0;
+    if (cropTag (false).contains (point.toFloat())) return 1;
+    const bool start = overCropStart (point.x);
+    if (std::abs (point.x - cropEdgeX (start ? cropStart : cropEnd)) >= handleHitWidth) return -1;
+    return start ? 0 : 1;
 }
 
 //==============================================================================
@@ -257,7 +385,7 @@ void WaveformView::paint (juce::Graphics& g)
     drawWave (g, waveArea.reduced (0, 4), viewStart, viewLen, theme::wave.withAlpha (0.92f));
 
     // range selection
-    if (hasRange())
+    if (! cropMode && hasRange())
     {
         const float x0 = sampleToX (rangeStart), x1 = sampleToX (rangeEnd);
         g.setColour (juce::Colours::white.withAlpha (0.2f));
@@ -267,8 +395,28 @@ void WaveformView::paint (juce::Graphics& g)
         g.drawVerticalLine ((int) x1, (float) waveArea.getY(), (float) waveArea.getBottom());
     }
 
+    if (cropMode)
+        drawCrop (g);
+    else
+        drawSliceMarkers (g, selected);
+
+    g.restoreState();
+
+    // overview strip
+    g.setColour (juce::Colour (0xff16181b));
+    g.fillRect (overviewArea);
+    drawWave (g, overviewArea.reduced (0, 1), 0.0, d.numSamples(), theme::waveBg.brighter (0.4f));
+    const double n = d.numSamples();
+    const float vx0 = overviewArea.getX() + (float) (viewStart / n) * overviewArea.getWidth();
+    const float vw = juce::jmax (4.0f, (float) (viewLen / n) * overviewArea.getWidth());
+    g.setColour (theme::red);
+    g.drawRect (juce::Rectangle<float> (vx0, (float) overviewArea.getY(), vw, (float) overviewArea.getHeight()), 1.2f);
+}
+
+void WaveformView::drawSliceMarkers (juce::Graphics& g, int selected)
+{
+    const auto& d = proc.getData();
     // slice lines and numbered tags
-    const float tagH = 20.0f, tagY = (float) waveArea.getY() + 4.0f;
     float lastTagRight = -1.0e9f;
     for (int i = 0; i < (int) d.slices.size(); ++i)
     {
@@ -283,11 +431,9 @@ void WaveformView::paint (juce::Graphics& g)
 
             const juce::String label (i + 1);
             g.setFont (theme::font (14.0f, true));
-            const float tagW = juce::jmax (tagH, (float) juce::GlyphArrangement::getStringWidthInt (g.getCurrentFont(), label) + 10.0f);
-            const float tx = juce::jmax ((float) waveArea.getX() + 2.0f, xs + 2.0f);
-            if (tx > lastTagRight + 2.0f || isSel)
+            const auto tag = startTag (xs, i);
+            if (tag.getX() > lastTagRight + 2.0f || isSel)
             {
-                const juce::Rectangle<float> tag (tx, tagY, tagW, tagH);
                 g.setColour (isSel ? juce::Colours::white : theme::marker);
                 g.fillRect (tag);
                 g.setColour (theme::markerText);
@@ -310,7 +456,7 @@ void WaveformView::paint (juce::Graphics& g)
     if (selected >= 0 && selected < (int) d.slices.size())
     {
         const float xe = sampleToX (d.slices[(size_t) selected].end);
-        const juce::Rectangle<float> tab (xe - 20.0f, (float) waveArea.getBottom() - 24.0f, 18.0f, 20.0f);
+        const auto tab = endTag (xe);
         g.setColour (theme::endTab);
         g.fillRect (tab);
         g.setColour (juce::Colours::white);
@@ -380,17 +526,6 @@ void WaveformView::paint (juce::Graphics& g)
                     juce::Justification::topRight);
     }
 
-    g.restoreState();
-
-    // overview strip
-    g.setColour (juce::Colour (0xff16181b));
-    g.fillRect (overviewArea);
-    drawWave (g, overviewArea.reduced (0, 1), 0.0, d.numSamples(), theme::waveBg.brighter (0.4f));
-    const double n = d.numSamples();
-    const float vx0 = overviewArea.getX() + (float) (viewStart / n) * overviewArea.getWidth();
-    const float vw = juce::jmax (4.0f, (float) (viewLen / n) * overviewArea.getWidth());
-    g.setColour (theme::red);
-    g.drawRect (juce::Rectangle<float> (vx0, (float) overviewArea.getY(), vw, (float) overviewArea.getHeight()), 1.2f);
 }
 
 //==============================================================================
@@ -405,12 +540,11 @@ float WaveformView::loopMarkerX() const
 
 void WaveformView::mouseMove (const juce::MouseEvent& e)
 {
-    if (const float xl = loopMarkerX(); xl >= 0.0f && waveArea.contains (e.getPosition()) && std::abs (e.x - xl) < 7.0f)
-    {
-        setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
-        return;
-    }
-    const bool overHandle = waveArea.contains (e.getPosition()) && hitTestHandle ((float) e.x).slice >= 0;
+    const float loopX = loopMarkerX();
+    const bool overLoop = loopX >= 0.0f && waveArea.contains (e.getPosition())
+                       && std::abs (e.x - loopX) < handleHitWidth;
+    const bool overHandle = cropMode ? hitTestCrop (e.getPosition()) >= 0
+                                    : overLoop || hitTestHandle (e.getPosition()).slice >= 0;
     setMouseCursor (overHandle ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::NormalCursor);
 }
 
@@ -426,11 +560,22 @@ void WaveformView::mouseDown (const juce::MouseEvent& e)
         return;
     }
 
+    if (cropMode)
+    {
+        const int edge = hitTestCrop (e.getPosition());
+        if (edge >= 0 && ! e.mods.isPopupMenu())
+        {
+            drag = edge == 0 ? Drag::cropStart : Drag::cropEnd;
+            dragOffset = xToSample ((float) e.x) - (edge == 0 ? cropStart : cropEnd);
+        }
+        return;
+    }
+
     const int pos = clampedSampleAt ((float) e.x);
 
     if (e.mods.isPopupMenu())
     {
-        const auto handle = hitTestHandle ((float) e.x);
+        const auto handle = hitTestHandle (e.getPosition());
         const int idx = handle.slice >= 0 ? handle.slice : sliceAt (pos);
 
         juce::PopupMenu m;
@@ -471,20 +616,22 @@ void WaveformView::mouseDown (const juce::MouseEvent& e)
 
     if (const float xl = loopMarkerX(); xl >= 0.0f && std::abs (e.x - xl) < 7.0f)
     {
+        proc.beginHistoryEdit();
         drag = Drag::loop;
         return;
     }
 
-    const auto handle = hitTestHandle ((float) e.x);
+    const auto handle = hitTestHandle (e.getPosition());
     if (handle.slice >= 0)
     {
         drag = Drag::handle;
         dragHandle = handle;
         dragOriginal = d.slices;
         const int i = handle.slice;
-        const bool shared = handle.isStart && i > 0 && dragOriginal[(size_t) i - 1].end == dragOriginal[(size_t) i].start;
-        dragLinked = shared && (linkSlices != e.mods.isAltDown());
-        proc.pushUndoSnapshot();
+        const auto& slice = dragOriginal[(size_t) i];
+        dragOffset = xToSample ((float) e.x) - (handle.isStart ? slice.start : slice.end);
+        dragLinked = linkSlices != e.mods.isAltDown();
+        proc.beginHistoryEdit();
         proc.setSelectedSlice (i);
         return;
     }
@@ -534,27 +681,21 @@ void WaveformView::mouseDrag (const juce::MouseEvent& e)
         }
 
         case Drag::handle:
+        case Drag::cropStart:
+        case Drag::cropEnd:
         {
-            int p = clampedSampleAt ((float) e.x);
-            if (snapEnabled && ! e.mods.isCommandDown())
-                p = nearestZeroCrossing (d.audio, p, 256);
+            int position = (int) std::llround (xToSample ((float) e.x) - dragOffset);
+            if (e.x <= waveArea.getX() && viewStart <= 0.0) position = 0;
+            else if (e.x >= waveArea.getRight() - 1 && viewStart + viewLen >= n) position = n;
 
-            auto sl = dragOriginal;
-            const int i = dragHandle.slice;
-            auto& s = sl[(size_t) i];
-
-            if (dragHandle.isStart)
+            if (drag == Drag::handle)
             {
-                const int lower = i > 0 ? sl[(size_t) i - 1].start + kMinSliceLen : 0;
-                s.start = juce::jlimit (lower, juce::jmax (lower, s.end - kMinSliceLen), p);
-                if (dragLinked) sl[(size_t) i - 1].end = s.start;
+                proc.setSlicesLive (movedSliceBoundary (d, dragOriginal, dragHandle.slice, dragHandle.isStart,
+                                                       position, dragLinked, snapEnabled && ! e.mods.isCommandDown()));
+                repaint();
             }
             else
-            {
-                s.end = juce::jlimit (juce::jmin (n, s.start + kMinSliceLen), n, p);
-            }
-            proc.setSlicesLive (sl);
-            repaint();
+                setCropEdge (drag == Drag::cropStart, position);
             break;
         }
 
@@ -579,6 +720,7 @@ void WaveformView::mouseDrag (const juce::MouseEvent& e)
 void WaveformView::mouseUp (const juce::MouseEvent&)
 {
     stopAudition();
+    if (drag == Drag::loop || drag == Drag::handle) proc.endHistoryEdit();
     drag = Drag::none;
 }
 
@@ -593,7 +735,8 @@ void WaveformView::stopAudition()
 
 void WaveformView::mouseDoubleClick (const juce::MouseEvent& e)
 {
-    if ((! manualMode || trimMode) && waveArea.contains (e.getPosition()) && ! e.mods.isShiftDown())
+    if (! cropMode && (! manualMode || trimMode) && waveArea.contains (e.getPosition())
+        && ! e.mods.isShiftDown() && hitTestHandle (e.getPosition()).slice < 0)
         splitAt (clampedSampleAt ((float) e.x));
 }
 

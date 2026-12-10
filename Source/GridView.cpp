@@ -632,6 +632,7 @@ void GridView::Canvas::paint (juce::Graphics& g)
 void GridView::Canvas::mouseDown (const juce::MouseEvent& e)
 {
     auto& o = owner;
+    o.proc.beginHistoryEdit();
     o.grabKeyboardFocus();
     const int bar = juce::jmax (0, (int) std::floor (o.barAt ((float) e.x)));
     const int row = o.rowAt ((float) e.y);
@@ -667,7 +668,11 @@ void GridView::Canvas::mouseDrag (const juce::MouseEvent& e)
     else if (o.drag == Drag::move) o.moveSelected (o.selRow, juce::jmax (0, bar - o.dragOffset));
 }
 
-void GridView::Canvas::mouseUp (const juce::MouseEvent&) { owner.drag = Drag::none; }
+void GridView::Canvas::mouseUp (const juce::MouseEvent&)
+{
+    owner.drag = Drag::none;
+    owner.proc.endHistoryEdit();
+}
 
 void GridView::Canvas::mouseMove (const juce::MouseEvent& e)
 {

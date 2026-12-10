@@ -13,6 +13,8 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
     // ---- header
     viewSwitch.onChange = [this] (int b) { setViewMode (pageOfButton[juce::jlimit (0, numPageButtons - 1, b)]); };
     addAndMakeVisible (viewSwitch);
+    addChildComponent (digPage);
+    digPage.onSample = [this] (const juce::File& folder) { loadDigSample (folder); };
 
     sampleBox.onClick = [this] { if (tracksMode()) showTrackMenu(); else openFileChooser(); };
     addAndMakeVisible (sampleBox);
@@ -34,15 +36,18 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
     libraryButton.setTooltip ("Show every program in the sample library");
     libraryButton.onClick = [this] { showLibrary (libraryButton.getToggleState()); };
     addAndMakeVisible (libraryButton);
+    crateDigger.setTooltip ("Receive a Crate-Digger sample and choose how to audition or chop it.");
+    crateDigger.onClick = [this] { showCrateDiggerMenu(); };
+    addAndMakeVisible (crateDigger);
 
     statusLabel.setFont (theme::font (14.0f));
     statusLabel.setJustificationType (juce::Justification::centredRight);
     addAndMakeVisible (statusLabel);
 
-    undoButton.setTooltip ("Undo (Cmd+Z)");
-    redoButton.setTooltip ("Redo (Cmd+Shift+Z)");
-    undoButton.onClick = [this] { proc.undo(); setStatus ("Undo"); };
-    redoButton.onClick = [this] { proc.redo(); setStatus ("Redo"); };
+    undoButton.setTooltip ("Undo the last edit (Cmd+Z)");
+    redoButton.setTooltip ("Redo the last edit (Cmd+Shift+Z)");
+    undoButton.onClick = [this] { applyHistoryEdit (false); };
+    redoButton.onClick = [this] { applyHistoryEdit (true); };
     addAndMakeVisible (undoButton);
     addAndMakeVisible (redoButton);
 
@@ -52,12 +57,16 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
     master.textFromValue = [] (double v) { return (v > 0 ? "+" : "") + juce::String (v, 1) + " dB"; };
     masterAttachment = std::make_unique<juce::ParameterAttachment> (*proc.apvts.getParameter ("master"),
                                                                     [this] (float v) { master.setValue (v); });
-    master.onGestureStart = [this] { masterAttachment->beginGesture(); };
-    master.onGestureEnd   = [this] { masterAttachment->endGesture(); };
+    master.onGestureStart = [this] { proc.beginHistoryEdit(); masterAttachment->beginGesture(); };
+    master.onGestureEnd   = [this] { masterAttachment->endGesture(); proc.endHistoryEdit(); };
     master.onChange = [this]
     {
         if (master.isDragging()) masterAttachment->setValueAsPartOfGesture ((float) master.getValue());
-        else                     masterAttachment->setValueAsCompleteGesture ((float) master.getValue());
+        else
+        {
+            const SliceLabProcessor::HistoryEdit history (proc);
+            masterAttachment->setValueAsCompleteGesture ((float) master.getValue());
+        }
     };
     masterAttachment->sendInitialUpdate();
     addAndMakeVisible (master);
@@ -67,7 +76,9 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
     tempo.setWheelStep (1.0);
     tempo.textFromValue = [] (double v) { return juce::String (v, 1); };
     tempo.setValue (proc.getOwnTempo());
-    tempo.onChange = [this] { proc.setOwnTempo (tempo.getValue()); };
+    tempo.onChange = [this] { const SliceLabProcessor::HistoryEdit history (proc); proc.setOwnTempo (tempo.getValue()); };
+    tempo.onGestureStart = [this] { proc.beginHistoryEdit(); };
+    tempo.onGestureEnd = [this] { proc.endHistoryEdit(); };
     tempo.setTooltip ("Tempo in BPM, for the sequencer, the Grid song and the bass");
     if (proc.isStandaloneApp()) addAndMakeVisible (tempo);
     exportButton.setTooltip ("Export stems: every sound as its own WAV file, for audio tracks in Live");
@@ -82,7 +93,11 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
     for (juce::Component* c : { (juce::Component*) &chopPanel, (juce::Component*) &trimPanel, (juce::Component*) &slicePanel,
                                 (juce::Component*) &processPanel })
         addChildComponent (c);
-    chopPanel.onStatus = trimPanel.onStatus = processPanel.onStatus = [this] (const juce::String& s, bool err) { setStatus (s, err); };
+    chopPanel.onStatus = trimPanel.onStatus = processPanel.onStatus = [this] (const juce::String& text, bool isError)
+    {
+        setStatus (text, isError);
+        refreshHistoryButtons();
+    };
 
     addChildComponent (samplerScreen);
     addChildComponent (samplerPanel);
@@ -231,6 +246,7 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
 SliceLabEditor::~SliceLabEditor()
 {
     stopTimer();
+    proc.finishHistoryEdit();
     stopPlayButton();
     setLookAndFeel (nullptr);
 }
@@ -243,23 +259,16 @@ void SliceLabEditor::paint (juce::Graphics& g)
     g.setColour (theme::screen);
     g.fillRoundedRectangle (screenArea.toFloat(), 6.0f);
 
-    if (fullPage())
-    {
-        g.saveState();
-        g.reduceClipRegion (screenArea);
-        g.setColour (theme::header);
-        g.fillRect (headerArea);
-        g.restoreState();
-        return;
-    }
-
     g.saveState();
     g.reduceClipRegion (screenArea);
     g.setColour (theme::header);
     g.fillRect (headerArea);
     g.setColour (theme::bar);
-    g.fillRect (barArea);
+    g.fillRect (historyArea);
+    if (! fullPage()) g.fillRect (barArea);
     g.restoreState();
+
+    if (fullPage()) return;
 
     g.setColour (theme::divider);
     g.drawHorizontalLine (panelArea.getY(), (float) panelArea.getX() + 10, (float) panelArea.getRight() - 10);
@@ -280,7 +289,7 @@ void SliceLabEditor::paint (juce::Graphics& g)
     g.setColour (theme::outline);
     g.drawRoundedRectangle (zoomArea.toFloat().reduced (0.5f), 3.0f, 1.0f);
     g.setColour (theme::text);
-    g.setFont (theme::font (15.0f, true));
+    g.setFont (theme::font (13.0f, true));
     g.drawText ("ZOOM", zoomArea, juce::Justification::centred);
     }
 
@@ -302,6 +311,18 @@ void SliceLabEditor::resized()
 
     auto s = screenArea;
     headerArea = s.removeFromTop (58);
+    historyArea = s.removeFromTop (46);
+    auto historyControls = historyArea.reduced (10, 6);
+    redoButton.setBounds (historyControls.removeFromRight (57));
+    historyControls.removeFromRight (6);
+    undoButton.setBounds (historyControls.removeFromRight (57));
+
+    if (drumMode() || seqMode())
+    {
+        auto patternControls = s.removeFromTop (46).reduced (10, 0);
+        transport.setBounds (patternControls.removeFromLeft (juce::jmin (patternControls.getWidth(), 554)));
+    }
+    digPage.setBounds (s);
     bassView.setBounds (s);
     drumView.setBounds (s);
     seqView.setBounds (s);
@@ -331,6 +352,11 @@ void SliceLabEditor::resized()
     };
     viewSwitch.setBounds (h.removeFromLeft (500).reduced (0, 4));
     h.removeFromLeft (10);
+    if (showingDig)
+    {
+        statusLabel.setBounds (h);
+        return;
+    }
     exportButton.setBounds (h.removeFromRight (76).reduced (0, 7));
     h.removeFromRight (10);
     if (gridMode() || patternsMode())
@@ -349,8 +375,6 @@ void SliceLabEditor::resized()
             drumView.channel.setBounds (h.removeFromRight (90));
             h.removeFromRight (10);
         }
-        transport.setBounds (h.removeFromLeft (juce::jmin (h.getWidth(), 400)));
-        h.removeFromLeft (14);
         statusLabel.setBounds (h);
         return;
     }
@@ -365,8 +389,7 @@ void SliceLabEditor::resized()
     }
     prevArrow.setBounds (h.removeFromLeft (34).reduced (0, 6));
     h.removeFromLeft (4);
-    // leave the status text at least ~220 px next to the undo / master controls
-    const int rightSide = 104 + (proc.isStandaloneApp() ? 94 : 0) + 10 + (editMode() ? 60 + 6 + 60 : 0) + 14 + 160;
+    const int rightSide = 104 + (proc.isStandaloneApp() ? 94 : 0) + 10 + 14 + 160;
     const int besideBox = 4 + 34 + (editMode() ? 10 + 90 : 0);
     sampleBox.setBounds (h.removeFromLeft (juce::jlimit (200, 400, h.getWidth() - rightSide - besideBox)));
     h.removeFromLeft (4);
@@ -379,12 +402,6 @@ void SliceLabEditor::resized()
 
     placeMaster();
     h.removeFromRight (10);
-    if (editMode())
-    {
-        redoButton.setBounds (h.removeFromRight (60).reduced (0, 7));
-        h.removeFromRight (6);
-        undoButton.setBounds (h.removeFromRight (60).reduced (0, 7));
-    }
     h.removeFromRight (14);
     statusLabel.setBounds (h);
 
@@ -404,7 +421,7 @@ void SliceLabEditor::resized()
         playButton.setBounds (b.removeFromRight (140));
         // record what you play on the pads into a pattern, as on the Drums and Sequencer pages
         b.removeFromLeft (24);
-        transport.setBounds (b.removeFromLeft (juce::jmin (b.getWidth(), 400)));
+        transport.setBounds (b.removeFromLeft (juce::jmin (juce::jmax (0, b.getWidth() - 95), 440)));
         b.removeFromLeft (8);
         b.removeFromRight (8);   // a gap before Play
         deleteTake.setBounds (b.removeFromLeft (juce::jmin (b.getWidth(), 120)));
@@ -413,19 +430,23 @@ void SliceLabEditor::resized()
     {
         for (auto* t : { &chopTab, &trimTab, &padTab, &processTab })
         {
-            t->setBounds (b.removeFromLeft (94).withTrimmedTop (-6));
+            t->setBounds (b.removeFromLeft (76).withTrimmedTop (-6));
             b.removeFromLeft (4);
         }
-        b.removeFromLeft (12);
-        sliceToTrack.setBounds (b.removeFromRight (180));
+        b.removeFromLeft (8);
+        crateDigger.setBounds (b.removeFromLeft (98));
+        b.removeFromLeft (8);
+
+        sliceToTrack.setBounds (b.removeFromRight (150));
         b.removeFromRight (8);
-        slicePlus.setBounds (b.removeFromRight (90));
+        slicePlus.setBounds (b.removeFromRight (70));
         b.removeFromRight (8);
-        playButton.setBounds (b.removeFromRight (90));
+        playButton.setBounds (b.removeFromRight (72));
         b.removeFromRight (8);
         zoomArea = b;
-        zoomOut.setBounds (zoomArea.withWidth (50).reduced (3));
-        zoomIn.setBounds (zoomArea.withTrimmedLeft (zoomArea.getWidth() - 50).reduced (3));
+        const int zoomButtonWidth = juce::jlimit (20, 42, (b.getWidth() - 42) / 2);
+        zoomOut.setBounds (b.removeFromLeft (zoomButtonWidth).reduced (2, 3));
+        zoomIn.setBounds (b.removeFromRight (zoomButtonWidth).reduced (2, 3));
     }
 
     pads.setBounds (padArea);
@@ -453,20 +474,26 @@ void SliceLabEditor::askDeleteTake()
 void SliceLabEditor::setViewMode (int mode)
 {
     stopPlayButton();
-    proc.viewMode = juce::jlimit (0, (int) SliceLabProcessor::kLastPage, mode);
+    if (showingDig && mode != kDigPage) digPage.pausePreview();
+    showingDig = mode == kDigPage;
+    if (! showingDig) proc.viewMode = juce::jlimit (0, (int) SliceLabProcessor::kLastPage, mode);
+    digPage.setVisible (showingDig);
+    exportButton.setVisible (! showingDig);
+    master.setVisible (! showingDig);
+    tempo.setVisible (! showingDig && proc.isStandaloneApp());
+    if (showingDig) digPage.open();
     const bool ed = editMode(), tr = tracksMode(), sm = samplerMode(), bm = bassMode(), dm = drumMode(), qm = seqMode(), gm = gridMode();
     // the Grid page plays the song; the Drums and Sequencer pages play the pattern you're editing
     if (gm || dm || qm || tr || patternsMode()) proc.getSequencerUnlocked().songMode = gm;   // the Patterns page plays one pattern
     const bool full = fullPage();
     for (int b = 0; b < numPageButtons; ++b)
-        if (pageOfButton[b] == proc.viewMode) viewSwitch.setSelected (b);
+        if (pageOfButton[b] == page()) viewSwitch.setSelected (b);
 
     for (juce::Component* c : { (juce::Component*) &wave, (juce::Component*) &tuneStrip, (juce::Component*) &chopTab,
                                 (juce::Component*) &trimTab, (juce::Component*) &padTab,
                                 (juce::Component*) &processTab, (juce::Component*) &zoomOut, (juce::Component*) &zoomIn,
                                 (juce::Component*) &slicePlus, (juce::Component*) &sliceToTrack,
-                                (juce::Component*) &undoButton, (juce::Component*) &redoButton,
-                                (juce::Component*) &libraryButton })
+                                (juce::Component*) &libraryButton, (juce::Component*) &crateDigger })
         c->setVisible (ed);
     library.setVisible (ed && libraryButton.getToggleState());
     for (juce::Component* c : { (juce::Component*) &trackWave, (juce::Component*) &trackPanel,
@@ -535,6 +562,7 @@ void SliceLabEditor::gotoProgram (int index)
 
 void SliceLabEditor::programChanged()
 {
+    processPanel.cancelCrop();
     // another program is on screen (from here, the library, MIDI program change or a deletion)
     lastProgramSwitch = proc.getProgramSwitchCount();
     statusTicks = 0;   // the last message was about the other program
@@ -636,6 +664,40 @@ void SliceLabEditor::setStatus (const juce::String& text, bool isError)
     statusTicks = 30 * 4;
 }
 
+void SliceLabEditor::refreshHistoryButtons()
+{
+    undoButton.setEnabled (proc.canUndo());
+    redoButton.setEnabled (proc.canRedo());
+}
+
+void SliceLabEditor::applyHistoryEdit (bool redo)
+{
+    if (redo ? ! proc.canRedo() : ! proc.canUndo()) return;
+
+    processPanel.cancelCrop();
+    stopPlayButton();
+    const int oldLength = proc.getData().numSamples();
+    if (redo) proc.redo();
+    else      proc.undo();
+
+    wave.audioChanged();
+    lastAudioRevision = proc.getAudioRevision();
+    if (proc.getProgramSwitchCount() != lastProgramSwitch)
+        programChanged();
+    if (oldLength != proc.getData().numSamples())
+    {
+        wave.clearRange();
+        if (currentTab == Tab::trim) wave.zoomToSlice (proc.getSelectedSlice());
+        else                        wave.zoomToFit();
+    }
+    if (bassMode()) { bassView.refresh(); bassView.presetBar.refresh(); }
+    if (drumMode()) drumView.refresh();
+    if (seqMode()) seqView.refresh();
+    if (gridMode()) gridView.refresh();
+    setStatus (redo ? "Redid edit" : "Undid edit");
+    refreshAll();
+}
+
 void SliceLabEditor::refreshAll()
 {
     const auto& d = proc.getData();
@@ -733,8 +795,7 @@ void SliceLabEditor::refreshAll()
         sliceToTrack.setEnabled (d.hasAudio() && ! d.slices.empty() && numTracks < SliceLabProcessor::kMaxTracks);
     }
 
-    undoButton.setEnabled (proc.canUndo());
-    redoButton.setEnabled (proc.canRedo());
+    refreshHistoryButtons();
     chopPanel.refresh();
     trimPanel.refresh();
     slicePanel.refresh();
@@ -751,6 +812,12 @@ void SliceLabEditor::refreshAll()
 
 void SliceLabEditor::timerCallback()
 {
+    const auto now = juce::Time::getMillisecondCounter();
+    if (waitingForCrateSample && now - lastCrateCheck >= 500)
+    {
+        lastCrateCheck = now;
+        receiveCrateSample (false);
+    }
     if (proc.isStandaloneApp() && ! tempo.isDragging() && std::abs (tempo.getValue() - proc.getOwnTempo()) > 1e-6)
         tempo.setValue (proc.getOwnTempo());   // a loaded set's tempo
     {
@@ -811,13 +878,17 @@ bool SliceLabEditor::keyPressed (const juce::KeyPress& key)
         if (key == juce::KeyPress::escapeKey) { exportPanel.setVisible (false); return true; }
         return false;
     }
+    if (key == juce::KeyPress::escapeKey && processPanel.cancelCrop()) return true;
+    if (key == juce::KeyPress ('z', juce::ModifierKeys::commandModifier, 0)) { applyHistoryEdit (false); return true; }
+    if (key == juce::KeyPress ('z', juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier, 0))
+    { applyHistoryEdit (true); return true; }
     if (tracksMode())
     {
         if (key == juce::KeyPress::leftKey)  { gotoTrack (proc.currentTrack - 1); return true; }
         if (key == juce::KeyPress::rightKey) { gotoTrack (proc.currentTrack + 1); return true; }
         return false;
     }
-    if (samplerMode()) return false;
+    if (samplerMode() || showingDig) return false;
     if (drumMode() || seqMode())
     {
         if (key == juce::KeyPress::leftKey)  { transport.stepPattern (-1); return true; }
@@ -832,9 +903,6 @@ bool SliceLabEditor::keyPressed (const juce::KeyPress& key)
     }
     if (key == juce::KeyPress::leftKey)  { gotoProgram (proc.getCurrentProgramIndex() - 1); return true; }
     if (key == juce::KeyPress::rightKey) { gotoProgram (proc.getCurrentProgramIndex() + 1); return true; }
-    if (key == juce::KeyPress ('z', juce::ModifierKeys::commandModifier, 0)) { proc.undo(); return true; }
-    if (key == juce::KeyPress ('z', juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier, 0))
-    { proc.redo(); return true; }
     return false;
 }
 
@@ -850,6 +918,137 @@ void SliceLabEditor::openFileChooser()
                               const auto f = fc.getResult();
                               if (f.existsAsFile()) loadFile (f);
                           });
+}
+
+namespace
+{
+    juce::File cratePending()
+    {
+        return juce::File::getSpecialLocation (juce::File::userHomeDirectory)
+            .getChildFile ("Library/Application Support/Crate-Digger/SliceLab/pending");
+    }
+}
+
+void SliceLabEditor::showCrateDiggerMenu()
+{
+    enum { receive = 1, originalTempo, projectTempo, chop, credit };
+    const bool imported = proc.getData().sourceCredit.isNotEmpty();
+    const auto& tune = proc.getTune();
+    const double hostBpm = proc.isStandaloneApp() ? proc.getOwnTempo() : proc.getHostBpm();
+    juce::PopupMenu menu;
+    menu.addItem (receive, waitingForCrateSample ? "Stop Waiting" : "Receive Sample");
+    if (imported)
+    {
+        menu.addSeparator();
+        menu.addItem (originalTempo, "Original Tempo", tune.originalBpm > 0.0,
+                      juce::approximatelyEqual (tune.targetBpm, tune.originalBpm));
+        menu.addItem (projectTempo, "Project Tempo (" + juce::String (hostBpm, 1) + " BPM)",
+                      tune.originalBpm > 0.0 && hostBpm >= proc.getMinTargetBpm() && hostBpm <= proc.getMaxTargetBpm(),
+                      juce::approximatelyEqual (hostBpm, tune.targetBpm));
+        menu.addItem (chop, "Chop to Pads");
+        menu.addItem (credit, "Source Credit");
+    }
+    juce::Component::SafePointer<SliceLabEditor> safe (this);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (crateDigger), [safe, hostBpm] (int action)
+    {
+        if (safe == nullptr || action == 0) return;
+        auto& editor = *safe;
+        auto& p = editor.proc;
+        switch (action)
+        {
+            case receive:
+                if (editor.waitingForCrateSample)
+                {
+                    editor.waitingForCrateSample = false;
+                    editor.crateDigger.setButtonText ("Crate-Digger");
+                    editor.setStatus ("Stopped waiting for a Crate-Digger sample");
+                }
+                else editor.receiveCrateSample (true);
+                break;
+            case originalTempo: p.setTargetBpm (p.getTune().originalBpm); break;
+            case projectTempo: p.setPreserveKey (true); p.setTargetBpm (hostBpm); break;
+            case chop:
+                editor.chopToPads();
+                editor.setStatus (juce::String ((int) p.getData().slices.size()) + " chops ready on the pads");
+                break;
+            case credit:
+                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Source Credit",
+                                                        p.getData().sourceCredit);
+                break;
+            default: break;
+        }
+    });
+}
+
+void SliceLabEditor::chopToPads()
+{
+    auto settings = proc.chopSettings;
+    settings.mode = slicelab::ChopMode::threshold;
+    proc.chop (settings);
+    proc.padBank = 0;
+    showTab (Tab::chop);
+    refreshAll();
+}
+
+void SliceLabEditor::loadDigSample (const juce::File& folder)
+{
+    const SliceLabProcessor::HistoryEdit history (proc);
+    juce::String error;
+    if (! proc.importCrateSample (folder, error))
+    {
+        setStatus (error, true);
+        return;
+    }
+
+    setViewMode (0);
+    programChanged();
+    chopToPads();
+    setStatus ("Added to Library");
+}
+
+void SliceLabEditor::receiveCrateSample (bool armIfEmpty)
+{
+    const auto pending = cratePending();
+    if (! pending.isDirectory())
+    {
+        if (armIfEmpty)
+        {
+            waitingForCrateSample = true;
+            crateDigger.setButtonText ("Waiting...");
+            setStatus ("Waiting for a sample from Crate-Digger");
+        }
+        return;
+    }
+
+    juce::InterProcessLock lock ("SliceLab.CrateDigger.Transfer");
+    if (! lock.enter (0)) return;
+    struct ExitLock
+    {
+        juce::InterProcessLock& lock;
+        ~ExitLock() { lock.exit(); }
+    } unlock { lock };
+    if (! pending.isDirectory()) return;
+
+    waitingForCrateSample = false;
+    crateDigger.setButtonText ("Crate-Digger");
+    juce::String error;
+    if (! proc.importCrateSample (pending, error))
+    {
+        setStatus (error, true);
+        return;
+    }
+
+    // Move the completed transfer out of the inbox in one operation before cleanup.
+    const auto consumed = pending.getSiblingFile ("received-" + juce::Uuid().toString());
+    if (pending.moveFileTo (consumed)) consumed.deleteRecursively();
+    setViewMode (0);
+    wave.clearRange();
+    wave.setCue (0);
+    wave.audioChanged();
+    wave.zoomToFit();
+    lastAudioRevision = proc.getAudioRevision();
+    refreshAll();
+    setStatus ("Received " + proc.getData().name + " from Crate-Digger");
 }
 
 void SliceLabEditor::loadFile (const juce::File& f, int attempt)

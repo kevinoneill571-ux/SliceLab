@@ -108,6 +108,8 @@ class ProcessPanel : public juce::Component
 public:
     ProcessPanel (SliceLabProcessor&, WaveformView&);
     void resized() override;
+    void visibilityChanged() override;
+    bool cancelCrop();
     void paint (juce::Graphics&) override;
     StatusFn onStatus;
 
@@ -117,6 +119,9 @@ private:
     bool getTarget (int& a, int& b);
     void run (const juce::String& name, std::function<void (slicelab::SampleData&, int, int)> op, bool clearsRange);
     void toolChanged();
+    void showCropControls (bool enabled);
+    void startCrop();
+    void applyCrop();
     void apply();
 
     SliceLabProcessor& proc;
@@ -127,5 +132,7 @@ private:
                      keepLength { "Keep length" }, applyButton { "Apply" };
     DataField tool { "Tool" }, length { "Length" }, semitones { "Pitch" }, gainDb { "Gain" }, bits { "Bits" },
               monoSource { "Channel" }, fadeDir { "Fade" }, fadeCurve { "Curve" };
+    DataField cropIn { "In (seconds)" }, cropOut { "Out (seconds)" };
+    juce::TextButton cropApply { "Apply crop" }, cropCancel { "Cancel" };
     juce::String hint;    juce::Rectangle<int> hintArea;
 };

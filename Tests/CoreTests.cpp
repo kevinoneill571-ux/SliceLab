@@ -10,6 +10,7 @@
 #include "../Source/Calibration.h"
 #include "../Source/SampleModel.h"
 #include "../Source/Widgets.h"
+#include "../Source/WaveformView.h"
 #include "../Source/PadGrid.h"
 #include "../Source/TuneStrip.h"
 #include "../Source/BassView.h"
@@ -128,6 +129,156 @@ int main()
 
         const auto fewer = detectTransients (loop, SR, 50.0f, 300.0f);
         CHECK (fewer.size() < found.size(), "longer min-slice gives fewer slices (" + std::to_string (fewer.size()) + ")");
+    }
+
+    std::cout << "Crate-Digger import\n";
+    {
+        const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                .getChildFile ("SliceLabCrateTest-" + juce::Uuid().toString());
+        folder.createDirectory();
+        const auto audio = makeDrumLoop ({ 0, 11025, 22050, 33075 }, 44100);
+        const auto file = folder.getChildFile ("sample.wav");
+        juce::WavAudioFormat wav;
+        auto stream = std::unique_ptr<juce::OutputStream> (file.createOutputStream());
+        auto writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions{}
+            .withSampleRate (SR).withNumChannels (1).withBitsPerSample (24));
+        CHECK (writer != nullptr && writer->writeFromAudioSampleBuffer (audio, 0, audio.getNumSamples()), "write transfer WAV");
+        writer.reset();
+        folder.getChildFile ("sample.json").replaceWithText (
+            R"({"version":1,"title":"Washed drums [drums]","bpm":98.5,"key":"Eb minor","credit":"Example source credit"})");
+
+        SliceLabProcessor p;
+        juce::String error;
+        CHECK (p.loadFile (file, error) && p.importCrateSample (folder, error), "receive into a new program");
+        CHECK (p.getCurrentProgramIndex() == 1 && p.getData().numSamples() == audio.getNumSamples()
+               && p.getData().sourceCredit == "Example source credit", "audio and source credit imported");
+        CHECK (std::abs (p.getTune().originalBpm - 98.5) < 0.001
+               && p.getTune().originalKey == makeKey (3, true), "the supplied BPM and key are used");
+        folder.getChildFile ("sample.json").replaceWithText (
+            R"json({"version":1,"title":"Washed drums (0:02-0:03)","bpm":98.5,"key":"Eb minor","credit":"Second selection credit"})json");
+        CHECK (p.importCrateSample (folder, error) && p.getNumLibraryPrograms() == 3 && p.getCurrentProgramIndex() == 2,
+               "a second Dig send adds and selects its own library program");
+        p.selectProgram (1);
+        CHECK (p.getData().sourceCredit == "Example source credit" && p.getData().numSamples() == audio.getNumSamples(),
+               "the earlier send remains available in the library");
+
+        juce::MemoryBlock state;
+        p.getStateInformation (state);
+        SliceLabProcessor restored;
+        restored.setStateInformation (state.getData(), (int) state.getSize());
+        CHECK (restored.getNumLibraryPrograms() == 3 && restored.getData().sourceCredit == "Example source credit",
+               "both sends and the selected program survive saving the set");
+        restored.selectProgram (2);
+        CHECK (restored.getData().sourceCredit == "Second selection credit"
+               && restored.getData().numSamples() == audio.getNumSamples(), "the second send keeps its own audio and credit");
+
+        const auto library = folder.getChildFile ("Dig.slicelib");
+        CHECK (p.saveLibraryToFile (library, error), "save the Dig programs as a reusable sample library");
+        SliceLabProcessor savedLibrary;
+        CHECK (savedLibrary.loadLibraryFromFile (library, error) == 3 && savedLibrary.getNumLibraryPrograms() == 3,
+               "the Dig programs can be loaded in another instance");
+        savedLibrary.selectProgram (2);
+        CHECK (savedLibrary.getData().sourceCredit == "Second selection credit"
+               && savedLibrary.getData().numSamples() == audio.getNumSamples(), "a saved Dig library carries the sample audio");
+        folder.deleteRecursively();
+    }
+
+    std::cout << "Shared edit history\n";
+    {
+        SliceLabProcessor p;
+        SampleData sample;
+        sample.audio = makeDrumLoop ({ 0, 11025 }, 22050);
+        const int samples = sample.numSamples();
+        p.addProgramFromAudio (std::move (sample), "Undo source");
+        p.setSemitones (5);
+        juce::String error;
+        p.sliceToNewTrack (error);
+        p.renameTrack (0, "Undo track");
+        p.editSequencer ([] (seq::Sequencer& s) { s.pattern().lanes[1].steps[4].on = true; });
+        {
+            const SliceLabProcessor::HistoryEdit gesture (p);
+            p.setSemitones (6);
+            p.setSemitones (7);
+            p.setSemitones (8);
+        }
+        p.undo();
+        CHECK (p.getTune().semitones == 5 && p.getSequencer().pattern().lanes[1].steps[4].on,
+               "one Undo removes the entire last drag");
+        p.undo();
+        CHECK (! p.getSequencer().pattern().lanes[1].steps[4].on && p.getTrack (0).name == "Undo track",
+               "Undo crosses from sample tuning to the most recent sequencer edit");
+        p.undo();
+        CHECK (p.getTrack (0).name != "Undo track" && p.getNumTracks() == 1, "Undo reverses the track rename next");
+        p.undo();
+        CHECK (p.getNumTracks() == 0 && p.getData().numSamples() == samples, "Undo removes the added track and retains its source");
+        p.redo();
+        CHECK (p.getNumTracks() == 1, "Redo restores the track");
+        p.setSemitones (2);
+        CHECK (! p.canRedo(), "a new edit clears redo");
+        p.undo();
+        CHECK (p.getTune().semitones == 5, "Undo restores the pitch setting");
+
+        const auto* before = p.apvts.getRawParameterValue ("master");
+        const float previousMaster = before->load();
+        auto* master = p.apvts.getParameter ("master");
+        auto* unrelated = p.apvts.getParameter ("bass_cutoff");
+        {
+            const SliceLabProcessor::HistoryEdit gesture (p);
+            master->setValueNotifyingHost (master->convertTo0to1 (-5.0f));
+        }
+        unrelated->setValueNotifyingHost (0.45f);
+        const float automation = unrelated->getValue();
+        p.undo();
+        CHECK (juce::approximatelyEqual (before->load(), previousMaster)
+               && juce::approximatelyEqual (unrelated->getValue(), automation),
+               "Undo reverses the touched parameter and keeps unrelated automation");
+    }
+
+    std::cout << "Recorded pattern quantization\n";
+    {
+        seq::Sequencer original;
+        CHECK (original.quantizeOn.load() && original.quantizeDivision.load() == 16, "default to Quantize On at 1/16");
+        constexpr double sr = 48000.0;
+        constexpr double firstBeat = 0.09, secondBeat = 0.18, lateBeat = 3.95;
+        original.applyRecordedHit ({ seq::LaneKind::drum, 0, 0, 0, false, firstBeat, 0, 0.32f });
+        original.applyRecordedHit ({ seq::LaneKind::drum, 0, 0, 0, false, secondBeat, 0, 0.79f });
+        original.applyRecordedHit ({ seq::LaneKind::drum, 0, 0, 0, false, lateBeat, 0, 0.51f });
+        original.pattern().lanes[2].steps[1].on = true;
+
+        seq::Sequencer restored;
+        restored.fromTree (original.toTree ([] (int v) { return v; }), [] (int v) { return v; });
+        CHECK (restored.quantizeOn.load() && restored.quantizeDivision.load() == 16, "save and restore Quantize state");
+        std::array<seq::Event, 8> events {};
+        for (const int division : { 0, 64, 32, 16, 8, 4, 0 })
+        {
+            restored.quantizeOn = division > 0;
+            if (division > 0) restored.quantizeDivision = division;
+            const int count = restored.process (7000, sr, 120.0, true, 0.0, events.data(), (int) events.size());
+            auto sampleAt = [division] (double beat)
+            {
+                if (division > 0)
+                {
+                    const double grid = 4.0 / division;
+                    beat = std::round (beat / grid) * grid;
+                }
+                return (int) std::lround (beat * 24000.0);
+            };
+            CHECK (count == 3 && std::abs (events[0].offset - sampleAt (firstBeat)) <= 1
+                   && std::abs (events[1].offset - sampleAt (secondBeat)) <= 1
+                   && std::abs (events[0].playedVelocity - 0.32f) < 0.001f
+                   && std::abs (events[1].playedVelocity - 0.79f) < 0.001f
+                   && events[2].playedVelocity < 0.0f && std::abs (events[2].offset - 6000) <= 1,
+                   "play the same take at grid " + std::to_string (division) + " with velocities and programmed step intact");
+        }
+
+        int count = restored.process (120, sr, 120.0, true, lateBeat - 0.001, events.data(), (int) events.size());
+        CHECK (count == 1 && std::abs (events[0].offset - 24) <= 1, "Quantize Off keeps the late hit before the loop");
+        restored.quantizeOn = true;
+        restored.quantizeDivision = 16;
+        count = restored.process (120, sr, 120.0, true, 4.0 - 0.0025, events.data(), (int) events.size());
+        CHECK (count == 2 && std::abs (events[0].offset - 60) <= 1
+               && std::abs (events[0].playedVelocity - 0.51f) < 0.001f,
+               "late hit snaps across the loop boundary alongside the next loop's first hit");
     }
 
     std::cout << "Regions / BPM\n";
@@ -344,9 +495,142 @@ int main()
         CHECK (out.getMagnitude (0, 512) == 0.0f, "one-shot slice finishes and voice frees");
 
         p.undo();
+        CHECK (p.getData().slices.size() == 4 && ! p.getData().slices[2].reverse, "undo the most recent pad setting before the chop");
+        p.undo();
         CHECK (p.getData().slices.size() == 1, "undo chop -> back to 1 slice");
         p.redo();
         CHECK (p.getData().slices.size() == 4, "redo chop");
+        p.redo();
+        CHECK (p.getData().slices[2].reverse, "redo the pad setting after the chop");
+
+        {
+            p.setSelectedSlice (1);
+            const auto original = p.getData();
+            std::unique_ptr<juce::AudioProcessorEditor> editor (p.createEditor());
+            auto buttonNamed = [] (auto&& self, juce::Component& parent, const juce::String& label) -> juce::Button*
+            {
+                for (auto* child : parent.getChildren())
+                {
+                    if (auto* button = dynamic_cast<juce::Button*> (child); button != nullptr && button->getButtonText() == label)
+                        return button;
+                    if (auto* button = self (self, *child, label)) return button;
+                }
+                return nullptr;
+            };
+            auto* undo = buttonNamed (buttonNamed, *editor, "Undo");
+            auto* redo = buttonNamed (buttonNamed, *editor, "Redo");
+            auto* process = buttonNamed (buttonNamed, *editor, "Process");
+            auto* crop = buttonNamed (buttonNamed, *editor, "Crop");
+            auto* applyCrop = buttonNamed (buttonNamed, *editor, "Apply crop");
+            auto* cancelCrop = buttonNamed (buttonNamed, *editor, "Cancel");
+            auto* wave = [&]() -> WaveformView*
+            {
+                for (auto* child : editor->getChildren())
+                    if (auto* waveform = dynamic_cast<WaveformView*> (child)) return waveform;
+                return nullptr;
+            }();
+            CHECK (undo && redo && process && crop && applyCrop && cancelCrop && wave,
+                   "the waveform, crop and edit history controls are present");
+            if (undo && redo && process && crop && applyCrop && cancelCrop && wave)
+            {
+                process->onClick();
+                editor->setSize (1000, 800);
+                CHECK (undo->isVisible() && redo->isVisible() && undo->getWidth() >= 48 && redo->getWidth() >= 48
+                       && editor->getLocalBounds().contains (undo->getBoundsInParent())
+                       && editor->getLocalBounds().contains (redo->getBoundsInParent())
+                       && ! undo->getBoundsInParent().intersects (redo->getBoundsInParent()),
+                       "Undo and Redo fit on the Process page at minimum window size");
+                const auto undoBounds = undo->getBounds();
+                const auto redoBounds = redo->getBounds();
+                auto* navigation = [&]() -> SegmentedControl*
+                {
+                    for (auto* child : editor->getChildren())
+                        if (auto* tabs = dynamic_cast<SegmentedControl*> (child)) return tabs;
+                    return nullptr;
+                }();
+                CHECK (navigation != nullptr && undoBounds.getY() >= navigation->getBottom()
+                       && undoBounds.getY() == redoBounds.getY(), "edit history sits directly below the top navigation");
+                if (navigation != nullptr)
+                {
+                    // Dig uses the same layout but opens an external helper, so keep the layout test local.
+                    for (const int page : { 0, 3, 4, 5, 6, 7, 8, 2 })
+                    {
+                        navigation->setSelected (page, true);
+                        CHECK (undo->isVisible() && redo->isVisible()
+                               && undo->getBounds() == undoBounds && redo->getBounds() == redoBounds,
+                               "Undo and Redo stay anchored on page " + std::to_string (page));
+                    }
+                }
+                auto dragMarker = [wave] (juce::Point<float> from, juce::Point<float> to)
+                {
+                    const auto mouse = juce::Desktop::getInstance().getMainMouseSource();
+                    const auto now = juce::Time::getCurrentTime();
+                    const juce::ModifierKeys mods (juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::commandModifier);
+                    wave->mouseDown ({ mouse, from, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, wave, wave, now, from, now, 1, false });
+                    wave->mouseDrag ({ mouse, to, mods, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, wave, wave, now, from, now, 1, true });
+                    wave->mouseUp ({ mouse, to, {}, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, wave, wave, now, from, now, 1, true });
+                };
+                wave->zoomToFit();
+                const auto width = (float) wave->getWidth();
+                const auto lineY = (float) (wave->getHeight() / 2);
+                dragMarker ({ 13.0f, 32.0f }, { width * 0.12f, 32.0f });
+                CHECK (p.getData().slices.front().start > 0 && p.getData().numSamples() == original.numSamples(),
+                       "dragging the first numbered tab moves its start from zero");
+                undo->onClick();
+                CHECK (p.getData().slices.front().start == 0, "one Undo restores the first slice marker");
+                const int shared = original.slices[1].start;
+                const auto sharedX = width * (float) shared / (float) original.numSamples();
+                dragMarker ({ sharedX, lineY }, { sharedX + width * 0.05f, lineY });
+                const bool movedShared = p.getData().slices[1].start > shared;
+                CHECK (movedShared && p.getData().slices[0].end == p.getData().slices[1].start,
+                       "dragging a linked line moves both sides of the boundary");
+                if (movedShared) undo->onClick();
+                CHECK (p.getData().slices[1].start == shared, "one Undo restores the linked line");
+
+                crop->onClick();
+                CHECK (wave->isCropMode() && applyCrop->isVisible() && ! applyCrop->isEnabled(),
+                       "Crop starts at the full sample and requires an adjustment before applying");
+                dragMarker ({ 15.0f, 32.0f }, { width * 0.10f, 32.0f });
+                CHECK (wave->getCropRange().getStart() > 0 && p.getData().numSamples() == original.numSamples(),
+                       "dragging the gold In tag previews an inward trim");
+                cancelCrop->onClick();
+                CHECK (! wave->isCropMode() && p.getData().numSamples() == original.numSamples(),
+                       "Cancel leaves the sample intact");
+
+                crop->onClick();
+                dragMarker ({ width - 1.0f, lineY }, { width * 0.93f, lineY });
+                CHECK (wave->getCropRange().getEnd() < original.numSamples(), "the Out marker drags inward from the right edge");
+                const int cropStart = original.slices.front().length() / 2;
+                wave->setCropEdge (true, cropStart);
+                const auto cropRange = wave->getCropRange();
+                applyCrop->onClick();
+                const int croppedLength = p.getData().numSamples();
+                CHECK (croppedLength == cropRange.getLength() && undo->isEnabled() && ! redo->isEnabled(),
+                       "applying both crop edges enables Undo immediately");
+                CHECK (p.getData().slices.size() == original.slices.size() && p.getData().slices.front().start == 0
+                       && p.getData().slices[1].start == shared - cropStart && p.getData().slices.back().end == croppedLength
+                       && std::equal (p.getData().audio.getReadPointer (0), p.getData().audio.getReadPointer (0) + croppedLength,
+                                      original.audio.getReadPointer (0, cropStart)),
+                       "crop keeps audio across slices and rebases the remaining chop boundaries");
+                undo->onClick();
+                const auto& restoredAudio = p.getData().audio;
+                const auto& restoredSlices = p.getData().slices;
+                const bool restoredBoundaries = std::equal (restoredSlices.begin(), restoredSlices.end(),
+                                                            original.slices.begin(), original.slices.end(),
+                    [] (const Slice& a, const Slice& b)
+                    {
+                        return a.start == b.start && a.end == b.end && a.reverse == b.reverse
+                            && a.muteGroup == b.muteGroup && juce::approximatelyEqual (a.tuneSemis, b.tuneSemis);
+                    });
+                CHECK (p.getData().numSamples() == original.numSamples() && restoredBoundaries
+                       && std::equal (restoredAudio.getReadPointer (0), restoredAudio.getReadPointer (0) + restoredAudio.getNumSamples(),
+                                      original.audio.getReadPointer (0))
+                       && redo->isEnabled(), "Undo restores the waveform and slices after cropping");
+                redo->onClick();
+                CHECK (p.getData().numSamples() == croppedLength, "Redo reapplies the crop");
+                undo->onClick();
+            }
+        }
 
         juce::MemoryBlock state;
         p.getStateInformation (state);
@@ -1542,6 +1826,15 @@ int main()
             const int len = p.getRecLength();
             CHECK (std::abs (len - 121 * 512) < 1024, "take length matches what came in (" + std::to_string (len) + ")");
             CHECK (p.getRecMarks().size() == 2, "Add slice and a key both dropped a slice mark");
+            const auto marks = p.getRecMarks();
+            p.discardRecording();
+            p.undo();
+            CHECK (p.getRecState() == SliceLabProcessor::RecState::done && p.getRecLength() == len
+                   && p.getRecMarks() == marks, "Undo restores a discarded sampler take and its marks");
+            p.redo();
+            CHECK (p.getRecState() == SliceLabProcessor::RecState::idle && p.getRecLength() == 0,
+                   "Redo discards the sampler take again");
+            p.undo();
             const int idx = p.keepRecording ("Take");
             CHECK (idx == 0 && p.getData().numSamples() == len && p.getData().slices.size() == 3,
                    "Keep fills the empty program with the take, in 3 slices");
@@ -2879,6 +3172,11 @@ int main()
             const int snaresBefore = hitsOf (p, DrumSynth::snare);
             run (p, (int) std::lround (16.0 * stepLen / 512.0) + 1, nullptr);
             CHECK (hitsOf (p, DrumSynth::snare) == snaresBefore + 1, "and plays back from the pattern");
+            p.undo();
+            CHECK (seq::partsOf (sq.patterns[0]).empty(), "Undo removes the entire recorded pattern take");
+            p.redo();
+            CHECK (sq.patterns[0].lanes[(size_t) sdLane].steps[4].on
+                   && sq.patterns[0].lanes[(size_t) bdLane].steps[0].on, "Redo restores the recorded pattern take");
 
             // the next take goes into the next empty pattern, as long as asked
             sq.takeBars = 16;

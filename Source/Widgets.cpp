@@ -402,6 +402,7 @@ void Dial::mouseDown (const juce::MouseEvent&)
 void Dial::mouseDrag (const juce::MouseEvent& e)
 {
     if (! isEnabled()) return;
+    if (! dragging && onGestureStart) onGestureStart();
     dragging = true;
     // a full turn of one side is ~180 px of travel; Shift moves one step per 6 px
     const double stepsPerSide = step > 0.0 ? juce::jmax (maxValue - home, home - minValue) / step : 100.0;
@@ -416,6 +417,7 @@ void Dial::mouseDrag (const juce::MouseEvent& e)
 
 void Dial::mouseUp (const juce::MouseEvent&)
 {
+    if (dragging && onGestureEnd) onGestureEnd();
     dragging = false;
     repaint();
 }

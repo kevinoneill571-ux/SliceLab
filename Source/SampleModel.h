@@ -63,7 +63,8 @@ struct SampleData
     juce::AudioBuffer<float> audio;
     double sampleRate = 44100.0;
     std::vector<Slice> slices;
-    juce::String name;
+    juce::String name, sourceCredit;
+    mutable juce::var historyAudio; // immutable audio shared by the session undo entries
 
     int numSamples() const noexcept { return audio.getNumSamples(); }
     bool hasAudio() const noexcept   { return audio.getNumSamples() > 0; }
@@ -133,6 +134,10 @@ std::vector<Slice> slicesFromBoundaries (std::vector<int> boundaries, int numSam
 
 /** Remaps slice positions after the range [a, b) was replaced by `newLength` samples. */
 void remapSlicesForRangeEdit (std::vector<Slice>& slices, int a, int b, int newLength, int newTotalLength);
+
+/** Moves one slice edge, optionally moving the neighbouring edge at a shared boundary. */
+std::vector<Slice> movedSliceBoundary (const SampleData& sample, std::vector<Slice> slices, int index,
+                                       bool isStart, int position, bool linkSlices, bool snapZero);
 
 /** Moves a position to the nearest zero crossing (on the mono sum) within +-searchRadius. */
 int nearestZeroCrossing (const juce::AudioBuffer<float>& audio, int position, int searchRadius = 2048);

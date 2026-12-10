@@ -4,6 +4,7 @@
 #include <array>
 #include <atomic>
 #include <functional>
+#include <span>
 #include <vector>
 
 /** SliceLab's step sequencer (the RD-8's, extended): 16 patterns of up to 256 steps (16 bars of 16ths). Each
@@ -21,6 +22,15 @@
     sequencer's own Play button runs it at the host tempo. */
 namespace seq
 {
+    struct StepHit
+    {
+        int step = 0;
+        double phase = 0.0;      // played position within the displayed sequencer step
+        double holdBeats = 0.0;  // bass; zero uses the normal step gate
+        float velocity = 1.0f;
+        uint8_t note = 36;
+    };
+
     struct Step
     {
         bool on = false, prob = false, flam = false;
@@ -51,10 +61,15 @@ namespace seq
         int length = 0;              // 0 = the pattern's length
         bool mute = false, solo = false;
         std::array<Step, kMaxSteps> steps {};
+        std::vector<StepHit> hits;     // ordered by step, retaining the notes within each step
+
+        std::span<const StepHit> hitsAt (int step) const noexcept;
+        std::span<StepHit> hitsAt (int step) noexcept;
+        size_t addHit (StepHit hit);
 
         bool isSound() const noexcept { return kind != LaneKind::accent; }
         int lengthIn (int patternLength) const noexcept { return length > 0 ? length : patternLength; }
-        void clear() noexcept { steps.fill (Step{}); }
+        void clear() noexcept { steps.fill (Step{}); hits.clear(); }
     };
 
     enum StepSize { eighth = 0, eighthTriplet, sixteenth, sixteenthTriplet, thirtySecond, numStepSizes };
@@ -147,6 +162,7 @@ namespace seq
         bool off = false;            // bass note-off
         double beat = 0.0;           // beats from the take's start when it was played
         int pattern = 0;             // the pattern the take records into
+        float velocity = 1.0f;
     };
 
     /** A metronome click in the block being played. */
@@ -166,6 +182,7 @@ namespace seq
         float level = 1.0f;          // 1 = full, lower for flam grace hits
         int lengthSamples = 0;       // for chops, pads and bass notes: when to let go
         int note = 0;                // bass
+        float playedVelocity = -1.0f; // negative for a programmed step
     };
 
     /** The patterns and the engine that plays them. */
@@ -195,6 +212,9 @@ namespace seq
         /** Rec settings (saved): count-in bars (1, 2 or 4), take length in bars (1, 2, 4, 8 or 16),
             and whether the click plays while recording (it always plays during the count-in). */
         std::atomic<int> countInBars { 1 }, takeBars { 4 };   // defaults: 1 bar in, 4-bar takes
+        // Playback quantization for recorded hits. Their stored positions remain editable.
+        std::atomic<bool> quantizeOn { true };
+        std::atomic<int> quantizeDivision { 16 };
         std::atomic<bool> clickWhileRecording { true };   // on unless you turn it off
 
         /** Message thread: starts a take into pattern `index` (made ready by the caller). From a stop
@@ -210,7 +230,7 @@ namespace seq
         int countInBeatsLeft() const noexcept;
         /** Audio thread: may a hit played at `beat` go into the take? (a hit just before the first
             step, within half a step, lands on it) */
-        bool takeAccepts (double beat) const noexcept;
+        bool takeAccepts (double beat, int quantize = 16) const noexcept;
         /** Audio thread: where the take's first step is (beats), to make a hit's beat relative to it. */
         double takeOrigin() const noexcept { return takeStart.load() - takeShift.load(); }   // in Live's beats
         int takePattern() const noexcept { return takePat.load (std::memory_order_relaxed); }
@@ -234,7 +254,7 @@ namespace seq
             cleared, other lanes removed) and removes that instrument's blocks of it from the song. */
         void deletePart (int index, RowKind kind, int trackUid);
 
-        /** Writes a recorded hit into the pattern on screen (quantised to its nearest step). */
+        /** Writes a recorded hit into its take pattern at its played position. */
         void applyRecordedHit (const RecordedHit&);
 
         Pattern& pattern() noexcept { return patterns[(size_t) juce::jlimit (0, kNumPatterns - 1, current.load())]; }
@@ -295,7 +315,7 @@ namespace seq
         std::array<Click, 32> clicks {};
         int numClicks = 0;
         double blockStart = 0.0, blockBeatsPerSample = 0.0;
-        struct HeldNote { int note = -1; int step = 0; double beat = 0.0; };
+        struct HeldNote { int note = -1; int pattern = -1; int step = 0; size_t hit = 0; double beat = 0.0; };
         HeldNote held;
         std::atomic<bool> internalPlay { false }, restartRequested { false }, paused { false };
         std::atomic<int> pausedPattern { -1 }, pausedStep { -1 };

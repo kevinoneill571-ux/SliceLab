@@ -36,6 +36,14 @@ TuneStrip::TuneStrip (SliceLabProcessor& p) : proc (p)
     tempoDial.onChange = [this] { proc.setTargetBpm (tempoDial.getValue()); repaint(); };
     addAndMakeVisible (tempoDial);
 
+    for (auto* dial : { &pitchDial, &tempoDial })
+    {
+        dial->onGestureStart = [this] { proc.beginHistoryEdit(); };
+        dial->onGestureEnd = [this] { proc.endHistoryEdit(); };
+    }
+    bpm.onGestureStart = [this] { proc.beginHistoryEdit(); };
+    bpm.onGestureEnd = [this] { proc.endHistoryEdit(); };
+
     makePill (preserve, "On: tempo changes keep the key.\nOff: faster plays higher and slower plays lower, like a record.");
     preserve.onClick = [this] { proc.setPreserveKey (preserve.getToggleState()); repaint(); };
     addAndMakeVisible (preserve);

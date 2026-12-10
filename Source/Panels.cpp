@@ -6,7 +6,6 @@ using namespace slicelab;
 
 namespace
 {
-    constexpr int kMinSliceLen = 64;
     const ChopMode kSegmentModes[] = { ChopMode::manual, ChopMode::threshold, ChopMode::regions, ChopMode::bpm };
     const double kDivisions[] = { 4.0, 2.0, 1.0, 0.5, 0.25 };
 
@@ -33,33 +32,6 @@ namespace
     }
 }
 
-namespace
-{
-    /** Moves the start or end of slice i (shared points with the neighbour move too when linked). */
-    std::vector<Slice> movedBoundary (const SampleData& d, std::vector<Slice> sl, int i, bool isStart, int v, bool linkSlices, bool snapZero)
-    {
-        auto& s = sl[(size_t) i];
-        const int n = d.numSamples();
-        if (snapZero) v = nearestZeroCrossing (d.audio, v, 256);
-
-        if (isStart)
-        {
-            const bool linked = linkSlices && i > 0 && sl[(size_t) i - 1].end == s.start;
-            const int lower = i > 0 ? sl[(size_t) i - 1].start + kMinSliceLen : 0;
-            s.start = juce::jlimit (lower, juce::jmax (lower, s.end - kMinSliceLen), v);
-            if (linked) sl[(size_t) i - 1].end = s.start;
-        }
-        else
-        {
-            const bool linked = linkSlices && i + 1 < (int) sl.size() && sl[(size_t) i + 1].start == s.end;
-            const int upper = linked ? sl[(size_t) i + 1].end - kMinSliceLen : n;
-            s.end = juce::jlimit (s.start + kMinSliceLen, juce::jmax (s.start + kMinSliceLen, upper), v);
-            if (linked) sl[(size_t) i + 1].start = s.end;
-        }
-        return sl;
-    }
-}
-
 //==============================================================================
 // CHOP
 //==============================================================================
@@ -74,11 +46,11 @@ ChopPanel::ChopPanel (SliceLabProcessor& p, WaveformView& w) : proc (p), wave (w
 
     start.onGestureStart = end.onGestureStart = [this]
     {
-        proc.pushUndoSnapshot();
+        proc.beginHistoryEdit();
         gestureOriginal = proc.getData().slices;
         inGesture = true;
     };
-    start.onGestureEnd = end.onGestureEnd = [this] { inGesture = false; };
+    start.onGestureEnd = end.onGestureEnd = [this] { inGesture = false; proc.endHistoryEdit(); };
     start.onChange = [this] { setBoundary (true, (int) start.getValue()); };
     end.onChange   = [this] { setBoundary (false, (int) end.getValue()); };
     cue.onChange   = [this] { wave.setCue ((int) cue.getValue()); };
@@ -210,7 +182,7 @@ void ChopPanel::setBoundary (bool isStart, int v)
     const int i = proc.getSelectedSlice();
     if (i < 0 || i >= (int) d.slices.size()) return;
 
-    const auto sl = movedBoundary (d, inGesture ? gestureOriginal : d.slices, i, isStart, v, wave.linkSlices, wave.snapEnabled);
+    const auto sl = movedSliceBoundary (d, inGesture ? gestureOriginal : d.slices, i, isStart, v, wave.linkSlices, wave.snapEnabled);
     if (inGesture) proc.setSlicesLive (sl);
     else proc.applyEdit ([sl] (SampleData& dd) { dd.slices = sl; });
 }
@@ -280,11 +252,11 @@ TrimPanel::TrimPanel (SliceLabProcessor& p, WaveformView& w) : proc (p), wave (w
     }
     start.onGestureStart = end.onGestureStart = [this]
     {
-        proc.pushUndoSnapshot();
+        proc.beginHistoryEdit();
         gestureOriginal = proc.getData().slices;
         inGesture = true;
     };
-    start.onGestureEnd = end.onGestureEnd = [this] { inGesture = false; };
+    start.onGestureEnd = end.onGestureEnd = [this] { inGesture = false; proc.endHistoryEdit(); };
     start.onChange = [this] { setBoundary (true, (int) start.getValue()); };
     end.onChange   = [this] { setBoundary (false, (int) end.getValue()); };
 
@@ -339,7 +311,7 @@ void TrimPanel::setBoundary (bool isStart, int v)
     const auto& d = proc.getData();
     const int i = proc.getSelectedSlice();
     if (i < 0 || i >= (int) d.slices.size()) return;
-    const auto sl = movedBoundary (d, inGesture ? gestureOriginal : d.slices, i, isStart, v, wave.linkSlices, wave.snapEnabled);
+    const auto sl = movedSliceBoundary (d, inGesture ? gestureOriginal : d.slices, i, isStart, v, wave.linkSlices, wave.snapEnabled);
     if (inGesture) proc.setSlicesLive (sl);
     else proc.applyEdit ([sl] (SampleData& dd) { dd.slices = sl; });
 }
@@ -645,9 +617,9 @@ ProcessPanel::ProcessPanel (SliceLabProcessor& p, WaveformView& w) : proc (p), w
     fadeIn.onClick    = [this] { run ("Faded in",   [] (SampleData& d, int a, int b) { ops::fadeIn (d, a, b); }, false); };
     fadeOut.onClick   = [this] { run ("Faded out",  [] (SampleData& d, int a, int b) { ops::fadeOut (d, a, b); }, false); };
     silence.onClick   = [this] { run ("Silenced",   [] (SampleData& d, int a, int b) { ops::silence (d, a, b); }, false); };
-    crop.onClick      = [this] { run ("Cropped",    [] (SampleData& d, int a, int b) { ops::crop (d, a, b); }, true); };
+    crop.onClick      = [this] { startCrop(); };
     discard.onClick   = [this] { run ("Discarded",  [] (SampleData& d, int a, int b) { ops::discard (d, a, b); }, true); };
-    crop.setTooltip ("Keep only the target and throw away the rest");
+    crop.setTooltip ("Trim the whole sample from either edge");
     discard.setTooltip ("Delete the target from the sample");
 
     tool.setChoices ({ "Time stretch", "Pitch shift", "Gain change", "Bit reduce", "Flip to mono",
@@ -690,7 +662,92 @@ ProcessPanel::ProcessPanel (SliceLabProcessor& p, WaveformView& w) : proc (p), w
                                 (juce::Component*) &gainDb, (juce::Component*) &bits, (juce::Component*) &monoSource,
                                 (juce::Component*) &fadeDir, (juce::Component*) &fadeCurve })
         addChildComponent (c);
+    addChildComponent (cropIn);
+    addChildComponent (cropOut);
+    addChildComponent (cropApply);
+    addChildComponent (cropCancel);
+    cropApply.getProperties().set ("primary", true);
+    cropApply.onClick = [this] { applyCrop(); };
+    cropCancel.onClick = [this] { cancelCrop(); };
+
+    for (auto* edge : { &cropIn, &cropOut })
+    {
+        edge->setTooltip ("Double-click to enter a time in seconds");
+        edge->textFromValue = [this] (double v) { return juce::String (v / proc.getData().sampleRate, 3); };
+        edge->valueFromText = [this] (const juce::String& time) { return time.getDoubleValue() * proc.getData().sampleRate; };
+    }
+    cropIn.onChange = [this] { wave.setCropEdge (true, (int) cropIn.getValue()); };
+    cropOut.onChange = [this] { wave.setCropEdge (false, (int) cropOut.getValue()); };
+    wave.onCropChanged = [this]
+    {
+        if (! wave.isCropMode())
+        {
+            showCropControls (false);
+            return;
+        }
+
+        const auto range = wave.getCropRange();
+        cropIn.setValue (range.getStart());
+        cropOut.setValue (range.getEnd());
+        cropApply.setEnabled (range.getLength() < proc.getData().numSamples());
+    };
     toolChanged();
+}
+
+void ProcessPanel::visibilityChanged()
+{
+    if (! isVisible()) cancelCrop();
+}
+
+void ProcessPanel::showCropControls (bool enabled)
+{
+    for (auto* child : getChildren())
+        child->setVisible (! enabled);
+    for (juce::Component* child : { (juce::Component*) &cropIn, (juce::Component*) &cropOut,
+                                    (juce::Component*) &cropApply, (juce::Component*) &cropCancel })
+        child->setVisible (enabled);
+
+    if (! enabled) toolChanged();
+    resized();
+    repaint();
+}
+
+void ProcessPanel::startCrop()
+{
+    const auto& data = proc.getData();
+    if (! data.hasAudio())
+    {
+        if (onStatus) onStatus ("Load a sample first", true);
+        return;
+    }
+
+    for (auto* edge : { &cropIn, &cropOut })
+    {
+        edge->setRange (0, data.numSamples(), 1);
+        edge->setWheelStep (data.sampleRate * 0.01);
+    }
+    wave.setCropMode (true);
+    showCropControls (true);
+}
+
+bool ProcessPanel::cancelCrop()
+{
+    if (! wave.isCropMode()) return false;
+    wave.setCropMode (false);
+    return true;
+}
+
+void ProcessPanel::applyCrop()
+{
+    if (! wave.isCropMode() || ! cropApply.isEnabled()) return;
+    const auto range = wave.getCropRange();
+    cancelCrop();
+    proc.applyEdit ([range] (SampleData& data) { ops::crop (data, range.getStart(), range.getEnd()); }, true);
+    wave.clearRange();
+    wave.setCue (0);
+    wave.audioChanged();
+    wave.zoomToFit();
+    if (onStatus) onStatus ("Cropped", false);
 }
 
 void ProcessPanel::toolChanged()
@@ -846,12 +903,32 @@ void ProcessPanel::paint (juce::Graphics& g)
 {
     g.setFont (theme::font (13.0f));
     g.setColour (theme::textDim);
+    if (wave.isCropMode())
+    {
+        g.drawFittedText ("Drag the gold In and Out markers, or double-click a time to type it. Apply crop keeps the audio between them.",
+                          hintArea, juce::Justification::centredLeft, 2);
+        return;
+    }
     g.drawFittedText ((int) tool.getValue() == monoTool ? hint + ". Works on the whole sample." : hint + ".  Range: shift-drag the waveform.", hintArea, juce::Justification::centredRight, 2);
 }
 
 void ProcessPanel::resized()
 {
     auto r = getLocalBounds().reduced (10, 6);
+    if (wave.isCropMode())
+    {
+        auto controls = r.removeFromTop (r.getHeight() / 2);
+        cropIn.setBounds (controls.removeFromLeft (126));
+        controls.removeFromLeft (10);
+        cropOut.setBounds (controls.removeFromLeft (126));
+        controls.removeFromLeft (14);
+        cropApply.setBounds (controls.removeFromLeft (112).reduced (0, 6));
+        controls.removeFromLeft (8);
+        cropCancel.setBounds (controls.removeFromLeft (84).reduced (0, 6));
+        hintArea = r;
+        return;
+    }
+
     auto row1 = r.removeFromTop (r.getHeight() / 2).reduced (0, 8);
     auto row2 = r.reduced (0, 4);
 

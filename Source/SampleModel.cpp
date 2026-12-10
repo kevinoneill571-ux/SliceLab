@@ -62,6 +62,45 @@ void remapSlicesForRangeEdit (std::vector<Slice>& slices, int a, int b, int newL
     sanitiseSlices (slices, newTotalLength);
 }
 
+std::vector<Slice> movedSliceBoundary (const SampleData& sample, std::vector<Slice> slices, int index,
+                                       bool isStart, int position, bool linkSlices, bool snapZero)
+{
+    if (index < 0 || index >= (int) slices.size()) return slices;
+    constexpr int minSliceLength = 64;
+    const int length = sample.numSamples();
+    if (snapZero && position > 0 && position < length)
+        position = nearestZeroCrossing (sample.audio, position, 256);
+    auto& slice = slices[(size_t) index];
+    const int minimum = juce::jmin (minSliceLength, slice.length());
+
+    if (isStart)
+    {
+        int lower = 0, upper = slice.end - minimum;
+        auto* previous = index > 0 ? &slices[(size_t) index - 1] : nullptr;
+        const bool linked = previous != nullptr && linkSlices && previous->end == slice.start;
+        if (previous != nullptr)
+        {
+            const int gap = linked ? juce::jmin (minSliceLength, previous->length()) : 1;
+            lower = juce::jmin (slice.start, previous->start + gap);
+        }
+        if (index + 1 < (int) slices.size())
+            upper = juce::jmin (upper, juce::jmax (slice.start, slices[(size_t) index + 1].start - 1));
+        slice.start = juce::jlimit (lower, upper, position);
+        if (linked) previous->end = slice.start;
+    }
+    else
+    {
+        const bool linked = linkSlices && index + 1 < (int) slices.size()
+                            && slices[(size_t) index + 1].start == slice.end;
+        const int upper = linked ? slices[(size_t) index + 1].end - juce::jmin (minSliceLength, slices[(size_t) index + 1].length())
+                                 : length;
+        slice.end = juce::jlimit (slice.start + minimum, upper, position);
+        if (linked) slices[(size_t) index + 1].start = slice.end;
+    }
+
+    return slices;
+}
+
 int nearestZeroCrossing (const juce::AudioBuffer<float>& audio, int position, int searchRadius)
 {
     const int n = audio.getNumSamples();

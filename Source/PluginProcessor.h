@@ -70,6 +70,7 @@ public:
     int getDataVersion() const noexcept { return dataVersion.load(); }
 
     bool loadFile (const juce::File& file, juce::String& error);
+    bool importCrateSample (const juce::File& folder, juce::String& error);
 
     /** e.g. "*.wav;*.aiff;*.flac;*.mp3;*.m4a..." - every format this Mac can decode. */
     juce::String getAudioWildcard() const { return formatManager.getWildcardForAllFormats(); }
@@ -81,18 +82,31 @@ public:
     /** Runs an edit on a copy of the sample, pushes undo, then swaps it in. */
     void applyEdit (const std::function<void (slicelab::SampleData&)>& edit, bool killVoices = false);
 
-    /** Tweaks a slice's playback parameters in place (not part of undo). */
+    /** Tweaks a slice's playback parameters in place. */
     void setSliceParams (int index, const std::function<void (slicelab::Slice&)>& fn);
 
-    /** For live gestures (dragging slice points): push undo once, then update live. */
-    void pushUndoSnapshot();
+    // A transaction may contain several edits. Nested operations belong to the outer action.
+    void beginHistoryEdit();
+    void endHistoryEdit();
+    void finishHistoryEdit();
+    struct HistoryEdit
+    {
+        explicit HistoryEdit (SliceLabProcessor& p) : processor (p) { processor.beginHistoryEdit(); }
+        ~HistoryEdit() { processor.endHistoryEdit(); }
+        HistoryEdit (const HistoryEdit&) = delete;
+        HistoryEdit& operator= (const HistoryEdit&) = delete;
+    private:
+        SliceLabProcessor& processor;
+    };
+
+    /** Updates a live drag inside its history transaction. */
     void setSlicesLive (const std::vector<slicelab::Slice>& slices);
 
     /** Changes whenever the audio buffer may have changed (not on slice tweaks). */
     int getAudioRevision() const noexcept { return audioRevision.load(); }
 
-    bool canUndo() const noexcept { return ! undoStack.empty(); }
-    bool canRedo() const noexcept { return ! redoStack.empty(); }
+    bool canUndo() const noexcept { return ! undoHistory.empty(); }
+    bool canRedo() const noexcept { return ! redoHistory.empty(); }
     void undo();
     void redo();
 
@@ -183,7 +197,7 @@ public:
 
     //==============================================================================
     // Sample library (like MPC programs). Each program is one sample with its own chops,
-    // pad settings, key / tempo / pitch, chop settings and undo history. The program on
+    // pad settings, key / tempo / pitch, and chop settings. The program on
     // screen is the sample editor: it's what the pads show and what MIDI plays (on channels
     // no track uses). Switching is instant; notes still sounding from the old program ring out.
 
@@ -354,7 +368,7 @@ public:
     static constexpr int kSeqChannel = 17;
     const seq::Sequencer& getSequencer() const noexcept { return sequencer; }
     seq::Sequencer& getSequencerUnlocked() noexcept { return sequencer; }   // atomics only (transport, groove)
-    void editSequencer (const std::function<void (seq::Sequencer&)>& fn);
+    void editSequencer (const std::function<void (seq::Sequencer&)>& fn, bool recordHistory = true);
     int getSequencerVersion() const noexcept { return seqVersion.load(); }
     /** Writes what Rec caught into the pattern (the processor's timer does this every 20 ms). */
     void drainRecordedHits();
@@ -469,9 +483,7 @@ private:
         std::unique_ptr<juce::AudioBuffer<float>> rendered;
         double renderedRatio = 1.0;
         bool renderStale = false;               // tune changed while its render was still running
-        std::deque<slicelab::SampleData> undo, redo;
         int selectedSlice = 0;
-        uint64_t lastUsed = 0;
         juce::MemoryBlock encoded;              // compressed audio cache for saving
     };
 
@@ -489,22 +501,23 @@ private:
     const juce::AudioBuffer<float>* voiceAudio (const Voice&) const noexcept;
     void timerCallback() override;
     void switchProgram (int index);
-    void trimLibraryUndo();
     void clearCurrentProgram();
     juce::ValueTree programToTree (const juce::String& name, const slicelab::SampleData&, const Tune&,
-                                   const slicelab::ChopSettings&, int selected, juce::MemoryBlock* audioCache) const;
+                                   const slicelab::ChopSettings&, int selected, juce::MemoryBlock* audioCache, bool history = false) const;
     std::unique_ptr<ProgramSlot> programFromTree (const juce::ValueTree&);
     static juce::ValueTree tuneToTree (const Tune&);
     static Tune tuneFromTree (const juce::ValueTree&);
     static juce::ValueTree chopToTree (const slicelab::ChopSettings&);
     static slicelab::ChopSettings chopFromTree (const juce::ValueTree&);
     void requestRender (bool audioChanged);
-    void installSample (slicelab::SampleData&& d, const juce::String& programName);
+    bool readSampleFile (const juce::File&, slicelab::SampleData&, juce::String& error);
+    void installSample (slicelab::SampleData&& d, const juce::String& programName,
+                        double sourceBpm = 0.0, slicelab::KeyId sourceKey = -1);
     void recordBlock (const float* l, const float* r, int n);
     void analyseSample (const juce::String& fileName);
     void publish (slicelab::SampleData&& newData, bool killVoices);
     void addTrack (std::unique_ptr<slicelab::Track>);
-    juce::ValueTree trackToTree (const slicelab::Track&) const;
+    juce::ValueTree trackToTree (const slicelab::Track&, bool history = false) const;
     std::unique_ptr<slicelab::Track> trackFromTree (const juce::ValueTree&);
     bool decodeAudio (const juce::MemoryBlock&, slicelab::SampleData&);
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
@@ -514,16 +527,25 @@ private:
     std::vector<std::unique_ptr<ProgramSlot>> library;   // changed under dataLock (voices read old programs)
     int currentProgram = 0;
     int programSwitches = 0;
-    uint64_t programClock = 0;
     std::atomic<int> pendingProgramChange { -1 };        // MIDI program change, applied on the message thread
-    static constexpr size_t kLibraryUndoBudgetBytes = (size_t) 768 * 1024 * 1024;
     juce::SpinLock dataLock;
     std::atomic<int> dataVersion { 0 };
     std::atomic<int> audioRevision { 0 };
     std::atomic<bool> killAllVoices { false };
     int nextTrackUid = 1;
 
-    std::deque<slicelab::SampleData> undoStack, redoStack;
+    struct HistoryEntry { juce::ValueTree before, after; int takeId = 0; };
+    std::deque<HistoryEntry> undoHistory, redoHistory;
+    juce::ValueTree historyStart, takeHistoryStart;
+    int takeHistoryId = 0;
+    mutable juce::var capturedTakeAudio;
+    int historyDepth = 0;
+    bool restoringHistory = false;
+    juce::ValueTree makeStateTree (bool history);
+    void restoreStateTree (const juce::ValueTree&, bool history);
+    void applyHistoryState (const juce::ValueTree& target, const juce::ValueTree& counterpart);
+    void trimHistory();
+    bool readTreeAudio (const juce::var&, slicelab::SampleData&);
     static constexpr size_t kUndoLimit = 16;
 
     std::array<Voice, kMaxVoices> voices;
@@ -531,6 +553,8 @@ private:
     double hostRate = 44100.0;
     std::atomic<int> rootNote { 36 };
     std::atomic<bool> learningLowKey { false };
+    std::atomic<int> learnedPreviousRoot { -1 };
+    void addLearnedRootToHistory();
     int selectedSlice = 0;
 
     juce::AbstractFifo uiFifo { 256 };
@@ -562,7 +586,7 @@ private:
     std::atomic<double> ownTempo { 120.0 };
     void fireSequencerEvent (const seq::Event&);
     /** Rec: queues a hit for the message thread to write into the pattern (audio thread). */
-    void recordHit (seq::LaneKind, int index, int trackUid, int note = 0, bool off = false);
+    void recordHit (seq::LaneKind, int index, int trackUid, int note = 0, bool off = false, float velocity = 1.0f);
     static constexpr int kBassSource = -50;                // pendingOffs for sequencer bass notes
     juce::AbstractFifo recFifo { 512 };
     std::array<seq::RecordedHit, 512> recHits;
@@ -576,6 +600,7 @@ private:
 
     // sampler (written by the audio thread while recording; the take buffer is only resized when idle)
     juce::AudioBuffer<float> recBuffer;
+    juce::SpinLock recBufferLock;
     std::atomic<int> recState { 0 }, recLength { 0 }, markRequests { 0 }, numMarks { 0 };
     std::atomic<bool> startRequested { false }, stopRequested { false };
     std::array<std::atomic<int>, 128> recMarks {};

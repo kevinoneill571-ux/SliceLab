@@ -10,6 +10,7 @@
 #include "SamplerView.h"
 #include "BassView.h"
 #include "DrumView.h"
+#include "DigPage.h"
 #include "ExportPanel.h"
 #include "GridView.h"
 #include "PatternsView.h"
@@ -52,20 +53,29 @@ private:
     static juce::StringArray pathsFromText (const juce::String& text);
     void setDragHover (bool);
     void openFileChooser();
+    void showCrateDiggerMenu();
+    void receiveCrateSample (bool armIfEmpty);
+    void loadDigSample (const juce::File&);
+    void chopToPads();
     void showTab (Tab);
     void setStatus (const juce::String&, bool isError = false);
+    void refreshHistoryButtons();
+    void applyHistoryEdit (bool redo);
     void refreshAll();
     void setViewMode (int mode);
-    bool tracksMode() const noexcept { return proc.viewMode == 1; }
-    bool samplerMode() const noexcept { return proc.viewMode == 2; }
-    bool editMode() const noexcept { return proc.viewMode == 0; }
-    bool bassMode() const noexcept { return proc.viewMode == SliceLabProcessor::kBassPage; }
-    bool drumMode() const noexcept { return proc.viewMode == SliceLabProcessor::kDrumPage; }
-    bool seqMode() const noexcept { return proc.viewMode == SliceLabProcessor::kSeqPage; }
-    bool gridMode() const noexcept { return proc.viewMode == SliceLabProcessor::kGridPage; }
-    bool patternsMode() const noexcept { return proc.viewMode == SliceLabProcessor::kPatternsPage; }
+    static constexpr int kDigPage = 8;   // editor-only; the saved page stays where it was
+    bool showingDig = false;
+    int page() const noexcept { return showingDig ? kDigPage : proc.viewMode.load(); }
+    bool tracksMode() const noexcept { return page() == 1; }
+    bool samplerMode() const noexcept { return page() == 2; }
+    bool editMode() const noexcept { return page() == 0; }
+    bool bassMode() const noexcept { return page() == SliceLabProcessor::kBassPage; }
+    bool drumMode() const noexcept { return page() == SliceLabProcessor::kDrumPage; }
+    bool seqMode() const noexcept { return page() == SliceLabProcessor::kSeqPage; }
+    bool gridMode() const noexcept { return page() == SliceLabProcessor::kGridPage; }
+    bool patternsMode() const noexcept { return page() == SliceLabProcessor::kPatternsPage; }
     /** Pages that fill the window (no pads on screen). */
-    bool fullPage() const noexcept { return bassMode() || drumMode() || seqMode() || gridMode() || patternsMode(); }
+    bool fullPage() const noexcept { return showingDig || bassMode() || drumMode() || seqMode() || gridMode() || patternsMode(); }
     void gotoTrack (int index);
     void gotoProgram (int index);
     void programChanged();
@@ -81,10 +91,10 @@ private:
     juce::TooltipWindow tooltips { this, 700 };
 
     // header
-    SegmentedControl viewSwitch { { "Sampler", "Edit", "Tracks", "Bass", "Drums", "Sequencer", "Patterns", "Grid" } };
+    SegmentedControl viewSwitch { { "Sampler", "Dig", "Edit", "Tracks", "Bass", "Drums", "Sequencer", "Patterns", "Grid" } };
     /** The page (proc.viewMode) each button of viewSwitch shows, left to right. The page numbers
         are saved with the set, so they keep their old values whatever order the buttons are in. */
-    static constexpr int pageOfButton[] = { 2, 0, 1, 3, 4, 5, 7, 6 };
+    static constexpr int pageOfButton[] = { 2, kDigPage, 0, 1, 3, 4, 5, 7, 6 };
     static constexpr int numPageButtons = (int) std::size (pageOfButton);
     SampleBox sampleBox;
     juce::TextButton prevArrow { juce::String::fromUTF8 ("\xe2\x97\x80") }, nextArrow { juce::String::fromUTF8 ("\xe2\x96\xb6") };
@@ -97,6 +107,7 @@ private:
     std::unique_ptr<juce::ParameterAttachment> masterAttachment;
 
     // screen
+    DigPage digPage;
     WaveformView wave;
     TuneStrip tuneStrip;
     ChopPanel chopPanel;
@@ -114,7 +125,9 @@ private:
     GridView gridView;
     PatternsView patternsView;
     SeqTransport transport;
-    juce::TextButton libraryButton { "Library" };
+    juce::TextButton libraryButton { "Library" }, crateDigger { "Crate-Digger" };
+    bool waitingForCrateSample = false;
+    uint32_t lastCrateCheck = 0;
 
     // bottom bar
     ModeTab chopTab { "Chop" }, trimTab { "Trim" }, padTab { "Pad" }, processTab { "Process" };
@@ -128,7 +141,7 @@ private:
     // pads
     PadGrid pads;
 
-    juce::Rectangle<int> screenArea, headerArea, barArea, panelArea, zoomArea, padArea;
+    juce::Rectangle<int> screenArea, headerArea, historyArea, barArea, panelArea, zoomArea, padArea;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::File lastFolder;
     bool dragHover = false;

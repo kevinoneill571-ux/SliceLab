@@ -69,13 +69,13 @@ int Sequencer::countInBeatsLeft() const noexcept
     return juce::jmax (1, (int) std::ceil (takeStart.load() - nowBeat.load() - 1.0e-9));
 }
 
-bool Sequencer::takeAccepts (double beat) const noexcept
+bool Sequencer::takeAccepts (double beat, int quantize) const noexcept
 {
     const auto st = getTakeState();
     if (st != TakeState::countIn && st != TakeState::recording) return false;
-    const double half = 0.5 * stepBeats (patterns[(size_t) takePat.load()].stepSize);
+    const double half = quantize > 0 ? 2.0 / quantize : 0.0;
     beat += takeShift.load();
-    return beat >= takeStart.load() - half && beat < takeEnd.load() - half;
+    return beat >= takeStart.load() - half && beat < takeEnd.load();
 }
 
 void Sequencer::runTake (double hostStart, double hostEnd, double bps, int numSamples, double)
@@ -383,6 +383,35 @@ bool Sequencer::recordCutoff (int value)
     return true;
 }
 
+namespace
+{
+    struct CompareHitStep
+    {
+        bool operator() (const StepHit& h, int step) const noexcept { return h.step < step; }
+        bool operator() (int step, const StepHit& h) const noexcept { return step < h.step; }
+    };
+}
+
+std::span<const StepHit> Lane::hitsAt (int step) const noexcept
+{
+    const auto [first, last] = std::equal_range (hits.begin(), hits.end(), step, CompareHitStep{});
+    return { first, last };
+}
+
+std::span<StepHit> Lane::hitsAt (int step) noexcept
+{
+    const auto [first, last] = std::equal_range (hits.begin(), hits.end(), step, CompareHitStep{});
+    return { first, last };
+}
+
+size_t Lane::addHit (StepHit hit)
+{
+    const auto [first, last] = std::equal_range (hits.begin(), hits.end(), hit.step, CompareHitStep{});
+    const auto index = (size_t) (last - first);
+    hits.insert (last, hit);
+    return index;
+}
+
 void Sequencer::applyRecordedHit (const RecordedHit& h)
 {
     auto& pat = patterns[(size_t) juce::jlimit (0, kNumPatterns - 1, h.pattern)];
@@ -391,21 +420,27 @@ void Sequencer::applyRecordedHit (const RecordedHit& h)
 
     if (h.kind == LaneKind::bass && h.off)
     {
-        if (held.note != h.note) return;
+        if (held.note != h.note || held.pattern != h.pattern) return;
         const int ties = juce::jlimit (1, kMaxTies, (int) std::lround ((h.beat - held.beat) / sb));
         for (auto& l : pat.lanes)
             if (l.kind == LaneKind::bass)
             {
                 auto& st = l.steps[(size_t) held.step];
-                if (st.on && st.note == h.note) st.ties = (uint8_t) ties;
+                const auto hits = l.hitsAt (held.step);
+                if (held.hit < hits.size())
+                {
+                    hits[held.hit].holdBeats = juce::jlimit (0.001, kMaxTies * sb, h.beat - held.beat);
+                    st.ties = (uint8_t) ties;
+                }
                 break;
             }
         held = {};
         return;
     }
 
-    const int64_t n = (int64_t) std::llround (h.beat / sb);
-    const int step = (int) (((n % len) + len) % len);
+    const double position = juce::jmax (0.0, h.beat) / sb;
+    const auto n = (int64_t) std::floor (position);
+    const int step = (int) (n % len);
 
     Lane* lane = nullptr;
     for (auto& l : pat.lanes)
@@ -425,13 +460,16 @@ void Sequencer::applyRecordedHit (const RecordedHit& h)
         lane = &pat.lanes.back();
     }
     const int laneLen = juce::jlimit (1, kMaxSteps, lane->lengthIn (len));
-    auto& st = lane->steps[(size_t) (step % laneLen)];
+    const int laneStep = step % laneLen;
+    auto& st = lane->steps[(size_t) laneStep];
     st.on = true;
+    const auto note = (uint8_t) juce::jlimit (0, 127, h.note);
+    const auto hit = lane->addHit ({ laneStep, position - (double) n, 0.0, h.velocity, note });
     if (h.kind == LaneKind::bass)
     {
         st.note = (uint8_t) juce::jlimit (0, 127, h.note);
         st.ties = 1;
-        held = { h.note, step % laneLen, h.beat };
+        held = { h.note, h.pattern, laneStep, hit, h.beat };
     }
 }
 
@@ -445,6 +483,9 @@ void Sequencer::emit (const Pattern& pat, int patIndex, const SongRow* row, doub
     const double swingOff = (2.0 * juce::jlimit (25, 75, swing.load()) / 100.0 - 1.0) * sb;
     const double flamBeats = juce::jlimit (0, 24, flam.load()) * 0.002 * bpm / 60.0;
     const int chance = juce::jlimit (0, 100, probability.load());
+    const double quantizeGrid = quantizeOn.load() ? 4.0 / juce::jmax (1, quantizeDivision.load()) : 0.0;
+    const int quantizeLookaround = (int) std::ceil (quantizeGrid * 0.5 / sb);
+    const int flamLookahead = (int) std::ceil (flamBeats / sb);
 
     bool anySolo = false;
     const Lane* accentLane = nullptr;
@@ -456,17 +497,18 @@ void Sequencer::emit (const Pattern& pat, int patIndex, const SongRow* row, doub
     // Solo wins over mute: a soloed lane plays even if it's muted (as on the RD-8)
     auto audible = [&] (const Lane& l) { return anySolo ? l.solo : ! l.mute; };
 
-    const int64_t firstN = juce::jmax ((int64_t) 0, (int64_t) std::floor ((lo - origin) / sb) - 1);
-    const int64_t lastN = (int64_t) std::floor ((hi - origin) / sb) + 1;
+    const int64_t firstN = juce::jmax ((int64_t) 0, (int64_t) std::floor ((lo - origin) / sb) - 2 - quantizeLookaround);
+    const int64_t lastN = (int64_t) std::floor ((hi - origin) / sb) + 1 + quantizeLookaround + flamLookahead;
 
     for (int64_t n = firstN; n <= lastN; ++n)
     {
-        bool accent = false;
-        if (accentLane != nullptr)
+        auto accentAt = [&] (int64_t step)
         {
+            if (accentLane == nullptr) return false;
             const int len = juce::jlimit (1, kMaxSteps, accentLane->lengthIn (patLen));
-            accent = accentLane->steps[(size_t) (n % len)].on;
-        }
+            return accentLane->steps[(size_t) (step % len)].on;
+        };
+        const bool accent = accentAt (n);
         const double base = origin + (double) n * sb + ((n & 1) != 0 ? swingOff : 0.0);
 
         // filter automation (the drums' FX bus): the step's value, if it has one, from its start
@@ -505,7 +547,7 @@ void Sequencer::emit (const Pattern& pat, int patIndex, const SongRow* row, doub
             const int reps = bassLane ? 1 : juce::jmax (1, (int) st.repeat);
             const double sub = sb / reps;
             const double holdBeats = bassLane ? juce::jlimit (1, kMaxTies, (int) st.ties) * sb * 0.95 : 0.9 * sub;
-            auto hit = [&] (double t, float level)
+            auto hit = [&] (double t, float level, int note, double gate, float velocity, bool accented)
             {
                 if (t < lo || t >= hi || count >= maxEvents) return;
                 Event& e = out[count++];
@@ -515,13 +557,41 @@ void Sequencer::emit (const Pattern& pat, int patIndex, const SongRow* row, doub
                 e.kind = lane.kind;
                 e.index = lane.index;
                 e.trackUid = lane.trackUid;
-                e.note = st.note;
-                e.accent = accent;
+                e.note = note;
+                e.playedVelocity = velocity;
+                e.accent = accented;
                 e.level = level;
-                e.lengthSamples = juce::jmax (1, (int) (holdBeats / bps));
+                e.lengthSamples = juce::jmax (1, (int) (gate / bps));
             };
-            for (int r = 0; r < reps; ++r) hit (base + r * sub, 1.0f);
-            if (st.flam && flamBeats > 0.0 && ! bassLane) hit (base - flamBeats, 0.5f);
+            auto playHit = [&] (double start, int note, double gate, float velocity, bool accented)
+            {
+                for (int r = 0; r < reps; ++r) hit (start + r * sub, 1.0f, note, gate, velocity, accented);
+                if (st.flam && flamBeats > 0.0 && ! bassLane)
+                    hit (start - flamBeats, 0.5f, note, gate, velocity, accented);
+            };
+            const auto hits = lane.hitsAt ((int) (n % len));
+            if (hits.empty())
+                playHit (base, st.note, holdBeats, -1.0f, accent);
+            else
+            {
+                for (const auto& recorded : hits)
+                {
+                    double start = origin + ((double) n + recorded.phase) * sb;
+                    bool recordedAccent = accent;
+                    if (quantizeGrid > 0.0)
+                    {
+                        // Re-anchor the grid at each pattern repeat. Keep the end boundary at its
+                        // real playback time so a late hit can land at the start of the next loop.
+                        const int64_t within = n % patLen;
+                        const double playedBeat = ((double) within + recorded.phase) * sb;
+                        const double snapped = juce::jmin (patLen * sb, std::round (playedBeat / quantizeGrid) * quantizeGrid);
+                        start = origin + (double) (n - within) * sb + snapped;
+                        recordedAccent = accentAt (n - within + (int64_t) std::floor (snapped / sb + 1.0e-9));
+                    }
+                    playHit (start, recorded.note, recorded.holdBeats > 0.0 ? recorded.holdBeats : holdBeats,
+                             recorded.velocity, recordedAccent);
+                }
+            }
         }
     }
 }
@@ -695,6 +765,8 @@ juce::ValueTree Sequencer::toTree (const std::function<int (int)>& uidToIndex) c
     t.setProperty ("flam", flam.load(), nullptr);
     t.setProperty ("countIn", countInBars.load(), nullptr);
     t.setProperty ("takeBars", takeBars.load(), nullptr);
+    t.setProperty ("quantizeOn", quantizeOn.load(), nullptr);
+    t.setProperty ("quantizeDivision", quantizeDivision.load(), nullptr);
     t.setProperty ("clickRec", clickWhileRecording.load(), nullptr);
     for (const auto& p : patterns)
     {
@@ -736,6 +808,16 @@ juce::ValueTree Sequencer::toTree (const std::function<int (int)>& uidToIndex) c
                     if (l.steps[(size_t) i].on)
                         notes.add (juce::String (i) + ":" + juce::String ((int) l.steps[(size_t) i].note) + ":" + juce::String ((int) l.steps[(size_t) i].ties));
                 lt.setProperty ("notes", notes.joinIntoString (" "), nullptr);
+            }
+            for (const auto& h : l.hits)
+            {
+                juce::ValueTree hit ("HIT");
+                hit.setProperty ("step", h.step, nullptr);
+                hit.setProperty ("phase", h.phase, nullptr);
+                hit.setProperty ("hold", h.holdBeats, nullptr);
+                hit.setProperty ("velocity", h.velocity, nullptr);
+                hit.setProperty ("note", (int) h.note, nullptr);
+                lt.appendChild (hit, nullptr);
             }
             pt.appendChild (lt, nullptr);
         }
@@ -781,6 +863,8 @@ void Sequencer::fromTree (const juce::ValueTree& t, const std::function<int (int
     countInBars = 1;
     takeBars = 4;
     clickWhileRecording = true;
+    quantizeOn = true;
+    quantizeDivision = 16;
     held = {};
     current = 0;
     swing = 50;
@@ -796,6 +880,8 @@ void Sequencer::fromTree (const juce::ValueTree& t, const std::function<int (int
     countInBars = pick ((int) t.getProperty ("countIn", 1), { 1, 2, 4 }, 1);
     takeBars = pick ((int) t.getProperty ("takeBars", 4), { 1, 2, 4, 8, 16 }, 4);
     clickWhileRecording = (bool) t.getProperty ("clickRec", true);
+    quantizeOn = (bool) t.getProperty ("quantizeOn", true);
+    quantizeDivision = pick ((int) t.getProperty ("quantizeDivision", 16), { 4, 8, 16, 32, 64 }, 16);
 
     int pi = 0;
     for (const auto& pt : t)
@@ -876,7 +962,20 @@ void Sequencer::fromTree (const juce::ValueTree& t, const std::function<int (int
                     l.steps[(size_t) i].ties = (uint8_t) juce::jlimit (1, kMaxTies, parts[2].getIntValue());
                 }
             }
-            p.lanes.push_back (l);
+            for (const auto& hit : lt)
+            {
+                if (! hit.hasType ("HIT")) continue;
+                const int i = (int) hit.getProperty ("step", -1);
+                const double phase = (double) hit.getProperty ("phase", 0.0);
+                const double hold = (double) hit.getProperty ("hold", 0.0);
+                const double velocity = (double) hit.getProperty ("velocity", 1.0);
+                if (i < 0 || i >= kMaxSteps || ! (phase >= 0.0 && phase < 1.0)
+                    || ! std::isfinite (hold) || ! std::isfinite (velocity)) continue;
+                l.addHit ({ i, phase, juce::jlimit (0.0, 16.0, hold),
+                    (float) juce::jlimit (0.0, 1.0, velocity),
+                    (uint8_t) juce::jlimit (0, 127, (int) hit.getProperty ("note", 36)) });
+            }
+            p.lanes.push_back (std::move (l));
         }
     }
 }

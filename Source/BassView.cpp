@@ -15,7 +15,7 @@ namespace
 
 //==============================================================================
 ParamKnob::ParamKnob (juce::AudioProcessorValueTreeState& s, const juce::String& id, const juce::String& l, Style st)
-    : param (paramFor (s, id)),
+    : proc (static_cast<SliceLabProcessor&> (s.processor)), param (paramFor (s, id)),
       attachment (param, [this] (float v) { norm = param.convertTo0to1 (v); repaint(); }),
       label (l), style (st)
 {
@@ -31,7 +31,7 @@ void ParamKnob::setNorm (float n, bool inGesture)
     n = juce::jlimit (0.0f, 1.0f, n);
     const float v = param.convertFrom0to1 (n);
     if (inGesture) attachment.setValueAsPartOfGesture (v);
-    else attachment.setValueAsCompleteGesture (v);
+    else { const SliceLabProcessor::HistoryEdit history (proc); attachment.setValueAsCompleteGesture (v); }
 }
 
 void ParamKnob::paint (juce::Graphics& g)
@@ -117,6 +117,7 @@ void ParamKnob::mouseDown (const juce::MouseEvent&)
     if (! isEnabled()) return;
     dragStartNorm = norm;
     dragging = true;
+    proc.beginHistoryEdit();
     attachment.beginGesture();
 }
 
@@ -134,11 +135,13 @@ void ParamKnob::mouseUp (const juce::MouseEvent&)
     if (! dragging) return;
     dragging = false;
     attachment.endGesture();
+    proc.endHistoryEdit();
 }
 
 void ParamKnob::mouseDoubleClick (const juce::MouseEvent&)
 {
     if (! isEnabled()) return;
+    const SliceLabProcessor::HistoryEdit history (proc);
     attachment.setValueAsCompleteGesture (param.convertFrom0to1 (param.getDefaultValue()));
 }
 
@@ -151,9 +154,16 @@ void ParamKnob::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWhee
 
 //==============================================================================
 ParamToggle::ParamToggle (juce::AudioProcessorValueTreeState& s, const juce::String& id, const juce::String& text)
-    : juce::TextButton (text), attachment (paramFor (s, id), *this)
+    : juce::TextButton (text), proc (static_cast<SliceLabProcessor&> (s.processor)),
+      attachment (paramFor (s, id), [this] (float v) { setToggleState (v >= 0.5f, juce::dontSendNotification); })
 {
     setClickingTogglesState (true);
+    onClick = [this]
+    {
+        const SliceLabProcessor::HistoryEdit history (proc);
+        attachment.setValueAsCompleteGesture (getToggleState() ? 1.0f : 0.0f);
+    };
+    attachment.sendInitialUpdate();
 }
 
 //==============================================================================
@@ -161,13 +171,17 @@ ParamChoice::ParamChoice (juce::AudioProcessorValueTreeState& s, const juce::Str
     : SegmentedControl (items),
       attachment (paramFor (s, id), [this] (float v) { setSelected (juce::roundToInt (v)); })
 {
-    onChange = [this] (int i) { attachment.setValueAsCompleteGesture ((float) i); };
+    onChange = [this, &s] (int i)
+    {
+        const SliceLabProcessor::HistoryEdit history (static_cast<SliceLabProcessor&> (s.processor));
+        attachment.setValueAsCompleteGesture ((float) i);
+    };
     attachment.sendInitialUpdate();
 }
 
 //==============================================================================
 MorphBar::MorphBar (juce::AudioProcessorValueTreeState& s)
-    : param (paramFor (s, "bass_wave")),
+    : proc (static_cast<SliceLabProcessor&> (s.processor)), param (paramFor (s, "bass_wave")),
       attachment (param, [this] (float v) { value = v; repaint(); })
 {
     setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
@@ -208,21 +222,24 @@ void MorphBar::paint (juce::Graphics& g)
 
 void MorphBar::mouseDown (const juce::MouseEvent& e)
 {
+    proc.beginHistoryEdit();
     attachment.beginGesture();
     attachment.setValueAsPartOfGesture (valueAt (e.x));
 }
 
 void MorphBar::mouseDrag (const juce::MouseEvent& e) { attachment.setValueAsPartOfGesture (valueAt (e.x)); }
-void MorphBar::mouseUp (const juce::MouseEvent&)     { attachment.endGesture(); }
+void MorphBar::mouseUp (const juce::MouseEvent&)     { attachment.endGesture(); proc.endHistoryEdit(); }
 
 void MorphBar::mouseDoubleClick (const juce::MouseEvent&)
 {
+    const SliceLabProcessor::HistoryEdit history (proc);
     attachment.setValueAsCompleteGesture (param.convertFrom0to1 (param.getDefaultValue()));
 }
 
 void MorphBar::mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& w)
 {
     const float d = (std::abs (w.deltaY) > std::abs (w.deltaX) ? w.deltaY : -w.deltaX) * (w.isReversed ? -1.0f : 1.0f);
+    const SliceLabProcessor::HistoryEdit history (proc);
     attachment.setValueAsCompleteGesture (juce::jlimit (0.0f, 3.0f, value + d * 0.25f));
 }
 
@@ -314,7 +331,7 @@ BassPresetBar::BassPresetBar (SliceLabProcessor& p) : proc (p)
                         "on this channel to play the bass while the pads play samples.\n"
                         "On the Bass page, every channel no track uses plays it too.\n"
                         "If a SliceLab track uses this channel, the track plays instead.");
-    channel.onChange = [this] { proc.bassChannel = juce::roundToInt (channel.getValue()); };
+    channel.onChange = [this] { const SliceLabProcessor::HistoryEdit history (proc); proc.bassChannel = juce::roundToInt (channel.getValue()); };
     addAndMakeVisible (channel);
     refresh();
 }
@@ -352,6 +369,7 @@ void BassPresetBar::resized()
 
 void BassPresetBar::applyEntry (const bass_presets::Entry& e)
 {
+    const SliceLabProcessor::HistoryEdit history (proc);
     if (bass_presets::apply (proc.apvts, e))
     {
         proc.bassPresetName = e.name;
@@ -438,6 +456,7 @@ void BassPresetBar::loadPreset()
                               if (safe == nullptr) return;
                               const auto f = fc.getResult();
                               if (! f.existsAsFile()) return;
+                              const SliceLabProcessor::HistoryEdit history (safe->proc);
                               const auto name = bass_presets::loadFile (safe->proc.apvts, f);
                               if (name.isEmpty()) { safe->status ("That isn't a SliceLab bass preset", true); return; }
                               safe->proc.bassPresetName = name;

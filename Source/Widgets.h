@@ -130,7 +130,7 @@ public:
     double getHome() const noexcept { return home; }
     bool isDragging() const noexcept { return dragging; }
 
-    std::function<void()> onChange;
+    std::function<void()> onChange, onGestureStart, onGestureEnd;
 
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;

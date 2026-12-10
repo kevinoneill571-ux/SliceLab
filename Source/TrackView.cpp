@@ -292,6 +292,8 @@ void TrackPanel::setup (DataField& f, double min, double max, double step, doubl
     f.setRange (min, max, step);
     f.setValue (def);
     f.textFromValue = std::move (text);
+    f.onGestureStart = [this] { proc.beginHistoryEdit(); };
+    f.onGestureEnd = [this] { proc.endHistoryEdit(); };
     f.onChange = [this, &f, apply]
     {
         const float v = (float) f.getValue();

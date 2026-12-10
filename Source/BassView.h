@@ -33,6 +33,7 @@ public:
 private:
     void setNorm (float n, bool inGesture);
 
+    SliceLabProcessor& proc;
     juce::RangedAudioParameter& param;
     juce::ParameterAttachment attachment;
     juce::String label;
@@ -47,7 +48,8 @@ class ParamToggle : public juce::TextButton
 public:
     ParamToggle (juce::AudioProcessorValueTreeState&, const juce::String& paramId, const juce::String& text);
 private:
-    juce::ButtonParameterAttachment attachment;
+    SliceLabProcessor& proc;
+    juce::ParameterAttachment attachment;
 };
 
 /** A row of options tied to a choice parameter (Start phase, Drive type). */
@@ -73,6 +75,7 @@ public:
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
 private:
     float valueAt (int x) const;
+    SliceLabProcessor& proc;
     juce::RangedAudioParameter& param;
     juce::ParameterAttachment attachment;
     float value = 1.0f;

@@ -52,6 +52,12 @@ public:
     int getRangeEnd() const noexcept { return rangeEnd; }
     void clearRange() { rangeStart = rangeEnd = 0; repaint(); }
 
+    void setCropMode (bool enabled);
+    bool isCropMode() const noexcept { return cropMode; }
+    juce::Range<int> getCropRange() const noexcept { return { cropStart, cropEnd }; }
+    void setCropEdge (bool start, int samplePosition);
+    std::function<void()> onCropChanged;
+
     void splitAt (int samplePos);
     void mergeWithPrevious (int sliceIndex);
     void deleteSlice (int sliceIndex);
@@ -59,7 +65,15 @@ public:
 private:
     struct Handle { int slice = -1; bool isStart = true; };
 
-    Handle hitTestHandle (float x) const;
+    Handle hitTestHandle (juce::Point<int>) const;
+    juce::Rectangle<float> startTag (float x, int index) const;
+    juce::Rectangle<float> endTag (float x) const;
+    float cropEdgeX (int position) const;
+    bool overCropStart (int x) const;
+    void drawCrop (juce::Graphics&);
+    juce::Rectangle<float> cropTag (bool start) const;
+    int hitTestCrop (juce::Point<int>) const;
+    void drawSliceMarkers (juce::Graphics&, int selected);
     int sliceAt (int samplePos) const;
     float sampleToX (double s) const;
     double xToSample (float x) const;
@@ -80,11 +94,12 @@ private:
     double viewStart = 0.0, viewLen = 1.0;
     juce::Rectangle<int> rulerArea, waveArea, overviewArea;
 
-    enum class Drag { none, handle, range, overview, loop };
+    enum class Drag { none, handle, range, overview, loop, cropStart, cropEnd };
     float loopMarkerX() const;   // -1 when the selected slice doesn't loop
     Drag drag = Drag::none;
     Handle dragHandle;
     bool dragLinked = false;
+    double dragOffset = 0.0;
     std::vector<slicelab::Slice> dragOriginal;
 
     int cue = 0;
@@ -92,4 +107,6 @@ private:
     int auditionNote = -1;   // slice being auditioned
     bool manualMode = false;
     bool trimMode = false;
+    bool cropMode = false;
+    int cropStart = 0, cropEnd = 0;
 };
