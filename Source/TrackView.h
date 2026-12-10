@@ -55,7 +55,8 @@ private:
 
     SliceLabProcessor& proc;
     DataField chop { "Chop" }, tune { "Tune" }, fine { "Fine" }, level { "Level" }, pan { "Pan" },
-              attack { "Attack" }, decay { "Decay" }, mute { "Mute" }, channel { "MIDI ch" };
+              attack { "Attack" }, decay { "Decay" }, mute { "Mute" }, channel { "MIDI ch" },
+              padsCut { "Pads cut" };
     juce::TextButton reverse { "Reverse" }, rename { "Rename" }, save { "Save file" }, load { "Load file" },
                      remove { "Delete" };
     SegmentedControl trigger { { "One shot", "Note on" } };

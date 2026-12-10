@@ -163,6 +163,15 @@ public:
     void deleteTrack (int index);
     void renameTrack (int index, const juce::String& name);
     void setTrackChannel (int index, int channel);
+    void setTrackPadsCut (int index, slicelab::Track::PadsCut);
+    /** Rec: makes the first empty pattern (the one on screen if it's empty) ready for a take of the
+        chosen length and starts the count-in. Returns the pattern, or -1 with `error` if none is empty. */
+    int startRecordingTake (juce::String& error);
+    /** Delete take: ends a take in progress and clears the pattern of the last take (and its Grid
+        blocks), staying on it so the next Rec reuses the slot. Returns the pattern, or -1 if none. */
+    int deleteLastTake();
+    void setEditorPadsCut (slicelab::Track::PadsCut);   // the Edit page's program (saved with its chop settings)
+    slicelab::Track::PadsCut getEditorPadsCut() const noexcept { return (slicelab::Track::PadsCut) juce::jlimit (0, 2, chopSettings.padsCut); }
     void assignChopToPad (int track, int pad, int chop);
     void resetTrackPads (int track);
     void setTrackPadParams (int track, int pad, const std::function<void (slicelab::Slice&)>& fn);
@@ -303,7 +312,7 @@ public:
     // remembered UI state
     slicelab::ChopSettings chopSettings;
     std::atomic<int> padBank { 0 };
-    std::atomic<int> viewMode { 0 };   // 0 = sample edit, 1 = tracks, 2 = sampler, 3 = bass, 4 = drums, 5 = sequencer
+    std::atomic<int> viewMode { 0 };   // 0 = sample edit, 1 = tracks, 2 = sampler, 3 = bass, 4 = drums, 5 = sequencer, 6 = grid, 7 = patterns
     std::atomic<int> currentTrack { 0 };   // read by the audio thread: channel 1 plays the track on screen
     int selectedTrackPad = 0;
 
@@ -339,6 +348,8 @@ public:
     static constexpr int kSeqPage = 5;
     /** The Grid page: the song, one row per instrument. */
     static constexpr int kGridPage = 6;
+    static constexpr int kPatternsPage = 7;
+    static constexpr int kLastPage = kPatternsPage;
     /** Voices the sequencer starts use this channel (past MIDI's 16) so their note-offs stay apart. */
     static constexpr int kSeqChannel = 17;
     const seq::Sequencer& getSequencer() const noexcept { return sequencer; }
@@ -556,6 +567,9 @@ private:
     juce::AbstractFifo recFifo { 512 };
     std::array<seq::RecordedHit, 512> recHits;
     int midiOffset = 0;                                    // sample of the MIDI event being handled
+    int clickLeft = 0;                                     // Rec's metronome click (audio thread)
+    double clickPhase = 0.0, clickInc = 0.0;
+    float clickGain = 0.0f, clickDecay = 1.0f;
     std::array<std::array<uint8_t, 128>, 17> bassMap {};   // per channel and key: bass note + 1 it started (0 = none)
     std::atomic<int> bassNoteShown { -1 }, bassUiEvent { 0 };
     juce::AudioFormatManager formatManager;

@@ -6,7 +6,7 @@
 #include <functional>
 #include <vector>
 
-/** SliceLab's step sequencer (the RD-8's, extended): 16 patterns of up to 64 steps. Each
+/** SliceLab's step sequencer (the RD-8's, extended): 16 patterns of up to 256 steps (16 bars of 16ths). Each
     pattern has lanes, and a lane plays a drum voice, a chop of the program on screen or a
     pad of a track. The Accent lane makes every hit on its steps accented.
 
@@ -39,7 +39,7 @@ namespace seq
     constexpr int kNumLaneKinds = 5;
     constexpr int kMaxTies = 16;
 
-    constexpr int kMaxSteps = 64;
+    constexpr int kMaxSteps = 256;           // 16 bars of 16th notes
     constexpr int kNumPatterns = 16;
     constexpr int kMaxLanes = 24;
 
@@ -64,7 +64,7 @@ namespace seq
     struct Pattern
     {
         Pattern() { cutoff.fill (-1); }
-        int length = 16;             // 1..64
+        int length = 16;             // 1..kMaxSteps
         int stepSize = sixteenth;
         std::vector<Lane> lanes;
         /** Filter automation (the RD-8's): the drum filter's cutoff on each step, 0..255 of the
@@ -112,6 +112,24 @@ namespace seq
         bool empty() const noexcept { return lengthBars() == 0; }
     };
 
+    /** One instrument's part of a pattern, for the Patterns page: its lanes and how many hits
+        they have. The drums part includes the Accent lane and the filter automation. */
+    struct PatternPart
+    {
+        RowKind kind = RowKind::drums;
+        int trackUid = 0;            // track parts
+        int hits = 0;                // steps on (bass: notes)
+        int steps = 0;               // how long it plays before repeating: its longest lane, in steps
+    };
+    /** Bars as the Patterns page shows them: "1 bar", "2 bars", "0.75 bar". */
+    juce::String barsText (double bars);
+
+    /** The parts of a pattern that have steps, in order: drums, chops, bass, then tracks as
+        their lanes first appear. Empty (no parts) means nothing was recorded or entered. */
+    std::vector<PatternPart> partsOf (const Pattern&);
+    /** Which steps of the pattern have a hit on any lane (pattern length long). */
+    std::vector<bool> stepsWithHits (const Pattern&);
+
     constexpr double kBeatsPerBar = 4.0;
     constexpr int kMaxSongBars = 999;
 
@@ -127,8 +145,15 @@ namespace seq
         int index = 0, trackUid = 0;
         int note = 0;                // bass
         bool off = false;            // bass note-off
-        double beat = 0.0;           // sequencer position when it was played
+        double beat = 0.0;           // beats from the take's start when it was played
+        int pattern = 0;             // the pattern the take records into
     };
+
+    /** A metronome click in the block being played. */
+    struct Click { int offset = 0; bool downbeat = false; };
+
+    /** Recording a take: a count-in, then `takeBars` bars recorded into one pattern, then it stops. */
+    enum class TakeState { idle = 0, armed, countIn, recording };
 
     /** A hit for the processor to play. */
     struct Event
@@ -165,8 +190,32 @@ namespace seq
             instead of the pattern on screen. */
         Song song;
         std::atomic<bool> songMode { false };
-        /** Rec on the Drums / Sequencer pages: hits on pads and keys go into the pattern. */
+        /** Rec (Tracks, Drums and Sequencer pages): on while a take counts in or records. */
         std::atomic<bool> recording { false };
+        /** Rec settings (saved): count-in bars (1, 2 or 4), take length in bars (1, 2, 4, 8 or 16),
+            and whether the click plays while recording (it always plays during the count-in). */
+        std::atomic<int> countInBars { 1 }, takeBars { 4 };   // defaults: 1 bar in, 4-bar takes
+        std::atomic<bool> clickWhileRecording { true };   // on unless you turn it off
+
+        /** Message thread: starts a take into pattern `index` (made ready by the caller). From a stop
+            it starts the sequencer `countInBars` bars before the pattern's first step; while running,
+            the count-in starts at the next bar line. */
+        void startTake (int index);
+        /** Message thread: ends the take now (what was recorded stays). */
+        void stopTake();
+        /** The pattern the last take went into (-1 = none yet this session), for Delete take. */
+        std::atomic<int> lastTake { -1 };
+        TakeState getTakeState() const noexcept { return (TakeState) takeState.load (std::memory_order_relaxed); }
+        /** Count-in beats still to come (0 when not counting in), for the Rec button. */
+        int countInBeatsLeft() const noexcept;
+        /** Audio thread: may a hit played at `beat` go into the take? (a hit just before the first
+            step, within half a step, lands on it) */
+        bool takeAccepts (double beat) const noexcept;
+        /** Audio thread: where the take's first step is (beats), to make a hit's beat relative to it. */
+        double takeOrigin() const noexcept { return takeStart.load() - takeShift.load(); }   // in Live's beats
+        int takePattern() const noexcept { return takePat.load (std::memory_order_relaxed); }
+        /** Audio thread, after process(): the clicks in this block. */
+        int getClicks (const Click*& out) const noexcept { out = clicks.data(); return numClicks; }
 
         bool playsSong() const noexcept { return songMode.load (std::memory_order_relaxed) && ! song.empty(); }
         /** Where the song is, in beats (-1 = stopped), for the Grid page's playhead. */
@@ -176,6 +225,15 @@ namespace seq
         /** Adds rows for instruments that have steps and aren't in the song yet (in the order they
             first appear), and removes rows of tracks that are gone. Returns true if it changed. */
         bool syncRows (const std::function<bool (int)>& trackExists, const std::vector<int>& trackUidsInOrder);
+        /** Patterns page: is pattern `index` used in the song (on any row)? */
+        bool patternInSong (int index) const noexcept;
+        /** Patterns page: clears pattern `index` back to a new one (default lanes, no steps,
+            16 steps of 1/16) and removes its blocks from the song. */
+        void deletePattern (int index);
+        /** Patterns page: deletes one instrument's part of pattern `index` (drum lanes are
+            cleared, other lanes removed) and removes that instrument's blocks of it from the song. */
+        void deletePart (int index, RowKind kind, int trackUid);
+
         /** Writes a recorded hit into the pattern on screen (quantised to its nearest step). */
         void applyRecordedHit (const RecordedHit&);
 
@@ -187,7 +245,16 @@ namespace seq
 
         //==============================================================================
         // Transport (UI)
-        void setInternalPlay (bool on) noexcept { internalPlay.store (on); if (on) restartRequested.store (true); }
+        void setInternalPlay (bool on) noexcept { paused.store (false); internalPlay.store (on); if (on) restartRequested.store (true); }
+
+        /** Patterns page: play pattern `index` on its own (from where it was paused, if it was), pause it
+            (it holds its place), or stop it (back to the start). Only when Live isn't playing. */
+        void auditionPlay (int index) noexcept;
+        void auditionPause() noexcept;
+        void auditionStop() noexcept;
+        /** The paused pattern (-1 = none), and the step it holds at. */
+        int getPausedPattern() const noexcept { return paused.load() ? pausedPattern.load() : -1; }
+        int getPausedStep() const noexcept { return pausedStep.load(); }
         bool isInternalPlay() const noexcept { return internalPlay.load(); }
         bool isRunning() const noexcept { return running.load (std::memory_order_relaxed); }
         bool isHostDriven() const noexcept { return hostDriven.load (std::memory_order_relaxed); }
@@ -216,10 +283,22 @@ namespace seq
         void emit (const Pattern& pat, int patIndex, const SongRow* row, double origin, double lo, double hi,
                    double w0, int sampleBase, double beatsPerSample, int numSamples, double bpm, Event* out, int maxEvents, int& count);
         std::atomic<double> songBeat { -1.0 };
+        void runTake (double start, double end, double bps, int numSamples, double sr);
+        std::atomic<int> takeState { 0 }, takePat { 0 };
+        std::atomic<double> takeStart { 0.0 }, countStart { 0.0 }, takeEnd { 0.0 }, nowBeat { 0.0 };
+        /** A take keeps its own count of beats played: Live's position plus this. When Live jumps (its loop
+            wrapping back, say) mid-take, this takes up the jump, so the take carries on for all its bars. */
+        std::atomic<double> takeShift { 0.0 };
+        std::atomic<bool> takeFromStop { false };
+        double patternOrigin = 0.0;            // beat of the pattern's step 0 (a take started mid-song moves it)
+        double lastEnd = 0.0;                  // where the last block ended, to notice Live jumping
+        std::array<Click, 32> clicks {};
+        int numClicks = 0;
         double blockStart = 0.0, blockBeatsPerSample = 0.0;
         struct HeldNote { int note = -1; int step = 0; double beat = 0.0; };
         HeldNote held;
-        std::atomic<bool> internalPlay { false }, restartRequested { false };
+        std::atomic<bool> internalPlay { false }, restartRequested { false }, paused { false };
+        std::atomic<int> pausedPattern { -1 }, pausedStep { -1 };
         std::atomic<bool> running { false }, hostDriven { false };
         std::atomic<int> shownStep { -1 };
         double internalPpq = 0.0;

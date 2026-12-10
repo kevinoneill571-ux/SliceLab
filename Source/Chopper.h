@@ -17,6 +17,8 @@ struct ChopSettings
     double bpm          = 90.0;   // bpm mode
     double beatsPerSlice = 1.0;   // bpm mode: 4 = bar, 1 = quarter, 0.5 = 8th, 0.25 = 16th
     bool  snapToZero    = true;
+    int   padsCut       = 2;      // Edit page pads: 0 off, 1 same pad, 2 any pad (as Track::PadsCut); not a chop setting,
+                                  // but kept here so each program saves and switches it with its chop settings
 };
 
 /** Returns interior slice boundaries (sample positions) for the given mode.

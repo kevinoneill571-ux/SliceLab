@@ -52,7 +52,8 @@ set(SLICELAB_ALL_SOURCES
     Source/DrumView.cpp
     Source/StemExport.cpp
     Source/ExportPanel.cpp
-    Source/GridView.cpp)
+    Source/GridView.cpp
+    Source/PatternsView.cpp)
 
 target_sources(SliceLab PRIVATE ${SLICELAB_ALL_SOURCES})
 

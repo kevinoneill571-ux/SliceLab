@@ -108,13 +108,70 @@ namespace
         for (auto& p : pages) p.setBounds (r.removeFromLeft (w).reduced (2, 0));
     }
 
-    void refreshPages (std::array<juce::TextButton, 4>& pages, int page, int length)
+    /** Up to 64 steps: four page buttons, each on or off (the pages on show stacked). Longer patterns
+        (up to 16 bars): ◀ [Bar 5 of 16] ▶, one page at a time, the middle two buttons' room taken by the label. */
+    void refreshPages (std::array<juce::TextButton, 4>& pages, const std::vector<int>& shown, int length, int stepSize)
     {
-        for (int i = 0; i < 4; ++i)
+        const int numPages = (juce::jmax (1, length) + 15) / 16;
+        const bool pager = numPages > 4;
+        const int page = shown.empty() ? 0 : shown.front();
+        static const char* names[] { "1-16", "17-32", "33-48", "49-64" };
+        auto& mid = pages[1];
+        const int slot = pages[0].getWidth();
+        mid.setBounds (mid.getX(), mid.getY(), pager ? pages[2].getRight() - mid.getX() : slot, mid.getHeight());
+        pages[2].setVisible (! pager);
+        if (! pager)
         {
-            pages[(size_t) i].setEnabled (i * 16 < length);
-            pages[(size_t) i].setToggleState (i == page, juce::dontSendNotification);
+            for (int i = 0; i < 4; ++i)
+            {
+                pages[(size_t) i].setButtonText (names[i]);
+                pages[(size_t) i].setEnabled (i * 16 < length);
+                pages[(size_t) i].setToggleState (std::find (shown.begin(), shown.end(), i) != shown.end(), juce::dontSendNotification);
+                pages[(size_t) i].setTooltip ("Show or hide steps " + juce::String (names[i])
+                                              + ". With several on, they stack, one row of 16 each.");
+            }
+            return;
         }
+        for (auto& b : pages) b.setTooltip ({});
+        pages[0].setButtonText (juce::String::fromUTF8 ("\xe2\x97\x80"));
+        pages[3].setButtonText (juce::String::fromUTF8 ("\xe2\x96\xb6"));
+        pages[0].setEnabled (page > 0);
+        pages[3].setEnabled (page < numPages - 1);
+        for (auto* b : { &pages[0], &pages[3] }) b->setToggleState (false, juce::dontSendNotification);
+        mid.setEnabled (true);
+        mid.setToggleState (true, juce::dontSendNotification);
+        mid.setButtonText (stepSize == seq::sixteenth ? "Bar " + juce::String (page + 1) + " of " + juce::String (numPages)
+                                                      : juce::String (page * 16 + 1) + "-" + juce::String (juce::jmin (length, page * 16 + 16))
+                                                          + " of " + juce::String (length));
+    }
+
+    /** Keeps the pages shown within the pattern: none past its end, one only in pager mode, never none. */
+    void clampPages (std::vector<int>& shown, int length)
+    {
+        const int numPages = (juce::jmax (1, length) + 15) / 16;
+        shown.erase (std::remove_if (shown.begin(), shown.end(), [numPages] (int p) { return p < 0 || p >= numPages; }), shown.end());
+        if (shown.empty()) shown.push_back (0);
+        if (numPages > 4 && shown.size() > 1) shown.resize (1);
+        std::sort (shown.begin(), shown.end());
+    }
+
+    /** Clicking page button `i`: up to 64 steps it turns that page on or off (the last one on stays on);
+        longer patterns step one page back or on. */
+    void clickPage (std::vector<int>& shown, int i, int length)
+    {
+        const int numPages = (juce::jmax (1, length) + 15) / 16;
+        if (numPages <= 4)
+        {
+            const auto it = std::find (shown.begin(), shown.end(), i);
+            if (it == shown.end()) shown.push_back (i);
+            else if (shown.size() > 1) shown.erase (it);
+        }
+        else
+        {
+            const int page = shown.empty() ? 0 : shown.front();
+            shown = { i == 0 ? juce::jmax (0, page - 1) : i == 3 ? juce::jmin (numPages - 1, page + 1) : page };
+        }
+        clampPages (shown, length);
     }
 }
 
@@ -137,18 +194,51 @@ SeqTransport::SeqTransport (SliceLabProcessor& p) : proc (p)
         s.setInternalPlay (! s.isInternalPlay());
         refresh();
     };
-    rec.setTooltip ("Rec: while the sequencer runs, what you play on the pads or keys goes into this pattern,\n"
-                    "on the nearest step (drums, chops, track pads and bass notes). Press Play (or play Live), then play.");
-    rec.setColour (juce::TextButton::buttonOnColourId, theme::red);
-    rec.setColour (juce::TextButton::textColourOnId, juce::Colours::white);
-    rec.onClick = [this]
-    {
-        auto& s = proc.getSequencerUnlocked();
-        s.recording = ! s.recording.load();
-        refresh();
-    };
-    for (auto* b : { &prev, &next, &patternBox, &rec, &play }) addAndMakeVisible (b);
+    rec.setTooltip ("Rec: records a take into the next empty pattern. It counts in (the number shows the beats left),\n"
+                    "then what you play on the pads or keys goes in on the nearest step, and it stops at the end of the take.\n"
+                    "Press again to stop early. Set the count-in, take length and click with the button beside it.");
+    rec.getProperties().set ("solidRed", true);
+    rec.onClick = [this] { toggleRec(); };
+    recSetup.setTooltip ("Rec setup: count-in (1, 2 or 4 bars, with a click), take length (1 to 16 bars) and the click while recording");
+    recSetup.onClick = [this] { showRecSetup(); };
+    for (auto* b : { &prev, &next, &patternBox, &rec, &recSetup, &play }) addAndMakeVisible (b);
     refresh();
+}
+
+void SeqTransport::toggleRec()
+{
+    auto& s = proc.getSequencerUnlocked();
+    if (s.getTakeState() != seq::TakeState::idle)
+        s.stopTake();
+    else
+    {
+        juce::String err;
+        if (proc.startRecordingTake (err) < 0)
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "No empty pattern", err);
+    }
+    refresh();
+}
+
+void SeqTransport::showRecSetup()
+{
+    auto& s = proc.getSequencerUnlocked();
+    juce::PopupMenu m;
+    m.addSectionHeader ("Count-in (the click always plays)");
+    for (int b : { 1, 2, 4 })
+        m.addItem (juce::String (b) + (b == 1 ? " bar" : " bars"), true, s.countInBars.load() == b, [this, b]
+        { proc.getSequencerUnlocked().countInBars = b; refresh(); });
+    m.addSectionHeader ("Take length");
+    for (int b : { 1, 2, 4, 8, 16 })
+        m.addItem (juce::String (b) + (b == 1 ? " bar" : " bars"), true, s.takeBars.load() == b, [this, b]
+        { proc.getSequencerUnlocked().takeBars = b; refresh(); });
+    m.addSectionHeader ("While recording");
+    m.addItem ("Click", true, s.clickWhileRecording.load(), [this]
+    {
+        auto& q = proc.getSequencerUnlocked();
+        q.clickWhileRecording = ! q.clickWhileRecording.load();
+        refresh();
+    });
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (recSetup));
 }
 
 void SeqTransport::stepPattern (int delta)
@@ -186,13 +276,23 @@ void SeqTransport::showPatternMenu()
 void SeqTransport::refresh()
 {
     const auto& s = proc.getSequencer();
-    patternBox.setButtonText ("Pattern " + juce::String (s.current.load() + 1));
+    patternBox.setButtonText ((patternBox.getWidth() < 80 ? "Pat " : "Pattern ") + juce::String (s.current.load() + 1));
     prev.setEnabled (s.current.load() > 0);
     next.setEnabled (s.current.load() < seq::kNumPatterns - 1);
     const bool host = s.isHostDriven() && s.isRunning();
     play.setToggleState (s.isRunning(), juce::dontSendNotification);
     play.setButtonText (host ? "Live" : s.isInternalPlay() ? "Stop" : "Play");
-    rec.setToggleState (s.recording.load(), juce::dontSendNotification);
+    const auto take = s.getTakeState();
+    const int left = s.countInBeatsLeft();
+    rec.setToggleState (take != seq::TakeState::idle, juce::dontSendNotification);
+    rec.setButtonText (take == seq::TakeState::armed || take == seq::TakeState::countIn ? juce::String (left) : juce::String ("Rec"));
+    const int ci = s.countInBars.load(), tb = s.takeBars.load();
+    recSetup.setButtonText (recSetup.getWidth() >= 90 ? juce::String (ci) + " in " + juce::String::fromUTF8 ("\xc2\xb7 ") + juce::String (tb)
+                                                          + (tb == 1 ? " bar " : " bars ") + juce::String::fromUTF8 ("\xe2\x96\xbe")
+                                                        : juce::String::fromUTF8 ("\xe2\x96\xbe"));
+    lastTake = (int) take;
+    lastBeatsLeft = left;
+    lastCurrent = s.current.load();
     lastRunning = s.isRunning();
     lastHost = host;
 }
@@ -200,7 +300,9 @@ void SeqTransport::refresh()
 void SeqTransport::tick()
 {
     const auto& s = proc.getSequencer();
-    if (s.isRunning() != lastRunning || (s.isHostDriven() && s.isRunning()) != lastHost) refresh();
+    if (s.isRunning() != lastRunning || (s.isHostDriven() && s.isRunning()) != lastHost
+        || (int) s.getTakeState() != lastTake || s.countInBeatsLeft() != lastBeatsLeft || s.current.load() != lastCurrent)
+        refresh();
 }
 
 void SeqTransport::paint (juce::Graphics& g)
@@ -216,6 +318,10 @@ void SeqTransport::resized()
     auto r = getLocalBounds();
     play.setBounds (r.removeFromRight (64).reduced (0, 6));
     r.removeFromRight (6);
+    // the setup button shows its settings when there's room (Tracks and Sequencer pages), else just a ▾
+    const bool roomy = getWidth() >= 340;
+    recSetup.setBounds (r.removeFromRight (roomy ? 104 : 20).reduced (0, 6));
+    r.removeFromRight (2);
     rec.setBounds (r.removeFromRight (50).reduced (0, 6));
     r.removeFromRight (8);
     prev.setBounds (r.removeFromLeft (30).reduced (0, 6));
@@ -223,6 +329,7 @@ void SeqTransport::resized()
     next.setBounds (r.removeFromRight (30).reduced (0, 6));
     r.removeFromRight (4);
     patternBox.setBounds (r.reduced (0, 6));
+    refresh();   // labels depend on the widths
 }
 
 //==============================================================================
@@ -242,7 +349,7 @@ GrooveControls::GrooveControls (SliceLabProcessor& p) : proc (p)
     stepSize.setChoices (sizes);
     stepSize.setTooltip ("How long each step is, for this pattern");
     length.setRange (1, seq::kMaxSteps, 1);
-    length.setTooltip ("Steps in this pattern (up to 64). A lane can have its own length on the Sequencer page.");
+    length.setTooltip ("Steps in this pattern (up to 256: 16 bars of 16ths). A lane can have its own length on the Sequencer page.");
 
     swing.onChange = [this] { proc.editSequencer ([v = juce::roundToInt (swing.getValue())] (seq::Sequencer& s) { s.swing = v; }); };
     prob.onChange = [this] { proc.editSequencer ([v = juce::roundToInt (prob.getValue())] (seq::Sequencer& s) { s.probability = v; }); };
@@ -277,17 +384,20 @@ StepCells::StepCells (SliceLabProcessor& p) : proc (p) {}
 juce::Rectangle<float> StepCells::cellBounds (int i) const
 {
     auto r = getLocalBounds().toFloat();
-    if (showNumbers) r.removeFromBottom (16.0f);
-    const float groupGap = 8.0f, gap = 3.0f;
+    const int rows = juce::jmax (1, (int) pages.size());
+    if (showNumbers && rows == 1) r.removeFromBottom (16.0f);   // stacked rows number each cell inside it
+    const float groupGap = 8.0f, gap = 3.0f, rowGap = 4.0f;
     const float w = (r.getWidth() - 3 * groupGap - 12 * gap) / 16.0f;
-    const float x = r.getX() + i * (w + gap) + (i / 4) * (groupGap - gap);
-    return { x, r.getY(), w, r.getHeight() };
+    const float h = (r.getHeight() - (rows - 1) * rowGap) / (float) rows;
+    const int c = i % 16, row = i / 16;
+    const float x = r.getX() + c * (w + gap) + (c / 4) * (groupGap - gap);
+    return { x, r.getY() + row * (h + rowGap), w, h };
 }
 
 int StepCells::cellAt (juce::Point<int> pt) const
 {
-    for (int i = 0; i < 16; ++i)
-        if (cellBounds (i).expanded (2.0f, 0.0f).contains (pt.toFloat())) return i;
+    for (int i = 0; i < numCells(); ++i)
+        if (cellBounds (i).expanded (2.0f, 2.0f).contains (pt.toFloat())) return i;
     return -1;
 }
 
@@ -308,10 +418,20 @@ void StepCells::paint (juce::Graphics& g)
     const int playing = playStep >= 0 ? playStep % laneLen : -1;
     const auto m = mode ? mode() : EditMode::steps;
 
-    for (int i = 0; i < 16; ++i)
+    const bool stacked = pages.size() > 1;
+    for (int cell = 0; cell < numCells(); ++cell)
     {
-        const int step = page * 16 + i;
-        const auto r = cellBounds (i);
+        const int i = cell % 16;
+        const int step = stepOf (cell);
+        const auto r = cellBounds (cell);
+        // stacked rows: each cell shows its step number in its corner
+        const auto cornerNumber = [&] (bool bright)
+        {
+            if (! stacked || r.getHeight() < 16.0f) return;
+            g.setColour (bright ? theme::text : theme::textDim);
+            g.setFont (theme::font (10.0f));
+            g.drawText (juce::String (step + 1), r.reduced (4.0f, 2.0f), juce::Justification::bottomLeft, false);
+        };
         const bool inLane = step < laneLen;
         const auto st = lane != nullptr ? lane->steps[(size_t) step] : seq::Step{};
         const bool accented = acc != nullptr && acc->steps[(size_t) (step % juce::jlimit (1, seq::kMaxSteps, acc->lengthIn (patLen)))].on;
@@ -339,12 +459,13 @@ void StepCells::paint (juce::Graphics& g)
                 g.setColour (juce::Colours::white);
                 g.drawRoundedRectangle (r.reduced (1.0f), 3.0f, 2.0f);
             }
-            if (showNumbers)
+            if (showNumbers && ! stacked)
             {
                 g.setColour (theme::textDim);
                 g.setFont (theme::font (12.0f));
                 g.drawText (juce::String (step + 1), juce::Rectangle<float> (r.getX(), r.getBottom(), r.getWidth(), 16.0f), juce::Justification::centred);
             }
+            cornerNumber (false);
             continue;
         }
         if (inLane && st.on) fill = isAccentLane ? theme::orange : theme::red;
@@ -391,7 +512,8 @@ void StepCells::paint (juce::Graphics& g)
             g.drawRoundedRectangle (r.reduced (1.0f), 3.0f, 2.0f);
         }
 
-        if (showNumbers)
+        cornerNumber (inLane && (st.on || step == playing));
+        if (showNumbers && ! stacked)
         {
             g.setColour (step == playing ? theme::text : theme::textDim);
             g.setFont (theme::font (12.0f));
@@ -445,7 +567,7 @@ void StepCells::setCutoffAt (const juce::MouseEvent& e)
 {
     const int c = cellAt (e.getPosition());
     if (c < 0) return;
-    const int step = page * 16 + c;
+    const int step = stepOf (c);
     const auto r = cellBounds (c);
     // height in the cell sets the value; a right-click (or Alt-click) removes it
     const int v = e.mods.isPopupMenu() || e.mods.isAltDown() ? -1
@@ -468,17 +590,17 @@ void StepCells::mouseDown (const juce::MouseEvent& e)
     const int li = laneOf ? laneOf (pm, false) : -1;
     const int patLen = juce::jlimit (1, seq::kMaxSteps, pat.length);
     const int laneLen = li >= 0 ? pat.lanes[(size_t) li].lengthIn (patLen) : patLen;
-    if (page * 16 + lastCell >= laneLen) return;
+    if (stepOf (lastCell) >= laneLen) return;
     // bass: dragging a note up or down changes its pitch; a click without dragging removes it
     if (const auto* b = bassLane(); b != nullptr && (mode ? mode() : EditMode::steps) == EditMode::steps
-                                    && b->steps[(size_t) (page * 16 + lastCell)].on)
+                                    && b->steps[(size_t) (stepOf (lastCell))].on)
     {
-        pitchStep = page * 16 + lastCell;
+        pitchStep = stepOf (lastCell);
         pitchStart = b->steps[(size_t) pitchStep].note;
         pitchMoved = false;
         return;
     }
-    edit (page * 16 + lastCell, true);
+    edit (stepOf (lastCell), true);
 }
 
 void StepCells::mouseUp (const juce::MouseEvent&)
@@ -501,12 +623,12 @@ void StepCells::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWhee
 {
     const auto* b = bassLane();
     const int c = cellAt (e.getPosition());
-    if (b == nullptr || c < 0 || ! b->steps[(size_t) (page * 16 + c)].on || w.deltaY == 0.0f)
+    if (b == nullptr || c < 0 || ! b->steps[(size_t) (stepOf (c))].on || w.deltaY == 0.0f)
     {
         Component::mouseWheelMove (e, w);
         return;
     }
-    setBassNote (page * 16 + c, b->steps[(size_t) (page * 16 + c)].note + (w.deltaY > 0.0f ? 1 : -1));
+    setBassNote (stepOf (c), b->steps[(size_t) (stepOf (c))].note + (w.deltaY > 0.0f ? 1 : -1));
 }
 
 void StepCells::mouseDrag (const juce::MouseEvent& e)
@@ -525,8 +647,8 @@ void StepCells::mouseDrag (const juce::MouseEvent& e)
     if (c < 0 || c == lastCell) return;
     lastCell = c;
     const auto& pat = proc.getSequencer().pattern();
-    if (page * 16 + c >= pat.length) return;
-    edit (page * 16 + c, false);
+    if (stepOf (c) >= pat.length) return;
+    edit (stepOf (c), false);
 }
 
 void StepCells::tick()
@@ -651,7 +773,7 @@ DrumView::DrumView (SliceLabProcessor& p)
         pages[(size_t) i].setButtonText (pageNames[i]);
         pages[(size_t) i].setColour (juce::TextButton::buttonOnColourId, theme::pale);
         pages[(size_t) i].setColour (juce::TextButton::textColourOnId, theme::paleText);
-        pages[(size_t) i].onClick = [this, i] { cells.page = i; refresh(); };
+        pages[(size_t) i].onClick = [this, i] { clickPage (cells.pages, i, proc.getSequencer().pattern().length); refresh(); };
         addAndMakeVisible (pages[(size_t) i]);
     }
     cells.showNumbers = true;
@@ -761,8 +883,8 @@ void DrumView::refresh()
         col.mute.setToggleState (li >= 0 && pat.lanes[(size_t) li].mute, juce::dontSendNotification);
         col.solo.setToggleState (li >= 0 && pat.lanes[(size_t) li].solo, juce::dontSendNotification);
     }
-    if (cells.page * 16 >= pat.length) cells.page = 0;
-    refreshPages (pages, cells.page, pat.length);
+    clampPages (cells.pages, pat.length);
+    refreshPages (pages, cells.pages, pat.length, pat.stepSize);
     groove.refresh();
     channel.setValue (proc.drumChannel.load());
     cells.repaint();
@@ -829,6 +951,7 @@ void DrumView::resized()
         clearLane.setBounds (top.removeFromRight (64));
         top.removeFromRight (10);
         layoutPages (pages, top.removeFromRight (juce::jmin (260, top.getWidth() / 2)));
+        refreshPages (pages, cells.pages, proc.getSequencer().pattern().length, proc.getSequencer().pattern().stepSize);
         top.removeFromRight (10);
         editMode.setBounds (top.removeFromRight (juce::jmin (480, top.getWidth())));
         inner.removeFromTop (6);
@@ -966,12 +1089,13 @@ SequencerView::Row::Row (SequencerView& o, int l) : owner (o), lane (l), cells (
 void SequencerView::Row::resized()
 {
     auto r = getLocalBounds().reduced (0, 3);
-    name.setBounds (r.removeFromLeft (nameWidth - 8));
+    const auto top = [&] (juce::Rectangle<int> b) { return b.withHeight (rowHeight - 6); };   // the lane's controls stay one row tall
+    name.setBounds (top (r.removeFromLeft (nameWidth - 8)));
     r.removeFromLeft (8);
-    auto ms = r.removeFromLeft (msWidth);
+    auto ms = top (r.removeFromLeft (msWidth));
     mute.setBounds (ms.removeFromLeft (msWidth / 2).reduced (1, 0));
     solo.setBounds (ms.reduced (1, 0));
-    length.setBounds (r.removeFromRight (lengthWidth - 8));
+    length.setBounds (top (r.removeFromRight (lengthWidth - 8)));
     r.removeFromRight (8);
     r.removeFromLeft (8);
     cells.setBounds (r);
@@ -1007,7 +1131,7 @@ SequencerView::SequencerView (SliceLabProcessor& p) : proc (p), groove (p)
         pages[(size_t) i].setButtonText (pageNames[i]);
         pages[(size_t) i].setColour (juce::TextButton::buttonOnColourId, theme::pale);
         pages[(size_t) i].setColour (juce::TextButton::textColourOnId, theme::paleText);
-        pages[(size_t) i].onClick = [this, i] { page = i; refresh(); };
+        pages[(size_t) i].onClick = [this, i] { clickPage (shownPages, i, proc.getSequencer().pattern().length); refresh(); };
         addAndMakeVisible (pages[(size_t) i]);
     }
     addAndMakeVisible (groove);
@@ -1113,16 +1237,20 @@ void SequencerView::rebuildRows()
 void SequencerView::layoutRows()
 {
     const int w = viewport.getMaximumVisibleWidth();
-    content.setSize (w, (int) rows.size() * rowHeight + 4);
+    // with several pages on, each lane's row grows a row of steps per page
+    const int h = rowHeight + ((int) shownPages.size() - 1) * subRowHeight;
+    content.setSize (w, (int) rows.size() * h + 4);
     for (int i = 0; i < (int) rows.size(); ++i)
-        rows[(size_t) i]->setBounds (0, i * rowHeight, w, rowHeight);
+        rows[(size_t) i]->setBounds (0, i * h, w, h);
 }
 
 void SequencerView::refresh()
 {
     const auto& pat = proc.getSequencer().pattern();
     if (rows.size() != pat.lanes.size()) rebuildRows();
-    if (page * 16 >= pat.length) page = 0;
+    const auto before = shownPages;
+    clampPages (shownPages, pat.length);
+    const bool relayout = before.size() != shownPages.size() || rows.empty() || rows.front()->cells.pages.size() != shownPages.size();
     for (int i = 0; i < (int) rows.size(); ++i)
     {
         auto& row = *rows[(size_t) i];
@@ -1132,11 +1260,12 @@ void SequencerView::refresh()
         row.solo.setToggleState (l.solo, juce::dontSendNotification);
         row.solo.setVisible (l.isSound());
         if (! row.length.isDragging()) row.length.setValue (l.length);
-        row.cells.page = page;
+        row.cells.pages = shownPages;
         row.cells.repaint();
     }
+    if (relayout) layoutRows();
     addLane.setEnabled (pat.lanes.size() < (size_t) seq::kMaxLanes);
-    refreshPages (pages, page, pat.length);
+    refreshPages (pages, shownPages, pat.length, pat.stepSize);
     groove.refresh();
     repaint (gridHeader);
 }
@@ -1163,6 +1292,7 @@ void SequencerView::resized()
         editMode.setBounds (top.removeFromLeft (juce::jmin (420, top.getWidth() / 3)).withSizeKeepingCentre (juce::jmin (420, top.getWidth() / 3), 30));
         top.removeFromLeft (12);
         layoutPages (pages, top.removeFromLeft (240).withSizeKeepingCentre (240, 30));
+        refreshPages (pages, shownPages, proc.getSequencer().pattern().length, proc.getSequencer().pattern().stepSize);
         top.removeFromLeft (16);
         groove.setBounds (top);
     }
@@ -1192,7 +1322,7 @@ void SequencerView::paint (juce::Graphics& g)
             const float w = (cr.getWidth() - 3 * groupGap - 12 * gap) / 16.0f;
             const float x = (float) origin.x + i * (w + gap) + (i / 4) * (groupGap - gap);
             g.setColour (i % 4 == 0 ? theme::textSoft : theme::textDim);
-            g.drawText (juce::String (page * 16 + i + 1), juce::Rectangle<float> (x, (float) gridHeader.getY(), w, (float) gridHeader.getHeight()),
+            g.drawText (juce::String (shownPages.front() * 16 + i + 1), juce::Rectangle<float> (x, (float) gridHeader.getY(), w, (float) gridHeader.getHeight()),
                         juce::Justification::centred);
         }
         g.setColour (theme::textDim);

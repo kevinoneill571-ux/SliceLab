@@ -103,6 +103,11 @@ Bank buttons: green = the bank shown in the center, white dot = the bank has sam
 blue = a key just played a pad in that bank while another bank is shown. Only clicking a bank
 button changes which bank is shown, and the plugin always opens on bank A.
 
+**PADS CUT** (under the bank buttons) decides what a new hit stops, so you can hear the chops the way a track
+will play them. *Any pad* (the default): each hit stops whatever was playing, one chop at a time. *Same pad*:
+hitting a pad again stops its own last hit. *Off*: hits overlap. Each program keeps its own setting, and
+**SLICE TO NEW TRACK** gives the new track the same one (change it there on the Tracks page).
+
 ### Playing the pads from a MIDI keyboard
 Nothing to map: keys count up from the **low key** (C1 by default) across every bank.
 Keys 1-16 play bank A, key 17 plays bank B pad 1, key 33 plays bank C pad 1, and so on.
@@ -198,11 +203,14 @@ keep ringing between hits, as the circuit does, so fast repeats don't restart fr
 ## Sequencer
 A step sequencer runs across the whole plugin: it plays the drums, and also **chops** and **track pads**.
 
-- **16 patterns** of up to **64 steps**. ◀ ▶ (or the Left / Right keys on the Drums and Sequencer pages) change
+- **16 patterns** of up to **256 steps** (16 bars of 16ths). ◀ ▶ (or the Left / Right keys on the Drums and Sequencer pages) change
   pattern; click the pattern name to copy it to another pattern, clear its steps or reset its lanes.
 - **Timing**: when Live plays, the sequencer follows Live's song position (step 1 on each bar line) and tempo.
   When Live is stopped, **PLAY** runs it on its own at Live's tempo.
-- **Step row** (Drums page): 16 steps of the voice you clicked. **1-16 / 17-32 / 33-48 / 49-64** pick the page.
+- **Step row** (Drums page): 16 steps of the voice you clicked. **1-16 / 17-32 / 33-48 / 49-64** each turn a page on or
+  off (the last one on stays on); the pages on stack, one row of 16 each, so you can see up to all 64 steps at once,
+  each cell numbered. The Sequencer page works the same way, each lane growing a row per page. Patterns over 64 steps
+  show **◀ Bar 5 of 16 ▶** instead, one page at a time.
   Click a step to switch it on or off, or drag across to paint several.
 - **Edit mode** decides what a click does: **Steps** (on / off), **Accent** (accents that step for every lane),
   **Prob** (plays only some of the time, by the Prob amount; shows %), **Flam** (a quieter grace hit just
@@ -211,7 +219,7 @@ A step sequencer runs across the whole plugin: it plays the drums, and also **ch
   as the RD-8's Random function does (good for random tom fills).
 - **Groove**: **Swing** pushes every second step later (Off = straight, 66% feels like triplets), **Prob** is the
   chance for Prob steps, **Flam** is the grace hit's spacing, **Step size** (1/8, 1/8T, 1/16, 1/16T, 1/32) and
-  **Length** (1-64 steps) belong to the pattern.
+  **Length** (1-256 steps) belong to the pattern.
 - **SEQUENCER page**: every lane of the pattern on one grid. **+ ADD LANE** adds a drum voice, a **chop** of the
   program on screen (the Edit page's sample) or a **pad of one of your tracks** (up to 24 lanes). Click a lane's
   name to change its sound, clear it or remove it. **M** mutes a lane, **S** solos it (solo wins over mute, as on the RD-8), and **Length** gives a lane
@@ -221,9 +229,39 @@ A step sequencer runs across the whole plugin: it plays the drums, and also **ch
 - **Bass lane**: **+ ADD LANE → Bass** gives the pattern its own bass notes, played by the Bass page's synth.
   Each on-step shows its note (C1 ...) and length (L2 = two steps). Drag a step up or down (or use the mouse
   wheel) to change its note; a click without dragging switches it off. In **Repeat** mode a click lengthens the note.
-- **Rec** (left of Play) records what you play into the pattern on screen: the pads, a MIDI keyboard, the drum
-  names and bass notes, each put on the nearest step. Bass notes keep the note and how long you held it.
+- **Rec** records a **take**: what you play on the pads, a MIDI keyboard, the drum names and bass notes, each put
+  on the nearest step (bass notes keep the note and how long you held it). The same Rec is on the Tracks, Drums
+  and Sequencer pages.
+  - Each take goes into the **next empty pattern** (the one on screen if it's empty), so every take is its own
+    pattern and its own row on the Patterns page. Combine them on the Grid.
+  - The button beside Rec (**1 in · 2 bars ▾**, or just **▾** where there's less room) sets the **count-in**
+    (1, 2 or 4 bars), the **take length** (1, 2, 4, 8 or 16 bars; 1 bar in and 4-bar takes to start with) (a take records all its bars even if Live's loop
+    wraps back in the middle) and whether the **click** plays while recording (on
+    unless you untick it). The click always plays during the count-in.
+  - From a stop, Rec starts the sequencer and counts in exactly those bars at the tempo; recording starts on the
+    next downbeat. If Live or the sequencer is already playing, the count-in starts at the next bar line.
+    A hit just before the first step lands on it.
+  - Rec turns solid red and shows the beats left of the count-in, then REC. It stops by itself at the end of the
+    take (the pattern keeps playing); press it again to stop early. Moving Live's song position ends a take.
+  - The click is only heard: it isn't in stems, exports or resampling.
 - Not in this version: fills, live note repeat and recording knob moves.
+
+## Patterns
+
+The **PATTERNS** page lists every pattern that has something in it (there are 16 slots). Each row shows:
+- the pattern's length in bars and how long that lasts at Live's tempo (*2 bars · 3.8 s at 126 BPM*; the
+  standalone app uses its Tempo field), *On the Grid* if the song uses it, and *● REC* on the pattern being recorded
+- its parts: Drums, Bass, the Edit page's chops and each track, each with its length in bars (a part can be
+  shorter than its pattern and repeat), and a strip of the steps that have a hit (one cell per beat for patterns
+  over 4 bars).
+
+Click the **×** on a part to delete just that part (a track's hits, say, keeping the drums). **DELETE** clears
+the whole pattern; if the Grid's song uses it, SliceLab asks first and takes its blocks off the Grid.
+
+To hear a pattern on its own, use the buttons in its row's bottom right corner: **▶** plays it on a loop (the row
+gets a green outline and a playhead moves along its steps), **❚❚** pauses it where it is and ▶ carries on from
+there, and **■** stops it and goes back to the start. One pattern plays at a time. While Live is playing, the
+sequencer follows Live, so these are greyed out until you stop Live.
 
 ## Grid (the song)
 The **GRID** page builds a song from your patterns, one row per instrument: the **drums**, the **chops** of the
@@ -306,6 +344,18 @@ The plugin switches to the **TRACKS** view (use the EDIT / TRACKS switch at the 
   **CHOP** (which chop it plays, or None), Tune, Fine, Level, Pan, Attack, Decay, Reverse,
   One shot / Note on, and Mute group. Or click a chop on the waveform to put it on the selected pad.
   **RESET PADS** puts the chops back in order with their original settings.
+- **PADS CUT** decides what a new hit stops. *Any pad* (the default): each hit stops whatever the track was
+  playing, so one sound plays at a time. *Same pad*: hitting a pad again stops its own last hit, and other
+  pads ring on. *Off*: hits overlap. Mute groups still work on top of this.
+- **Recording patterns**: the bottom bar has the same pattern controls as the Drums and Sequencer pages:
+  ◀ **Pattern** ▶, **REC**, the Rec setup and **PLAY**. Press REC, play the pads after the count-in, and the take
+  goes into the next empty pattern, each pad on its own lane, on the nearest step (see **Rec** under Drums).
+  See your takes on the Patterns page.
+- **PLAY SLICE** (bottom right): hold it to hear the selected pad's slice. Click a pad to choose it; each track
+  starts on pad A01 (chop 1), also when you switch tracks or open a set.
+- **DELETE TAKE** (after the Rec controls) clears the take you just recorded and stays on its pattern, so the next
+  REC records into the same slot: try again without using up patterns. During a take it stops it and clears it.
+  If the Grid's song uses that pattern, it asks first.
 - Each track keeps its own copy of the audio. Editing the sample afterwards doesn't change your tracks.
 - **SAVE FILE** writes the track (audio, chops and pads) to a `.slicetrack` file. **LOAD FILE**
   (or dragging a `.slicetrack` onto the plugin) adds it as a new track on the next free channel.
@@ -361,7 +411,7 @@ codesign --force --deep -s - "$A/Standalone/SliceLab.app" && ditto "$A/Standalon
 - `Source/Sequencer.*`: patterns, lanes and steps, the song (rows of pattern blocks), recording, and the engine that plays them in time with Live
 - `Source/StemExport.*`: stem export (offline pattern and song render, recording from Live, WAV files); `ExportPanel.*`: its panel
 - `Source/PluginProcessor.*`: 32-voice slice sampler, MIDI-channel routing to tracks, undo, state save/load, `.slicetrack` files
-- `Source/WaveformView.*`, `PadGrid.*`, `Panels.*` (CHOP / TRIM / PAD / PROCESS tabs), `SamplerView.*` (Sampler page), `BassView.*` (Bass page), `DrumView.*` (Drums and Sequencer pages), `GridView.*` (Grid page), `TrackView.*` (tracks view waveform and panel), `TuneStrip.*` (key / tempo / pitch strip), `LibraryPanel.*` (sample library list), `Widgets.*` (MPC-style fields and buttons), `Theme.h`, `PluginEditor.*`: UI
+- `Source/WaveformView.*`, `PadGrid.*`, `Panels.*` (CHOP / TRIM / PAD / PROCESS tabs), `SamplerView.*` (Sampler page), `BassView.*` (Bass page), `DrumView.*` (Drums and Sequencer pages), `GridView.*` (Grid page), `PatternsView.*` (Patterns page), `TrackView.*` (tracks view waveform and panel), `TuneStrip.*` (key / tempo / pitch strip), `LibraryPanel.*` (sample library list), `Widgets.*` (MPC-style fields and buttons), `Theme.h`, `PluginEditor.*`: UI
 
 ## Licence
 SliceLab is free software under the GNU Affero General Public License v3 (see [LICENSE](LICENSE)). It is built with [JUCE](https://juce.com), used here under JUCE's AGPLv3 option.

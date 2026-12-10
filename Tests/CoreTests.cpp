@@ -1171,6 +1171,211 @@ int main()
             CHECK (p.getData().slices[0].tuneSemis == 5.0f && p.getProgramInfo (4).name.endsWith ("3"), "each keeps its slice's pad settings and number");
         }
 
+        // Pads cut on the Edit page: saved with the program, and a new track starts with it
+        {
+            SliceLabProcessor p;
+            makeToneProcessor (p, 2.0, 220.0);
+            const int n = p.getData().numSamples();
+            p.applyEdit ([n] (SampleData& d) { d.slices = slicesFromBoundaries ({ n / 4, n / 2, 3 * n / 4 }, n); });
+            CHECK (p.getEditorPadsCut() == Track::PadsCut::anyPad, "the Edit page's pads cut Any pad by default");
+            auto hit = [&] (int idx)
+            {
+                juce::AudioBuffer<float> io (2, 512);
+                p.uiNoteOn (SliceLabProcessor::kEditorSource, idx, 1.0f);
+                for (int k = 0; k < 4; ++k) { juce::MidiBuffer none; p.processBlock (io, none); }
+            };
+            auto sounding = [&]
+            {
+                int v = 0;
+                for (int i = 0; i < SliceLabProcessor::kMaxVoices; ++i)
+                    if (p.voiceSources[(size_t) i].load() == SliceLabProcessor::kEditorSource && p.voicePlayheads[(size_t) i].load() >= 0) ++v;
+                return v;
+            };
+            hit (0); hit (1); hit (2);
+            CHECK (sounding() == 1, "Edit page, Any pad: one chop sounds at a time (" + std::to_string (sounding()) + ")");
+            p.setEditorPadsCut (Track::PadsCut::samePad);
+            hit (0); hit (0);
+            CHECK (sounding() == 2, "Edit page, Same pad: a pad stops its own last hit (" + std::to_string (sounding()) + ")");
+            p.setEditorPadsCut (Track::PadsCut::off);
+            hit (1);
+            CHECK (sounding() == 3, "Edit page, Off: hits overlap (" + std::to_string (sounding()) + ")");
+
+            p.setEditorPadsCut (Track::PadsCut::samePad);
+            juce::String err;
+            CHECK (p.sliceToNewTrack (err) == 0 && p.getTrack (0).padsCut == Track::PadsCut::samePad, "Slice to new track keeps the Edit page's pads cut");
+            juce::MemoryBlock state;
+            p.getStateInformation (state);
+            SliceLabProcessor q;
+            q.setStateInformation (state.getData(), (int) state.getSize());
+            CHECK (q.getEditorPadsCut() == Track::PadsCut::samePad, "the Edit page's pads cut is saved");
+        }
+
+        // Pads cut on tracks: Any pad (the default), Same pad, Off
+        {
+            SliceLabProcessor p;
+            makeToneProcessor (p, 2.0, 220.0);
+            const int n = p.getData().numSamples();
+            p.applyEdit ([n] (SampleData& d) { d.slices = slicesFromBoundaries ({ n / 4, n / 2, 3 * n / 4 }, n); });
+            juce::String err;
+            CHECK (p.sliceToNewTrack (err) == 0 && p.getTrack (0).padsCut == Track::PadsCut::anyPad, "a new track's pads cut Any pad");
+            const int ch = p.getTrack (0).midiChannel;
+            auto hit = [&] (int note)
+            {
+                juce::AudioBuffer<float> io (2, 512);
+                juce::MidiBuffer m;
+                m.addEvent (juce::MidiMessage::noteOn (ch, note, 1.0f), 0);
+                p.processBlock (io, m);
+                for (int k = 0; k < 3; ++k) { juce::MidiBuffer none; p.processBlock (io, none); }   // the cut fades in 5 ms
+            };
+            auto sounding = [&]
+            {
+                int v = 0;
+                for (int i = 0; i < SliceLabProcessor::kMaxVoices; ++i)
+                    if (p.voiceSources[(size_t) i].load() == 0 && p.voicePlayheads[(size_t) i].load() >= 0) ++v;
+                return v;
+            };
+            hit (36); hit (37); hit (38);
+            CHECK (sounding() == 1, "Any pad: each hit stops what the track was playing (" + std::to_string (sounding()) + " sounding)");
+            p.setTrackPadsCut (0, Track::PadsCut::samePad);
+            hit (36); hit (37); hit (37);
+            CHECK (sounding() == 3, "Same pad: a pad stops only its own last hit (" + std::to_string (sounding()) + " sounding)");
+            p.setTrackPadsCut (0, Track::PadsCut::off);
+            hit (37);
+            CHECK (sounding() == 4, "Off: hits overlap (" + std::to_string (sounding()) + " sounding)");
+
+            juce::MemoryBlock state;
+            p.getStateInformation (state);
+            SliceLabProcessor q;
+            q.setStateInformation (state.getData(), (int) state.getSize());
+            CHECK (q.getNumTracks() == 1 && q.getTrack (0).padsCut == Track::PadsCut::off, "Pads cut is saved with the track");
+            CHECK (p.selectedTrackPad == 0, "a new track starts on pad A01 (chop 1)");
+            p.selectedTrackPad = 5;
+            p.getStateInformation (state);
+            SliceLabProcessor r;
+            r.setStateInformation (state.getData(), (int) state.getSize());
+            CHECK (r.selectedTrackPad == 0, "a set opens with the first pad selected, for Play slice");
+
+            if (auto snapshotPath = juce::SystemStats::getEnvironmentVariable ("SLICELAB_SNAPSHOT", {}); snapshotPath.isNotEmpty())
+            {
+                const int uid = p.getTrack (0).uid;
+                p.editSequencer ([uid] (seq::Sequencer& s)
+                {
+                    auto& a = s.patterns[0];
+                    for (int i : { 0, 4, 8, 12 }) a.lanes[1].steps[(size_t) i].on = true;
+                    for (int i : { 4, 12 }) a.lanes[3].steps[(size_t) i].on = true;
+                    seq::Lane b; b.kind = seq::LaneKind::bass;
+                    for (int i : { 0, 3, 6, 10 }) b.steps[(size_t) i].on = true;
+                    a.lanes.push_back (b);
+                    s.song.rows.push_back ({});
+                    s.song.rows.back().blocks.push_back ({ 0, 0, 4 });
+                    auto& c = s.patterns[2];
+                    seq::Lane t; t.kind = seq::LaneKind::trackPad; t.trackUid = uid;
+                    for (int i : { 0, 3, 6, 9, 12, 14, 15 }) t.steps[(size_t) i].on = true;
+                    c.lanes.push_back (t);
+                    auto& d = s.patterns[3];
+                    d.length = 32;
+                    for (int i = 0; i < 32; i += 2) d.lanes[2].steps[(size_t) i].on = true;
+                    seq::Lane t2 = t; t2.index = 1;
+                    d.lanes.push_back (t2);
+                    auto& e = s.patterns[4];
+                    e.length = 128;
+                    for (int i = 0; i < 128; i += 4) e.lanes[1].steps[(size_t) i].on = true;
+                    s.takeBars = 8;
+                    s.countInBars = 2;
+                    s.startTake (2);   // counting in: Rec shows the beats left
+                });
+                auto snap = [&] (int page, const juce::String& suffix)
+                {
+                    p.viewMode = page;
+                    std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+                    ed->setSize (1100, 880);
+                    const auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+                    juce::File f (snapshotPath + suffix + ".png");
+                    f.deleteFile();
+                    juce::FileOutputStream fos (f);
+                    juce::PNGImageFormat().writeImageToStream (img, fos);
+                    std::cout << "  wrote snapshot " << f.getFullPathName() << "\n";
+                };
+                snap (SliceLabProcessor::kPatternsPage, "_patterns");
+                snap (1, "_tracks_rec");
+                snap (4, "_drums_rec");
+                p.editSequencer ([] (seq::Sequencer& s) { s.stopTake(); s.setInternalPlay (false); s.current = 4; });
+                snap (5, "_seq_long");
+                // a 64-step pattern with pages 1-16 and 33-48 on: two rows of steps, stacked
+                p.editSequencer ([] (seq::Sequencer& s)
+                {
+                    s.patterns[5] = s.patterns[4];
+                    s.patterns[5].length = 64;
+                    for (auto& l : s.patterns[5].lanes)
+                        for (int i = 0; i < 64; ++i) l.steps[(size_t) i].on = (i % 4 == 0) || i == 34 || i == 39;
+                    s.current = 5;
+                });
+                auto snapPages = [&] (int page, const juce::String& suffix)
+                {
+                    p.viewMode = page;
+                    std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+                    ed->setSize (1100, 880);
+                    std::function<void (juce::Component&)> click = [&] (juce::Component& c)
+                    {
+                        if (auto* b = dynamic_cast<juce::TextButton*> (&c); b != nullptr && b->getButtonText() == "33-48" && b->onClick)
+                            b->onClick();
+                        for (auto* ch : c.getChildren()) click (*ch);
+                    };
+                    click (*ed);
+                    const auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+                    juce::File f (snapshotPath + suffix + ".png");
+                    f.deleteFile();
+                    juce::FileOutputStream fos (f);
+                    juce::PNGImageFormat().writeImageToStream (img, fos);
+                    std::cout << "  wrote snapshot " << f.getFullPathName() << "\n";
+                };
+                snapPages (4, "_drums_pages");
+                snapPages (5, "_seq_pages");
+                p.editSequencer ([] (seq::Sequencer& s) { s.current = 2; });
+                p.getSequencerUnlocked().auditionPlay (0);
+                p.getSequencerUnlocked().auditionPause();
+                snap (SliceLabProcessor::kPatternsPage, "_patterns_paused");
+                p.getSequencerUnlocked().auditionStop();
+            }
+        }
+
+        // Patterns page: parts of a pattern, deleting a part or a whole pattern
+        {
+            seq::Sequencer s;
+            auto& pat = s.patterns[2];
+            pat.lanes[1].steps[0].on = pat.lanes[1].steps[4].on = true;          // a drum
+            seq::Lane tl; tl.kind = seq::LaneKind::trackPad; tl.index = 0; tl.trackUid = 7;
+            tl.steps[2].on = tl.steps[6].on = tl.steps[10].on = true;
+            pat.lanes.push_back (tl);
+            CHECK (seq::partsOf (s.patterns[0]).empty(), "a new pattern has no parts");
+            auto parts = seq::partsOf (pat);
+            CHECK (parts.size() == 2 && parts[0].kind == seq::RowKind::drums && parts[0].hits == 2
+                       && parts[1].kind == seq::RowKind::track && parts[1].trackUid == 7 && parts[1].hits == 3,
+                   "a pattern's parts: drums (2 hits) and the track (3 hits)");
+            const auto steps = seq::stepsWithHits (pat);
+            CHECK (steps.size() == 16 && steps[0] && steps[2] && ! steps[1], "the step strip shows where the hits are");
+            pat.lanes.back().length = 32;
+            pat.length = 32;
+            parts = seq::partsOf (pat);
+            CHECK (parts[0].steps == 32 && seq::barsText (parts[0].steps * seq::stepBeats (pat.stepSize) / 4.0) == "2 bars"
+                       && seq::barsText (1.0) == "1 bar" && seq::barsText (0.75) == "0.75 bar",
+                   "parts show their length in bars (2 bars, 1 bar, 0.75 bar)");
+            pat.lanes.back().length = 0;
+            pat.length = 16;
+
+            seq::SongRow drums; drums.kind = seq::RowKind::drums; drums.blocks.push_back ({ 2, 0, 2 });
+            seq::SongRow track; track.kind = seq::RowKind::track; track.trackUid = 7; track.blocks.push_back ({ 2, 0, 2 });
+            s.song.rows = { drums, track };
+            CHECK (s.patternInSong (2) && ! s.patternInSong (0), "it knows which patterns the song uses");
+            s.deletePart (2, seq::RowKind::track, 7);
+            parts = seq::partsOf (pat);
+            CHECK (parts.size() == 1 && parts[0].kind == seq::RowKind::drums && s.song.rows[1].blocks.empty() && s.song.rows[0].blocks.size() == 1,
+                   "deleting a part keeps the rest, and takes only that row's blocks off the Grid");
+            s.deletePattern (2);
+            CHECK (seq::partsOf (s.patterns[2]).empty() && ! s.patternInSong (2) && s.patterns[2].lanes.size() == seq::Sequencer::defaultLanes().size(),
+                   "deleting a pattern clears it and takes it off the Grid");
+        }
+
         // Flip to mono: one channel becomes a new mono program
         {
             SliceLabProcessor p;
@@ -2294,12 +2499,15 @@ int main()
                 CHECK (edge (knob) < 0.5 * edge (bright), "Auto off: the Cutoff knob (2 kHz) plays instead of the automation");
                 setParam (p, "drum_flt_auto", 1.0f);
 
-                // Rec writes the value at the step playing
-                sqr.recording = true;
+                // Rec writes the value at the step playing (once the take's count-in is over)
+                sqr.countInBars = 1;
+                sqr.takeBars = 4;
+                sqr.startTake (sqr.current.load());
+                run (p, (int) (2 * 16 * stepLen / 512) + 2, nullptr, &head);   // to the next bar line, then a bar's count-in
                 bool wrote = false;
                 p.editSequencer ([&wrote] (seq::Sequencer& sq) { wrote = sq.recordCutoff (77); });
                 const int at = sqr.getStep() % 16;
-                sqr.recording = false;
+                sqr.stopTake();
                 bool idle = true;
                 p.editSequencer ([&idle] (seq::Sequencer& sq) { idle = ! sq.recordCutoff (5); });
                 CHECK (wrote && idle && sqr.pattern().cutoff[(size_t) at] == 77, "Rec writes the cutoff into the step playing (not without Rec)");
@@ -2613,14 +2821,45 @@ int main()
                    "bass notes are saved with the set (pitch and length)");
         }
 
-        // Rec: hits on pads and keys go into the pattern, on the nearest step
+        // Rec: a take counts in for exactly the bars chosen, then hits go into the pattern on the nearest step
         {
             SliceLabProcessor p;
             fresh (p);
             clearPattern (p);
-            p.getSequencerUnlocked().recording = true;
-            p.getSequencerUnlocked().setInternalPlay (true);
-            run (p, (int) std::lround (4.0 * stepLen / 512.0), nullptr);   // to step 5
+            auto& sq = p.getSequencerUnlocked();
+            sq.countInBars = 2;
+            sq.takeBars = 1;
+            juce::String err;
+            CHECK (p.startRecordingTake (err) == 0 && sq.getTakeState() == seq::TakeState::armed,
+                   "Rec from a stop takes the empty pattern on screen");
+            // the count-in: 2 bars = 8 clicks, one a beat, the first of each bar a downbeat, nothing recorded yet
+            const int beatLen = 4 * stepLen;
+            std::vector<std::pair<int, bool>> heard;
+            juce::AudioBuffer<float> io (2, 512);
+            int clock = 0;
+            while (clock < 8 * beatLen - 256)
+            {
+                io.clear();
+                juce::MidiBuffer none;
+                p.processBlock (io, none);
+                const seq::Click* cl = nullptr;
+                for (int i = 0, n = sq.getClicks (cl); i < n; ++i) heard.push_back ({ clock + cl[i].offset, cl[i].downbeat });
+                clock += 512;
+            }
+            // Click is on by default, so the take's first beat clicks too (a downbeat), right after the count-in
+            const bool takeClicks = heard.size() == 9 && std::abs (heard[8].first - (int) std::lround (8 * 0.5 * SR)) <= 1 && heard[8].second;
+            if (heard.size() == 9) heard.pop_back();
+            bool onTime = heard.size() == 8;
+            for (size_t i = 0; onTime && i < heard.size(); ++i)
+                onTime = std::abs (heard[i].first - (int) std::lround (i * 0.5 * SR)) <= 1 && heard[i].second == (i % 4 == 0);
+            CHECK (onTime, "the count-in is 2 bars: 8 clicks a beat apart, a downbeat each bar (" + std::to_string (heard.size()) + " clicks)");
+            CHECK (takeClicks, "with Click on, the click goes on into the take (its first beat)");
+            CHECK (sq.getTakeState() == seq::TakeState::countIn && sq.countInBeatsLeft() == 1, "Rec shows the beats left (1 near the end)");
+            // a hit a moment before the first step lands on it
+            p.drumUiHit (DrumSynth::kick);
+            run (p, 1, nullptr);
+            CHECK (sq.getTakeState() == seq::TakeState::recording, "recording starts right after the count-in (8 beats)");
+            run (p, (int) std::lround (4.0 * stepLen / 512.0) - 1, nullptr);   // to step 5
             p.drumUiHit (DrumSynth::snare);
             p.bassUiNote (43, 0.8f);
             run (p, (int) std::lround (2.0 * stepLen / 512.0), nullptr);   // hold it 2 steps
@@ -2631,12 +2870,128 @@ int main()
             const seq::Lane* bassRec = nullptr;
             for (const auto& l : pat.lanes) if (l.kind == seq::LaneKind::bass) bassRec = &l;
             CHECK (pat.lanes[(size_t) sdLane].steps[4].on, "a snare played on step 5 is recorded on step 5");
+            CHECK (pat.lanes[(size_t) bdLane].steps[0].on, "a kick played just before the first step lands on step 1");
             CHECK (bassRec != nullptr && bassRec->steps[4].on && bassRec->steps[4].note == 43 && bassRec->steps[4].ties == 2,
                    "a bass note is recorded with its pitch and length (G1, 2 steps)");
+            run (p, (int) std::lround (10.0 * stepLen / 512.0) + 1, nullptr);   // past the take's 1 bar
+            CHECK (sq.getTakeState() == seq::TakeState::idle && ! sq.recording.load() && sq.isRunning(),
+                   "the take stops by itself after its length, and the pattern keeps playing");
             const int snaresBefore = hitsOf (p, DrumSynth::snare);
-            p.getSequencerUnlocked().recording = false;
             run (p, (int) std::lround (16.0 * stepLen / 512.0) + 1, nullptr);
             CHECK (hitsOf (p, DrumSynth::snare) == snaresBefore + 1, "and plays back from the pattern");
+
+            // the next take goes into the next empty pattern, as long as asked
+            sq.takeBars = 16;
+            CHECK (p.startRecordingTake (err) == 1 && sq.current.load() == 1 && p.getSequencer().patterns[1].length == 256,
+                   "the next take gets the next empty pattern (Pattern 2), 16 bars = 256 steps");
+            sq.stopTake();
+            CHECK (! sq.recording.load(), "pressing Rec again ends the take");
+
+            // Delete take: clears the last take and keeps its slot for the retake
+            p.editSequencer ([] (seq::Sequencer& s) { s.patterns[1].lanes[1].steps[3].on = true; });   // a take that didn't work
+            CHECK (p.deleteLastTake() == 1 && seq::partsOf (p.getSequencer().patterns[1]).empty() && sq.current.load() == 1
+                       && ! seq::partsOf (p.getSequencer().patterns[0]).empty(),
+                   "Delete take clears only the last take's pattern and stays on it");
+            CHECK (p.startRecordingTake (err) == 1, "the retake records into the same slot");
+            p.editSequencer ([] (seq::Sequencer& s) { s.patterns[1].lanes[1].steps[0].on = true; });
+            CHECK (p.deleteLastTake() == 1 && ! sq.recording.load() && seq::partsOf (p.getSequencer().patterns[1]).empty(),
+                   "during a take, Delete take stops it and clears it");
+            p.editSequencer ([] (seq::Sequencer& s) { for (int i = 1; i < seq::kNumPatterns; ++i) s.patterns[(size_t) i].lanes[1].steps[0].on = true; });
+            CHECK (p.startRecordingTake (err) < 0 && err.isNotEmpty(), "with no empty pattern left, Rec says so");
+
+            // the Rec settings are saved
+            CHECK (seq::Sequencer().clickWhileRecording.load() && seq::Sequencer().countInBars.load() == 1 && seq::Sequencer().takeBars.load() == 4,
+                   "by default: a 1-bar count-in, 4-bar takes and the click on");
+            sq.countInBars = 4;
+            sq.clickWhileRecording = false;
+            seq::Sequencer copy;
+            copy.fromTree (p.getSequencer().toTree ([] (int u) { return u; }), [] (int i) { return i; });
+            CHECK (copy.countInBars.load() == 4 && copy.takeBars.load() == 16 && ! copy.clickWhileRecording.load(), "the Rec settings are saved (Click off stays off)");
+        }
+
+        // Rec while already playing: the count-in starts at the next bar line, and the take starts on a bar
+        {
+            SliceLabProcessor p;
+            fresh (p);
+            clearPattern (p);
+            auto& sq = p.getSequencerUnlocked();
+            sq.setInternalPlay (true);
+            run (p, (int) std::lround (6.0 * stepLen / 512.0), nullptr);   // mid-bar (step 7)
+            sq.countInBars = 1;
+            sq.takeBars = 2;
+            juce::String err;
+            p.startRecordingTake (err);
+            run (p, 1, nullptr);
+            CHECK (sq.getTakeState() == seq::TakeState::countIn && std::abs (sq.takeOrigin() - 8.0) < 1.0e-9,
+                   "mid-bar, a 1-bar count-in runs from the next bar line: the take starts at bar 3 (beat 8)");
+            CHECK (sq.countInBeatsLeft() > 4, "it waits for the bar line before counting the 4 beats");
+        }
+
+        // Live's loop wraps in the middle of a take: the take carries on for all its bars
+        {
+            seq::Sequencer sq;
+            const double sr = 48000.0, bpm = 120.0, loopBeats = 32.0;   // an 8-bar loop in Live
+            const int block = 512;
+            const double bpb = block * bpm / 60.0 / sr;
+            seq::Event ev[256];
+            double ppq = 16.0;                                           // Live at bar 5
+            double played = 0.0, recorded = 0.0;
+            auto step = [&]
+            {
+                sq.process (block, sr, bpm, true, ppq, ev, 256);
+                if (sq.getTakeState() == seq::TakeState::recording) recorded += bpb;
+                ppq += bpb; played += bpb;
+                if (ppq >= loopBeats) ppq -= loopBeats;                  // Live wraps back to bar 1
+            };
+            step();
+            sq.takeBars = 4;
+            sq.countInBars = 1;
+            sq.startTake (0);
+            bool wrappedWhileRecording = false, acceptsAfterWrap = false;
+            double offsetAfterWrap = -1.0;
+            for (int i = 0; i < 4000 && (sq.getTakeState() != seq::TakeState::idle || played < 1.0); ++i)
+            {
+                const double before = ppq;
+                step();
+                if (ppq < before && sq.getTakeState() == seq::TakeState::recording) wrappedWhileRecording = true;
+                if (wrappedWhileRecording && offsetAfterWrap < 0.0 && ppq > 2.0)
+                {
+                    acceptsAfterWrap = sq.takeAccepts (ppq);
+                    offsetAfterWrap = ppq - sq.takeOrigin();
+                }
+            }
+            CHECK (wrappedWhileRecording, "the test's loop wraps during the take");
+            CHECK (std::abs (recorded - 16.0) < 2.0 * bpb, "a 4-bar take records 4 bars even when Live's loop wraps in the middle ("
+                                                           + std::to_string (recorded / 4.0) + " bars)");
+            CHECK (acceptsAfterWrap && offsetAfterWrap > 10.0 && offsetAfterWrap < 11.0,
+                   "hits after the wrap land later in the take, not back at its start (beat " + std::to_string (offsetAfterWrap) + ")");
+        }
+
+        // Patterns page: play one pattern, pause it where it is, carry on, stop back to the start
+        {
+            SliceLabProcessor p;
+            fresh (p);
+            auto& sq = p.getSequencerUnlocked();
+            sq.auditionPlay (3);
+            run (p, (int) std::lround (6.0 * stepLen / 512.0), nullptr);   // to step 7
+            const int at = sq.getStep();
+            CHECK (sq.current.load() == 3 && sq.isRunning() && (at == 5 || at == 6), "play runs that pattern from its first step (" + std::to_string (at) + ")");
+            sq.auditionPause();
+            run (p, 20, nullptr);
+            CHECK (! sq.isRunning() && sq.getPausedPattern() == 3 && sq.getPausedStep() == at, "pause stops it and holds its place");
+            sq.auditionPlay (3);
+            run (p, 1, nullptr);
+            CHECK (sq.isRunning() && sq.getStep() == at + 1 && sq.getPausedPattern() < 0, "play again carries on from where it paused");
+            sq.auditionPause();
+            sq.auditionPlay (5);
+            run (p, 1, nullptr);
+            CHECK (sq.current.load() == 5 && sq.getStep() == 0, "playing another pattern starts that one from the top");
+            sq.auditionStop();
+            run (p, 1, nullptr);
+            CHECK (! sq.isRunning() && sq.getPausedPattern() < 0, "stop stops it");
+            sq.auditionPlay (5);
+            run (p, 1, nullptr);
+            CHECK (sq.getStep() == 0, "after stop, play starts from the top");
         }
     }
 

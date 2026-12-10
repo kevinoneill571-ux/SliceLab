@@ -30,6 +30,12 @@ PadGrid::PadGrid (SliceLabProcessor& p) : proc (p)
     };
     addAndMakeVisible (learn);
 
+    padsCut.setChoices ({ "Off", "Same pad", "Any pad" });
+    padsCut.setTooltip ("What a new hit stops. Any pad: whatever was playing, so one chop sounds at a time. "
+                        "Same pad: that pad's last hit. Off: hits overlap. Slice to new track keeps it.");
+    padsCut.onChange = [this] { proc.setEditorPadsCut ((slicelab::Track::PadsCut) (int) padsCut.getValue()); };
+    addChildComponent (padsCut);
+
     // Bank A is shown whenever the plugin window opens
     setBank (0);
     resetCounts();
@@ -53,6 +59,8 @@ void PadGrid::setBank (int bank)
 void PadGrid::refresh()
 {
     if (! lowKey.isDragging()) lowKey.setValue (proc.getRootNote());
+    padsCut.setVisible (! isTrack());
+    padsCut.setValue ((int) proc.getEditorPadsCut());
     repaint();
 }
 
@@ -68,6 +76,7 @@ void PadGrid::setSource (int s)
     if (s == source) return;
     releaseHeld();
     source = s;
+    padsCut.setVisible (! isTrack());
     resetCounts();
     flash.fill (0.0f);
     bankFlash.fill (0.0f);
@@ -122,6 +131,9 @@ void PadGrid::resized()
     lowKey.setBounds (row);
     lg.removeFromTop (6);
     keyboardHintArea = lg;
+
+    // PADS CUT under the bank key (title 20, four rows of banks, 12, three key rows of 20)
+    padsCut.setBounds (bankArea.getX(), bankArea.getY() + 20 + 4 * 32 + 12 + 3 * 20 + 14, bankArea.getWidth(), 46);
 }
 
 juce::Rectangle<int> PadGrid::bankBounds (int bank) const

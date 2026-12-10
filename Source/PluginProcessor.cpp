@@ -354,6 +354,30 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     if (sampler.source == RecSource::resample)
         recordBlock (buffer.getReadPointer (0), buffer.getReadPointer (juce::jmin (1, buffer.getNumChannels() - 1)), numSamples);
 
+    // Rec's metronome click: heard only (not in stems, exports or resampling)
+    {
+        const seq::Click* cl = nullptr;
+        const int nc = sequencer.getClicks (cl);
+        int next = 0;
+        for (int i = 0; i < numSamples; ++i)
+        {
+            for (; next < nc && cl[next].offset == i; ++next)
+            {
+                clickLeft = (int) (0.03 * hostRate);
+                clickPhase = 0.0;
+                clickInc = juce::MathConstants<double>::twoPi * (cl[next].downbeat ? 1600.0 : 1000.0) / hostRate;
+                clickGain = cl[next].downbeat ? 0.5f : 0.35f;
+                clickDecay = (float) std::exp (-1.0 / (0.008 * hostRate));
+            }
+            if (clickLeft <= 0) continue;
+            const float v = clickGain * (float) std::sin (clickPhase);
+            clickPhase += clickInc;
+            clickGain *= clickDecay;
+            --clickLeft;
+            for (int c = 0; c < numOuts; ++c) buffer.addSample (c, i, v);
+        }
+    }
+
     for (size_t i = 0; i < voices.size(); ++i)
     {
         voicePlayheads[i].store (voices[i].active ? (int) (voices[i].pos / voices[i].posScale) : -1, std::memory_order_relaxed);
@@ -488,6 +512,8 @@ void SliceLabProcessor::handleMidi (const juce::MidiMessage& m)
 void SliceLabProcessor::recordHit (seq::LaneKind kind, int index, int uid, int note, bool off)
 {
     if (! sequencer.recording.load (std::memory_order_relaxed) || ! sequencer.isRunning() || sequencer.playsSong()) return;
+    const double beat = sequencer.beatAt (midiOffset);
+    if (! sequencer.takeAccepts (beat) && ! (off && kind == seq::LaneKind::bass)) return;
     if (kind != seq::LaneKind::bass && kind != seq::LaneKind::drum && (index < 0 || index >= kMaxSlices)) return;
     const juce::AbstractFifo::ScopedWrite w (recFifo, 1);
     if (w.blockSize1 < 1) return;
@@ -497,7 +523,44 @@ void SliceLabProcessor::recordHit (seq::LaneKind kind, int index, int uid, int n
     h.trackUid = uid;
     h.note = note;
     h.off = off;
-    h.beat = sequencer.beatAt (midiOffset);
+    h.beat = beat - sequencer.takeOrigin();
+    h.pattern = sequencer.takePattern();
+}
+
+int SliceLabProcessor::deleteLastTake()
+{
+    const int idx = sequencer.lastTake.load();
+    if (idx < 0 || idx >= seq::kNumPatterns) return -1;
+    sequencer.stopTake();
+    drainRecordedHits();   // hits still on their way go in first, then everything goes
+    editSequencer ([idx] (seq::Sequencer& s)
+    {
+        s.deletePattern (idx);
+        s.current = idx;   // stay on it: the next Rec records into the same slot
+    });
+    return idx;
+}
+
+int SliceLabProcessor::startRecordingTake (juce::String& error)
+{
+    int target = -1;
+    editSequencer ([&] (seq::Sequencer& s)
+    {
+        // the pattern on screen if it's empty, else the first empty one: each take gets its own pattern
+        const int cur = s.current.load();
+        if (seq::partsOf (s.patterns[(size_t) cur]).empty() && ! s.patternInSong (cur)) target = cur;
+        for (int i = 0; target < 0 && i < seq::kNumPatterns; ++i)
+            if (seq::partsOf (s.patterns[(size_t) i]).empty() && ! s.patternInSong (i)) target = i;
+        if (target < 0) return;
+        auto& p = s.patterns[(size_t) target];
+        p = seq::Pattern{};
+        p.lanes = seq::Sequencer::defaultLanes();
+        p.stepSize = seq::sixteenth;
+        p.length = juce::jlimit (1, seq::kMaxSteps, juce::jlimit (1, 16, s.takeBars.load()) * 16);
+        s.startTake (target);
+    });
+    if (target < 0) error = "All 16 patterns have something in them. Delete one on the Patterns page to record a new take.";
+    return target;
 }
 
 void SliceLabProcessor::drainRecordedHits()
@@ -797,6 +860,16 @@ void SliceLabProcessor::startVoice (int source, int idx, int note, int channel, 
     }
     const Slice& s = *sp;
     if (s.length() <= 0) return;
+
+    // Pads cut: a new hit stops the last sound (of the track, or of the Edit page's program), or that pad's last hit.
+    {
+        const auto cut = source != kEditorSource ? tracks[(size_t) source]->padsCut
+                                                 : (Track::PadsCut) juce::jlimit (0, 2, chopSettings.padsCut);
+        if (cut != Track::PadsCut::off)
+            for (auto& v : voices)
+                if (v.active && v.source == source && v.program < 0 && (cut == Track::PadsCut::anyPad || v.slice == idx))
+                    v.choking = true;
+    }
 
     // Mute groups: a new hit cuts off every other voice in the same group (e.g. open/closed hat).
     if (s.muteGroup > 0)
@@ -1629,6 +1702,7 @@ int SliceLabProcessor::sliceToNewTrack (juce::String& error)
     t->name = juce::File::createFileWithoutCheckingPath ("/" + data.name).getFileNameWithoutExtension();
     if (t->name.isEmpty()) t->name = "Track";
     t->midiChannel = nextFreeChannel();
+    t->padsCut = (Track::PadsCut) juce::jlimit (0, 2, chopSettings.padsCut);   // plays as it did on the Edit page
     t->assignChopsInOrder();
     addTrack (std::move (t));
     return currentTrack;
@@ -1645,6 +1719,7 @@ void SliceLabProcessor::deleteTrack (int index)
         killAllVoices = true;   // track indices have shifted
     }
     currentTrack = juce::jlimit (0, juce::jmax (0, (int) tracks.size() - 1), currentTrack.load());
+    selectedTrackPad = 0;   // the track now shown starts on its first pad
     ++dataVersion;
     editSequencer ([] (seq::Sequencer&) {});   // drops the track's row from the song
     // `removed` (and its audio) is freed here, outside the lock
@@ -1662,6 +1737,21 @@ void SliceLabProcessor::setTrackChannel (int index, int channel)
     if (index < 0 || index >= (int) tracks.size()) return;
     const juce::SpinLock::ScopedLockType lock (dataLock);
     tracks[(size_t) index]->midiChannel = juce::jlimit (kFirstTrackChannel, 16, channel);
+    ++dataVersion;
+}
+
+void SliceLabProcessor::setTrackPadsCut (int index, Track::PadsCut cut)
+{
+    if (index < 0 || index >= (int) tracks.size()) return;
+    const juce::SpinLock::ScopedLockType lock (dataLock);
+    tracks[(size_t) index]->padsCut = cut;
+    ++dataVersion;
+}
+
+void SliceLabProcessor::setEditorPadsCut (Track::PadsCut cut)
+{
+    const juce::SpinLock::ScopedLockType lock (dataLock);
+    chopSettings.padsCut = (int) cut;
     ++dataVersion;
 }
 
@@ -1710,6 +1800,7 @@ juce::ValueTree SliceLabProcessor::trackToTree (const Track& t) const
     juce::ValueTree tree ("TRACK");
     tree.setProperty ("name", t.name, nullptr);
     tree.setProperty ("channel", t.midiChannel, nullptr);
+    tree.setProperty ("padsCut", (int) t.padsCut, nullptr);
     tree.setProperty ("sampleName", t.sample.name, nullptr);
     tree.setProperty ("sampleRate", t.sample.sampleRate, nullptr);
 
@@ -1740,6 +1831,8 @@ std::unique_ptr<Track> SliceLabProcessor::trackFromTree (const juce::ValueTree& 
     auto t = std::make_unique<Track>();
     t->name = tree.getProperty ("name", "Track").toString();
     t->midiChannel = juce::jlimit (1, 16, (int) tree.getProperty ("channel", 1));
+    // older sets have no setting: they get the default, Any pad
+    t->padsCut = (Track::PadsCut) juce::jlimit (0, 2, (int) tree.getProperty ("padsCut", (int) Track::PadsCut::anyPad));
     t->sample.name = tree.getProperty ("sampleName").toString();
     t->sample.sampleRate = tree.getProperty ("sampleRate", 44100.0);
 
@@ -2082,6 +2175,7 @@ juce::ValueTree SliceLabProcessor::chopToTree (const ChopSettings& c)
     tree.setProperty ("bpm", c.bpm, nullptr);
     tree.setProperty ("beatsPerSlice", c.beatsPerSlice, nullptr);
     tree.setProperty ("snap", c.snapToZero, nullptr);
+    tree.setProperty ("padsCut", c.padsCut, nullptr);
     return tree;
 }
 
@@ -2096,6 +2190,7 @@ ChopSettings SliceLabProcessor::chopFromTree (const juce::ValueTree& c)
     s.bpm           = c.getProperty ("bpm", 90.0);
     s.beatsPerSlice = c.getProperty ("beatsPerSlice", 1.0);
     s.snapToZero    = c.getProperty ("snap", true);
+    s.padsCut       = juce::jlimit (0, 2, (int) c.getProperty ("padsCut", 2));
     return s;
 }
 
@@ -2377,7 +2472,7 @@ void SliceLabProcessor::setStateInformation (const void* bytes, int sizeInBytes)
     ++programSwitches;
     loaded.clear();
     lib.clear();
-    viewMode = juce::jlimit (0, kGridPage, (int) root.getProperty ("viewMode", 0));
+    viewMode = juce::jlimit (0, kLastPage, (int) root.getProperty ("viewMode", 0));
     drumChannel = juce::jlimit (0, 16, (int) root.getChildWithName ("DRUMS").getProperty ("channel", 10));
     if (const auto ex = root.getChildWithName ("EXPORT"); ex.isValid()) exportPrefs = ex.createCopy();
     editSequencer ([this, &root] (seq::Sequencer& sq)
@@ -2404,7 +2499,7 @@ void SliceLabProcessor::setStateInformation (const void* bytes, int sizeInBytes)
         setOwnTempo ((double) sm.getProperty ("tempo", 120.0));
     }
     currentTrack = juce::jlimit (0, juce::jmax (0, (int) tracks.size() - 1), (int) root.getProperty ("currentTrack", 0));
-    selectedTrackPad = juce::jlimit (0, Track::numPads - 1, (int) root.getProperty ("selectedTrackPad", 0));
+    selectedTrackPad = 0;   // a set opens with the first pad selected (chop 1)
 
     publish (std::move (d), true);
 }

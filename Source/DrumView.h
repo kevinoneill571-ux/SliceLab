@@ -32,8 +32,11 @@ private:
     void showPatternMenu();
     SliceLabProcessor& proc;
     juce::TextButton prev { juce::String::fromUTF8 ("\xe2\x97\x80") }, next { juce::String::fromUTF8 ("\xe2\x96\xb6") },
-                     patternBox, rec { "Rec" }, play { "Play" };
+                     patternBox, rec { "Rec" }, recSetup, play { "Play" };
+    void showRecSetup();
+    void toggleRec();
     bool lastRunning = false, lastHost = false;
+    int lastTake = -1, lastBeatsLeft = -1, lastCurrent = -1;
 };
 
 /** Swing, probability, flam, step size and pattern length. */
@@ -49,8 +52,8 @@ private:
     DataField swing { "Swing" }, prob { "Prob" }, flam { "Flam" }, stepSize { "Step size" }, length { "Length" };
 };
 
-/** A row of 16 steps of one lane (the page of the pattern chosen). Click to edit in the chosen
-    mode; in Steps mode drag across to paint several on or off. */
+/** Steps of one lane: a row of 16 for each page shown (pages are 16 steps; with several pages on, their
+    rows stack). Click to edit in the chosen mode; in Steps mode drag across to paint several on or off. */
 class StepCells : public juce::Component
 {
 public:
@@ -59,8 +62,10 @@ public:
     /** The lane's index in the pattern; when `create` is set it may add the lane (called under the lock). */
     std::function<int (seq::Pattern&, bool create)> laneOf;
     std::function<seq_ui::EditMode()> mode;
-    int page = 0;
+    std::vector<int> pages { 0 };   // the 16-step pages shown, in order, one row each
     bool showNumbers = false;
+    int numCells() const noexcept { return 16 * juce::jmax (1, (int) pages.size()); }
+    int stepOf (int cell) const noexcept { return pages[(size_t) juce::jlimit (0, (int) pages.size() - 1, cell / 16)] * 16 + cell % 16; }
 
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
@@ -186,10 +191,10 @@ private:
     SegmentedControl editMode { { "Steps", "Accent", "Prob", "Flam", "Repeat", "Rand" } };
     std::array<juce::TextButton, 4> pages;
     GrooveControls groove;
-    int page = 0;
+    std::vector<int> shownPages { 0 };
     juce::Rectangle<int> gridHeader, bottomArea;
     int lastVersion = -1, lastProgramSwitch = -1;
 
-    static constexpr int rowHeight = 34, nameWidth = 190, msWidth = 64, lengthWidth = 76;
+    static constexpr int rowHeight = 34, subRowHeight = 30, nameWidth = 190, msWidth = 64, lengthWidth = 76;
     friend struct Row;
 };

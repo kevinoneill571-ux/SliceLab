@@ -5,13 +5,13 @@ using namespace slicelab;
 SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
     : AudioProcessorEditor (p), proc (p),
       wave (p), tuneStrip (p), chopPanel (p, wave), trimPanel (p, wave), slicePanel (p), processPanel (p, wave), trackWave (p), trackPanel (p),
-      library (p), samplerScreen (p), samplerPanel (p), bassView (p), drumView (p), seqView (p), gridView (p),
+      library (p), samplerScreen (p), samplerPanel (p), bassView (p), drumView (p), seqView (p), gridView (p), patternsView (p),
       transport (p), pads (p)
 {
     setLookAndFeel (&lnf);
 
     // ---- header
-    viewSwitch.onChange = [this] (int b) { setViewMode (pageOfButton[juce::jlimit (0, 6, b)]); };
+    viewSwitch.onChange = [this] (int b) { setViewMode (pageOfButton[juce::jlimit (0, numPageButtons - 1, b)]); };
     addAndMakeVisible (viewSwitch);
 
     sampleBox.onClick = [this] { if (tracksMode()) showTrackMenu(); else openFileChooser(); };
@@ -108,6 +108,8 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
         proc.editSequencer ([pattern] (seq::Sequencer& s) { s.current = juce::jlimit (0, seq::kNumPatterns - 1, pattern); });
         setViewMode (SliceLabProcessor::kSeqPage);
     };
+    addChildComponent (patternsView);
+    patternsView.onStatus = [this] (const juce::String& s, bool err) { setStatus (s, err); };
     addChildComponent (transport);
     bassView.onStatus = [this] (const juce::String& s, bool err)
     {
@@ -190,7 +192,10 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
         proc.resetTrackPads (proc.currentTrack);
         setStatus ("Pads reset: chop 1 on pad 1, chop 2 on pad 2...");
     };
-    for (auto* b : { &prevTrack, &nextTrack, &resetPads }) addChildComponent (b);
+    deleteTake.setTooltip ("Clears the take you just recorded and stays on its pattern, so the next REC records into the same slot. "
+                           "During a take it stops it and clears it.");
+    deleteTake.onClick = [this] { askDeleteTake(); };
+    for (auto* b : { &prevTrack, &nextTrack, &resetPads, &deleteTake }) addChildComponent (b);
 
     // ---- pads
     addAndMakeVisible (pads);
@@ -301,6 +306,7 @@ void SliceLabEditor::resized()
     drumView.setBounds (s);
     seqView.setBounds (s);
     gridView.setBounds (s);
+    patternsView.setBounds (s);
     barArea = s.removeFromBottom (46);
     panelArea = s.removeFromBottom (132);
     trackWave.setBounds (s);
@@ -327,7 +333,7 @@ void SliceLabEditor::resized()
     h.removeFromLeft (10);
     exportButton.setBounds (h.removeFromRight (76).reduced (0, 7));
     h.removeFromRight (10);
-    if (gridMode())
+    if (gridMode() || patternsMode())
     {
         placeMaster();
         h.removeFromRight (10);
@@ -340,10 +346,10 @@ void SliceLabEditor::resized()
         h.removeFromRight (10);
         if (drumMode())
         {
-            drumView.channel.setBounds (h.removeFromRight (110));
+            drumView.channel.setBounds (h.removeFromRight (90));
             h.removeFromRight (10);
         }
-        transport.setBounds (h.removeFromLeft (juce::jmin (h.getWidth(), 290)));
+        transport.setBounds (h.removeFromLeft (juce::jmin (h.getWidth(), 400)));
         h.removeFromLeft (14);
         statusLabel.setBounds (h);
         return;
@@ -370,6 +376,7 @@ void SliceLabEditor::resized()
         h.removeFromLeft (10);
         libraryButton.setBounds (h.removeFromLeft (90).reduced (0, 6));
     }
+
     placeMaster();
     h.removeFromRight (10);
     if (editMode())
@@ -395,6 +402,12 @@ void SliceLabEditor::resized()
         b.removeFromLeft (6);
         resetPads.setBounds (b.removeFromLeft (120));
         playButton.setBounds (b.removeFromRight (140));
+        // record what you play on the pads into a pattern, as on the Drums and Sequencer pages
+        b.removeFromLeft (24);
+        transport.setBounds (b.removeFromLeft (juce::jmin (b.getWidth(), 400)));
+        b.removeFromLeft (8);
+        b.removeFromRight (8);   // a gap before Play
+        deleteTake.setBounds (b.removeFromLeft (juce::jmin (b.getWidth(), 120)));
     }
     else if (editMode())
     {
@@ -418,15 +431,34 @@ void SliceLabEditor::resized()
     pads.setBounds (padArea);
 }
 
+void SliceLabEditor::askDeleteTake()
+{
+    const auto& s = proc.getSequencer();
+    const int idx = s.lastTake.load();
+    if (idx < 0) return;
+    auto doIt = [this]
+    {
+        const int i = proc.deleteLastTake();
+        if (i >= 0) setStatus ("Take deleted: Pattern " + juce::String (i + 1) + " is empty, so REC records into it again");
+        transport.refresh();
+    };
+    if (! s.patternInSong (idx)) { doIt(); return; }
+    juce::Component::SafePointer<SliceLabEditor> safe (this);
+    juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, "Delete the take in pattern " + juce::String (idx + 1) + "?",
+                                        "The Grid's song uses this pattern. Deleting the take also removes its blocks from the song.",
+                                        "Delete", "Cancel", this,
+                                        juce::ModalCallbackFunction::create ([safe, doIt] (int r) { if (safe != nullptr && r == 1) doIt(); }));
+}
+
 void SliceLabEditor::setViewMode (int mode)
 {
     stopPlayButton();
-    proc.viewMode = juce::jlimit (0, (int) SliceLabProcessor::kGridPage, mode);
+    proc.viewMode = juce::jlimit (0, (int) SliceLabProcessor::kLastPage, mode);
     const bool ed = editMode(), tr = tracksMode(), sm = samplerMode(), bm = bassMode(), dm = drumMode(), qm = seqMode(), gm = gridMode();
     // the Grid page plays the song; the Drums and Sequencer pages play the pattern you're editing
-    if (gm || dm || qm) proc.getSequencerUnlocked().songMode = gm;
+    if (gm || dm || qm || tr || patternsMode()) proc.getSequencerUnlocked().songMode = gm;   // the Patterns page plays one pattern
     const bool full = fullPage();
-    for (int b = 0; b < 7; ++b)
+    for (int b = 0; b < numPageButtons; ++b)
         if (pageOfButton[b] == proc.viewMode) viewSwitch.setSelected (b);
 
     for (juce::Component* c : { (juce::Component*) &wave, (juce::Component*) &tuneStrip, (juce::Component*) &chopTab,
@@ -439,26 +471,31 @@ void SliceLabEditor::setViewMode (int mode)
     library.setVisible (ed && libraryButton.getToggleState());
     for (juce::Component* c : { (juce::Component*) &trackWave, (juce::Component*) &trackPanel,
                                 (juce::Component*) &prevTrack, (juce::Component*) &nextTrack,
-                                (juce::Component*) &resetPads })
+                                (juce::Component*) &resetPads, (juce::Component*) &deleteTake })
         c->setVisible (tr);
     for (juce::Component* c : { (juce::Component*) &samplerScreen, (juce::Component*) &samplerPanel })
         c->setVisible (sm);
     for (juce::Component* c : { (juce::Component*) &sampleBox, (juce::Component*) &prevArrow, (juce::Component*) &nextArrow })
         c->setVisible (! sm && ! full);
     playButton.setVisible (! sm && ! full);
+    playButton.setButtonText (tr ? "Play slice" : "Play");
+    playButton.setTooltip (tr ? "Hold to play the selected pad's slice (pad A01, chop 1, to start with). Click a pad to choose another."
+                              : "Hold to play the selected slice");
     bassView.setVisible (bm);
     bassView.presetBar.setVisible (bm);
     drumView.setVisible (dm);
     drumView.channel.setVisible (dm);
     seqView.setVisible (qm);
     gridView.setVisible (gm);
-    transport.setVisible (dm || qm);
+    patternsView.setVisible (patternsMode());
+    transport.setVisible (dm || qm || tr);
     pads.setVisible (! full);
     if (bm) bassView.refresh();
     if (dm) drumView.refresh();
     if (qm) seqView.refresh();
     if (gm) { gridView.refresh(); gridView.grabKeyboardFocus(); }
-    if (dm || qm) transport.refresh();
+    if (patternsMode()) patternsView.refresh();
+    if (dm || qm || tr) transport.refresh();
 
     if (ed)
     {
@@ -483,7 +520,7 @@ void SliceLabEditor::gotoTrack (int index)
     if (proc.getNumTracks() == 0) return;
     stopPlayButton();
     proc.currentTrack = juce::jlimit (0, proc.getNumTracks() - 1, index);
-    proc.selectedTrackPad = juce::jlimit (0, slicelab::Track::numPads - 1, proc.selectedTrackPad);
+    proc.selectedTrackPad = 0;   // each track starts on its first pad (chop 1)
     pads.setSource (proc.currentTrack);
     refreshAll();
 }
@@ -745,7 +782,16 @@ void SliceLabEditor::timerCallback()
     else if (drumMode()) { drumView.tick(); transport.tick(); }
     else if (seqMode()) { seqView.tick(); transport.tick(); }
     else if (gridMode()) gridView.tick();
-    else if (tracksMode()) trackWave.repaint();
+    else if (patternsMode()) patternsView.tick();
+    else if (tracksMode())
+    {
+        trackWave.repaint();
+        transport.tick();
+        // Delete take: only once there's a take, and while there's something to delete
+        const auto& s = proc.getSequencer();
+        const int lt = s.lastTake.load();
+        deleteTake.setEnabled (lt >= 0 && (s.getTakeState() != seq::TakeState::idle || ! seq::partsOf (s.patterns[(size_t) lt]).empty()));
+    }
     else if (samplerMode())
     {
         samplerScreen.tick();
