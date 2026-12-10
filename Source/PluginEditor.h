@@ -120,7 +120,8 @@ private:
     ModeTab chopTab { "Chop" }, trimTab { "Trim" }, padTab { "Pad" }, processTab { "Process" };
     juce::TextButton zoomOut { "-" }, zoomIn { "+" }, playButton { "Play" }, slicePlus { "Slice+" },
                      sliceToTrack { "Slice to new track" },
-                     prevTrack { "Prev track" }, nextTrack { "Next track" }, resetPads { "Reset pads" };
+                     prevTrack { "Prev track" }, nextTrack { "Next track" }, resetPads { "Reset pads" }, deleteTake { "Delete take" };
+    void askDeleteTake();
     Tab currentTab = Tab::chop;
     int playingSource = 0, playingIndex = -1;
 

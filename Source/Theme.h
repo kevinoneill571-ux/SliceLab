@@ -62,7 +62,8 @@ namespace theme
         }
 
         /** Buttons: flat dark, or pale when toggled on (like LINK SLICES). Buttons with the
-            "redToggle" property show a red outline when on (pad bank buttons). */
+            "redToggle" property show a red outline when on (pad bank buttons); "solidRed" ones turn
+            solid red (Rec). */
         void drawButtonBackground (juce::Graphics& g, juce::Button& b, const juce::Colour&,
                                    bool highlighted, bool down) override
         {
@@ -72,6 +73,13 @@ namespace theme
             if (b.getProperties().contains ("primary"))
             {
                 g.setColour (down ? red.darker (0.3f) : highlighted ? red.brighter (0.15f) : red);
+                g.fillRoundedRectangle (r, 3.0f);
+                return;
+            }
+
+            if (on && b.getProperties().contains ("solidRed"))
+            {
+                g.setColour (down ? red.darker (0.3f) : red);
                 g.fillRoundedRectangle (r, 3.0f);
                 return;
             }
@@ -108,7 +116,7 @@ namespace theme
             const bool on = b.getToggleState();
             g.setFont (getTextButtonFont (b, b.getHeight()));
             juce::Colour c = ! b.isEnabled() ? textDim
-                           : b.getProperties().contains ("primary") ? juce::Colours::white
+                           : b.getProperties().contains ("primary") || (on && b.getProperties().contains ("solidRed")) ? juce::Colours::white
                            : on ? (b.getProperties().contains ("redToggle") ? red : paleText)
                                 : text;
             g.setColour (c);

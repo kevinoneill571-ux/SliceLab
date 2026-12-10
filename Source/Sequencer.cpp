@@ -43,8 +43,118 @@ std::vector<Lane> Sequencer::defaultLanes()
     return l;
 }
 
+void Sequencer::startTake (int index)
+{
+    takePat.store (juce::jlimit (0, kNumPatterns - 1, index));
+    current = takePat.load();
+    lastTake = takePat.load();
+    const bool fromStop = ! running.load();
+    takeFromStop.store (fromStop);
+    recording = true;
+    if (fromStop) setInternalPlay (true);   // before arming, so the audio thread never sees a stopped take
+    takeState.store ((int) TakeState::armed);
+}
+
+void Sequencer::stopTake()
+{
+    takeState.store ((int) TakeState::idle);
+    recording = false;
+}
+
+int Sequencer::countInBeatsLeft() const noexcept
+{
+    const auto st = getTakeState();
+    if (st == TakeState::armed) return juce::jlimit (1, 4, countInBars.load()) * (int) kBeatsPerBar;
+    if (st != TakeState::countIn) return 0;
+    return juce::jmax (1, (int) std::ceil (takeStart.load() - nowBeat.load() - 1.0e-9));
+}
+
+bool Sequencer::takeAccepts (double beat) const noexcept
+{
+    const auto st = getTakeState();
+    if (st != TakeState::countIn && st != TakeState::recording) return false;
+    const double half = 0.5 * stepBeats (patterns[(size_t) takePat.load()].stepSize);
+    beat += takeShift.load();
+    return beat >= takeStart.load() - half && beat < takeEnd.load() - half;
+}
+
+void Sequencer::runTake (double hostStart, double hostEnd, double bps, int numSamples, double)
+{
+    numClicks = 0;
+    auto st = getTakeState();
+    if (st == TakeState::armed) takeShift.store (0.0);
+    // the take's own beat count (Live's position, plus any jumps it has taken up)
+    const double start = hostStart + takeShift.load(), end = hostEnd + takeShift.load();
+    nowBeat.store (start, std::memory_order_relaxed);
+    if (st == TakeState::idle) return;
+
+    if (st == TakeState::armed)
+    {
+        const double ci = juce::jlimit (1, 4, countInBars.load()) * kBeatsPerBar;
+        // from a stop the sequencer started ci beats early; otherwise count in from the next bar line
+        const double ts = takeFromStop.exchange (false) ? start + ci
+                                                        : std::ceil (start / kBeatsPerBar - 1.0e-9) * kBeatsPerBar + ci;
+        countStart.store (ts - ci);
+        takeStart.store (ts);
+        takeEnd.store (ts + juce::jlimit (1, 16, takeBars.load()) * kBeatsPerBar);
+        patternOrigin = ts;                  // the take's first step is the pattern's first step
+        st = TakeState::countIn;
+    }
+    if (st == TakeState::countIn && start >= takeStart.load() - 1.0e-9) st = TakeState::recording;
+    if (st == TakeState::recording && start >= takeEnd.load() - 1.0e-9)
+    {
+        takeState.store ((int) TakeState::idle);
+        recording = false;
+        return;
+    }
+    takeState.store ((int) st);
+
+    // the click: every beat of the count-in, and of the take if Click is on
+    const double cs = countStart.load(), ts = takeStart.load(), te = takeEnd.load();
+    const bool clickTake = clickWhileRecording.load();
+    for (double b = std::ceil (start - 1.0e-9); b < end && numClicks < (int) clicks.size(); b += 1.0)
+    {
+        const bool inCount = b >= cs - 1.0e-6 && b < ts - 1.0e-6;
+        const bool inTake = clickTake && b >= ts - 1.0e-6 && b < te - 1.0e-6;
+        if (! inCount && ! inTake) continue;
+        const double bar = std::fmod (b - cs, kBeatsPerBar);
+        clicks[(size_t) numClicks++] = { juce::jlimit (0, numSamples - 1, (int) std::lround ((b - start) / bps)),
+                                         bar < 1.0e-6 || bar > kBeatsPerBar - 1.0e-6 };
+    }
+}
+
+void Sequencer::auditionPlay (int index) noexcept
+{
+    index = juce::jlimit (0, kNumPatterns - 1, index);
+    if (getTakeState() != TakeState::idle) stopTake();
+    const bool resume = paused.load() && pausedPattern.load() == index;
+    current = index;
+    if (resume)
+    {
+        paused.store (false);
+        internalPlay.store (true);           // carries on from where it was paused
+    }
+    else setInternalPlay (true);             // from the start
+}
+
+void Sequencer::auditionPause() noexcept
+{
+    if (! internalPlay.load()) return;
+    pausedPattern.store (current.load());
+    pausedStep.store (shownStep.load());
+    internalPlay.store (false);              // the audio thread keeps its position until the next restart
+    paused.store (true);
+}
+
+void Sequencer::auditionStop() noexcept
+{
+    if (getTakeState() != TakeState::idle) stopTake();
+    setInternalPlay (false);
+}
+
 void Sequencer::stop() noexcept
 {
+    paused.store (false);
     internalPlay.store (false);
     running.store (false);
     shownStep.store (-1);
@@ -103,25 +213,41 @@ namespace
     }
 }
 
+juce::String barsText (double bars)
+{
+    const double r = std::round (bars * 100.0) / 100.0;
+    auto s = juce::String (r, 2);
+    while (s.containsChar ('.') && (s.endsWithChar ('0') || s.endsWithChar ('.'))) s = s.dropLastCharacters (1);
+    return s + (std::abs (r - 1.0) < 1.0e-9 || r < 1.0 ? " bar" : " bars");
+}
+
 std::vector<PatternPart> partsOf (const Pattern& pat)
 {
     std::vector<PatternPart> parts;
-    auto add = [&parts] (RowKind k, int uid, int hits)
+    const int patLen = juce::jlimit (1, kMaxSteps, pat.length);
+    auto add = [&parts] (RowKind k, int uid, int hits, int steps)
     {
         for (auto& p : parts)
-            if (p.kind == k && (k != RowKind::track || p.trackUid == uid)) { p.hits += hits; return; }
-        parts.push_back ({ k, uid, hits });
+            if (p.kind == k && (k != RowKind::track || p.trackUid == uid))
+            {
+                p.hits += hits;
+                if (hits > 0) p.steps = juce::jmax (p.steps, steps);
+                return;
+            }
+        parts.push_back ({ k, uid, hits, hits > 0 ? steps : 0 });
     };
+    auto stepsOf = [patLen] (const Lane& l) { return juce::jlimit (1, kMaxSteps, l.lengthIn (patLen)); };
     // fixed order first, so the list doesn't jump around
     for (auto k : { RowKind::drums, RowKind::chops, RowKind::bass })
         for (const auto& l : pat.lanes)
-            if (rowKindOf (l) == k && l.kind != LaneKind::accent) add (k, 0, laneHits (l, pat.length));
+            if (rowKindOf (l) == k && l.kind != LaneKind::accent) add (k, 0, laneHits (l, pat.length), stepsOf (l));
     for (const auto& l : pat.lanes)
-        if (l.kind == LaneKind::trackPad) add (RowKind::track, l.trackUid, laneHits (l, pat.length));
+        if (l.kind == LaneKind::trackPad) add (RowKind::track, l.trackUid, laneHits (l, pat.length), stepsOf (l));
     // the drums part also counts if only its accents or filter automation are set
     bool drumExtras = pat.hasCutoff();
     for (const auto& l : pat.lanes) if (l.kind == LaneKind::accent && laneHits (l, pat.length) > 0) drumExtras = true;
-    if (drumExtras) add (RowKind::drums, 0, 0);
+    if (drumExtras) add (RowKind::drums, 0, 0, 0);
+    for (auto& p : parts) if (p.steps == 0) p.steps = patLen;   // accents or automation only: the pattern's length
 
     parts.erase (std::remove_if (parts.begin(), parts.end(), [&] (const PatternPart& p)
                  { return p.hits == 0 && ! (p.kind == RowKind::drums && drumExtras); }), parts.end());
@@ -251,7 +377,7 @@ bool Sequencer::syncRows (const std::function<bool (int)>& trackExists, const st
 bool Sequencer::recordCutoff (int value)
 {
     const int st = shownStep.load (std::memory_order_relaxed);
-    if (! recording.load() || ! running.load (std::memory_order_relaxed) || st < 0) return false;
+    if (getTakeState() != TakeState::recording || ! running.load (std::memory_order_relaxed) || st < 0) return false;
     auto& pat = pattern();
     pat.cutoff[(size_t) (st % juce::jlimit (1, kMaxSteps, pat.length))] = (int16_t) juce::jlimit (0, 255, value);
     return true;
@@ -259,7 +385,7 @@ bool Sequencer::recordCutoff (int value)
 
 void Sequencer::applyRecordedHit (const RecordedHit& h)
 {
-    auto& pat = pattern();
+    auto& pat = patterns[(size_t) juce::jlimit (0, kNumPatterns - 1, h.pattern)];
     const double sb = stepBeats (pat.stepSize);
     const int len = juce::jlimit (1, kMaxSteps, pat.length);
 
@@ -404,7 +530,20 @@ int Sequencer::process (int numSamples, double sr, double bpm, bool hostPlaying,
                         Event* out, int maxEvents)
 {
     int count = 0;
-    if (hostPlaying && ! wasHostPlaying) ++salt;
+    if (hostPlaying && ! wasHostPlaying) { ++salt; patternOrigin = 0.0; }
+    else if (hostPlaying && std::abs (hostPpq - lastEnd) > 0.01)
+    {
+        // Live jumped (a loop, or you moved the song position). A take in progress carries on counting
+        // its bars from where it was, and its pattern stays lined up with it; otherwise patterns line up
+        // with bar 1 again.
+        const auto st = getTakeState();
+        if (st == TakeState::countIn || st == TakeState::recording)
+        {
+            takeShift.store (takeShift.load() + (lastEnd - hostPpq));
+            patternOrigin = takeStart.load() - takeShift.load();
+        }
+        else patternOrigin = 0.0;
+    }
     wasHostPlaying = hostPlaying;
 
     double start = 0.0;
@@ -418,6 +557,10 @@ int Sequencer::process (int numSamples, double sr, double bpm, bool hostPlaying,
         if (restartRequested.exchange (false))
         {
             internalPpq = playsSong() && song.loop ? song.loopStart * kBeatsPerBar : 0.0;
+            patternOrigin = 0.0;
+            // a take from a stop starts its count-in bars before the pattern's first step
+            if (getTakeState() == TakeState::armed && takeFromStop.load())
+                internalPpq = -juce::jlimit (1, 4, countInBars.load()) * kBeatsPerBar;
             ++salt;
         }
         start = internalPpq;
@@ -425,6 +568,8 @@ int Sequencer::process (int numSamples, double sr, double bpm, bool hostPlaying,
     }
     else
     {
+        if (getTakeState() != TakeState::idle && getTakeState() != TakeState::armed) stopTake();   // stopped mid-take
+        numClicks = 0;
         running.store (false, std::memory_order_relaxed);
         shownStep.store (-1, std::memory_order_relaxed);
         cutoffNow.store (-1, std::memory_order_relaxed);
@@ -439,14 +584,21 @@ int Sequencer::process (int numSamples, double sr, double bpm, bool hostPlaying,
     double end = start + numSamples * bps;
     blockStart = start;
     blockBeatsPerSample = bps;
+    lastEnd = end;
+    if (! playsSong()) runTake (start, end, bps, numSamples, sr);
+    else if (getTakeState() != TakeState::idle) stopTake();
 
     if (! playsSong())
     {
         if (! hostPlaying) internalPpq = end;
         songBeat.store (-1.0, std::memory_order_relaxed);
         const auto& pat = pattern();
-        shownStep.store (juce::jmax (0, (int) std::floor (start / stepBeats (pat.stepSize))), std::memory_order_relaxed);
-        emit (pat, current.load(), nullptr, 0.0, start, end, start, 0, bps, numSamples, bpm, out, maxEvents, count);
+        // the pattern's step 0 at the origin, moved back by whole loops so it also plays before it
+        const double patBeats = juce::jlimit (1, kMaxSteps, pat.length) * stepBeats (pat.stepSize);
+        const double org = patternOrigin - std::ceil (patternOrigin / patBeats - 1.0e-9) * patBeats;   // in (-patBeats, 0]
+        const double rel = start - org;
+        shownStep.store (rel < 0.0 ? -1 : (int) std::floor (rel / stepBeats (pat.stepSize)), std::memory_order_relaxed);
+        emit (pat, current.load(), nullptr, org, start, end, start, 0, bps, numSamples, bpm, out, maxEvents, count);
         return count;
     }
 
@@ -541,6 +693,9 @@ juce::ValueTree Sequencer::toTree (const std::function<int (int)>& uidToIndex) c
     t.setProperty ("swing", swing.load(), nullptr);
     t.setProperty ("prob", probability.load(), nullptr);
     t.setProperty ("flam", flam.load(), nullptr);
+    t.setProperty ("countIn", countInBars.load(), nullptr);
+    t.setProperty ("takeBars", takeBars.load(), nullptr);
+    t.setProperty ("clickRec", clickWhileRecording.load(), nullptr);
     for (const auto& p : patterns)
     {
         juce::ValueTree pt ("PATTERN");
@@ -621,6 +776,11 @@ void Sequencer::fromTree (const juce::ValueTree& t, const std::function<int (int
     song = Song{};
     songMode = false;
     recording = false;
+    takeState.store ((int) TakeState::idle);
+    lastTake = -1;
+    countInBars = 1;
+    takeBars = 4;
+    clickWhileRecording = true;
     held = {};
     current = 0;
     swing = 50;
@@ -632,6 +792,10 @@ void Sequencer::fromTree (const juce::ValueTree& t, const std::function<int (int
     swing = juce::jlimit (25, 75, (int) t.getProperty ("swing", 50));
     probability = juce::jlimit (0, 100, (int) t.getProperty ("prob", 50));
     flam = juce::jlimit (0, 24, (int) t.getProperty ("flam", 8));
+    auto pick = [] (int v, std::initializer_list<int> ok, int def) { for (int o : ok) if (o == v) return v; return def; };
+    countInBars = pick ((int) t.getProperty ("countIn", 1), { 1, 2, 4 }, 1);
+    takeBars = pick ((int) t.getProperty ("takeBars", 4), { 1, 2, 4, 8, 16 }, 4);
+    clickWhileRecording = (bool) t.getProperty ("clickRec", true);
 
     int pi = 0;
     for (const auto& pt : t)

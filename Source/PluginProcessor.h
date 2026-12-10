@@ -164,6 +164,12 @@ public:
     void renameTrack (int index, const juce::String& name);
     void setTrackChannel (int index, int channel);
     void setTrackPadsCut (int index, slicelab::Track::PadsCut);
+    /** Rec: makes the first empty pattern (the one on screen if it's empty) ready for a take of the
+        chosen length and starts the count-in. Returns the pattern, or -1 with `error` if none is empty. */
+    int startRecordingTake (juce::String& error);
+    /** Delete take: ends a take in progress and clears the pattern of the last take (and its Grid
+        blocks), staying on it so the next Rec reuses the slot. Returns the pattern, or -1 if none. */
+    int deleteLastTake();
     void setEditorPadsCut (slicelab::Track::PadsCut);   // the Edit page's program (saved with its chop settings)
     slicelab::Track::PadsCut getEditorPadsCut() const noexcept { return (slicelab::Track::PadsCut) juce::jlimit (0, 2, chopSettings.padsCut); }
     void assignChopToPad (int track, int pad, int chop);
@@ -561,6 +567,9 @@ private:
     juce::AbstractFifo recFifo { 512 };
     std::array<seq::RecordedHit, 512> recHits;
     int midiOffset = 0;                                    // sample of the MIDI event being handled
+    int clickLeft = 0;                                     // Rec's metronome click (audio thread)
+    double clickPhase = 0.0, clickInc = 0.0;
+    float clickGain = 0.0f, clickDecay = 1.0f;
     std::array<std::array<uint8_t, 128>, 17> bassMap {};   // per channel and key: bass note + 1 it started (0 = none)
     std::atomic<int> bassNoteShown { -1 }, bassUiEvent { 0 };
     juce::AudioFormatManager formatManager;

@@ -2,7 +2,7 @@
 
 namespace
 {
-    constexpr int kRowHeight = 74;
+    constexpr int kRowHeight = 84;
     constexpr int kHeaderHeight = 54;
 }
 
@@ -69,13 +69,13 @@ void PatternsView::refresh()
         {
             PartInfo info;
             info.part = pt;
-            const bool notes = pt.kind == seq::RowKind::bass;
-            info.label = partName (pt) + juce::String::fromUTF8 (" \xc2\xb7 ") + juce::String (pt.hits)
-                         + (notes ? (pt.hits == 1 ? " note" : " notes") : (pt.hits == 1 ? " hit" : " hits"));
+            info.label = partName (pt) + juce::String::fromUTF8 (" \xc2\xb7 ")
+                         + seq::barsText (pt.steps * seq::stepBeats (pat.stepSize) / seq::kBeatsPerBar);
             row->parts.push_back (info);
         }
         row->steps = seq::stepsWithHits (pat);
         row->length = juce::jlimit (1, seq::kMaxSteps, pat.length);
+        row->stepSize = pat.stepSize;
         row->inSong = s.patternInSong (i);
         list.addAndMakeVisible (*row);
         rows.push_back (std::move (row));
@@ -90,11 +90,19 @@ void PatternsView::tick()
 {
     const auto& s = proc.getSequencer();
     if (signature() != lastSignature) { refresh(); return; }
-    if (s.current.load() != lastCurrent || s.recording.load() != lastRec)
+    const double bpm = std::round (proc.getHostBpm() * 10.0) / 10.0;
+    const bool running = s.isRunning(), host = s.isHostDriven();
+    if (s.current.load() != lastCurrent || s.recording.load() != lastRec || bpm != lastBpm || s.getStep() != lastStep
+        || s.getPausedPattern() != lastPaused || running != lastRunning || host != lastHost)
     {
         lastCurrent = s.current.load();
         lastRec = s.recording.load();
-        for (auto& r : rows) r->repaint();
+        lastBpm = bpm;
+        lastStep = s.getStep();
+        lastPaused = s.getPausedPattern();
+        lastRunning = running;
+        lastHost = host;
+        for (auto& r : rows) { r->refreshTransport(); r->repaint(); }
     }
 }
 
@@ -161,8 +169,6 @@ void PatternsView::askDeletePattern (int pattern)
 //==============================================================================
 PatternsView::Row::Row (PatternsView& o, int p) : owner (o), pattern (p)
 {
-    open.setTooltip ("Show this pattern on the Sequencer page");
-    open.onClick = [this] { if (owner.onOpenPattern) owner.onOpenPattern (pattern); };
     remove.setTooltip ("Clear the whole pattern");
     remove.onClick = [this]
     {
@@ -172,17 +178,58 @@ PatternsView::Row::Row (PatternsView& o, int p) : owner (o), pattern (p)
         juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<PatternsView> (&view), pat]
                                          { if (safe != nullptr) safe->askDeletePattern (pat); });
     };
-    addAndMakeVisible (open);
     addAndMakeVisible (remove);
+
+    // audition: play / pause and stop this pattern on its own
+    playPause.onClick = [this]
+    {
+        auto& s = owner.proc.getSequencerUnlocked();
+        if (playing() == Playing::playing) s.auditionPause();
+        else s.auditionPlay (pattern);
+        owner.tick();
+    };
+    stop.setButtonText (juce::String::fromUTF8 ("\xe2\x96\xa0"));
+    stop.setTooltip ("Stop, back to the start");
+    stop.onClick = [this] { owner.proc.getSequencerUnlocked().auditionStop(); owner.tick(); };
+    playPause.setColour (juce::TextButton::buttonOnColourId, theme::marker);
+    playPause.setColour (juce::TextButton::textColourOnId, theme::markerText);
+    addAndMakeVisible (playPause);
+    addAndMakeVisible (stop);
+    refreshTransport();
+}
+
+PatternsView::Row::Playing PatternsView::Row::playing() const
+{
+    const auto& s = owner.proc.getSequencer();
+    if (s.getPausedPattern() == pattern) return Playing::paused;
+    if (s.isInternalPlay() && s.isRunning() && ! s.isHostDriven() && s.current.load() == pattern) return Playing::playing;
+    return Playing::no;
+}
+
+void PatternsView::Row::refreshTransport()
+{
+    const auto& s = owner.proc.getSequencer();
+    const auto p = playing();
+    const bool live = s.isHostDriven() && s.isRunning();
+    playPause.setButtonText (juce::String::fromUTF8 (p == Playing::playing ? "\xe2\x9d\x9a\xe2\x9d\x9a" : "\xe2\x96\xb6"));
+    playPause.setToggleState (p == Playing::playing, juce::dontSendNotification);
+    playPause.setTooltip (live ? "Live is playing: the sequencer follows Live. Stop Live to audition patterns here."
+                               : p == Playing::playing ? "Pause (play carries on from here)"
+                               : p == Playing::paused ? "Carry on from where it paused" : "Play this pattern on a loop");
+    playPause.setEnabled (! live);
+    stop.setEnabled (! live && p != Playing::no);
 }
 
 void PatternsView::Row::resized()
 {
     auto r = getLocalBounds().reduced (16, 0);
-    auto buttons = r.removeFromRight (170).withSizeKeepingCentre (170, 32);
-    remove.setBounds (buttons.removeFromRight (80));
-    buttons.removeFromRight (10);
-    open.setBounds (buttons.removeFromRight (80));
+    auto right = r.removeFromRight (80);
+    remove.setBounds (right.withHeight (30).withY (10));
+    // play / pause and stop, in the bottom right corner
+    auto tr = right.withHeight (26).withY (getHeight() - 26 - 10);
+    stop.setBounds (tr.removeFromRight (36));
+    tr.removeFromRight (6);
+    playPause.setBounds (tr.removeFromRight (36));
 
     // part chips, laid out left to right in the middle column
     r.removeFromLeft (140);
@@ -206,6 +253,12 @@ void PatternsView::Row::paint (juce::Graphics& g)
     auto r = getLocalBounds();
     g.setColour (current ? theme::header : theme::screen);
     g.fillRect (r);
+    const auto state = playing();
+    if (state != Playing::no)
+    {
+        g.setColour (theme::marker.withAlpha (state == Playing::playing ? 1.0f : 0.5f));
+        g.drawRect (r.reduced (1), 1);
+    }
     g.setColour (theme::divider);
     g.fillRect (r.removeFromTop (1));
 
@@ -214,7 +267,15 @@ void PatternsView::Row::paint (juce::Graphics& g)
     g.setFont (theme::font (16.0f, true));
     const auto name = "Pattern " + juce::String (pattern + 1);
     g.drawText (name, left.withHeight (40).withY (8), juce::Justification::centredLeft);
-    if (current && s.recording.load())
+    if (state != Playing::no)
+    {
+        const int x = left.getX() + juce::GlyphArrangement::getStringWidthInt (theme::font (16.0f, true), name) + 8;
+        g.setColour (theme::marker);
+        g.setFont (theme::font (12.0f, true));
+        g.drawText (juce::String::fromUTF8 (state == Playing::playing ? "\xe2\x96\xb6 PLAYING" : "\xe2\x9d\x9a\xe2\x9d\x9a PAUSED"),
+                    juce::Rectangle<int> (x, 8, left.getRight() - x, 40), juce::Justification::centredLeft);
+    }
+    else if (current && s.recording.load())
     {
         // just after the name
         const int x = left.getX() + juce::GlyphArrangement::getStringWidthInt (theme::font (16.0f, true), name) + 8;
@@ -225,8 +286,14 @@ void PatternsView::Row::paint (juce::Graphics& g)
     }
     g.setColour (theme::textDim);
     g.setFont (theme::font (12.0f));
-    g.drawText (juce::String (length) + " steps" + (inSong ? juce::String::fromUTF8 (" \xc2\xb7 on the Grid") : juce::String()),
-                left.withHeight (20).withY (40), juce::Justification::centredLeft);
+    // its length in bars, and how long that lasts at Live's tempo (or the app's own)
+    const double beats = length * seq::stepBeats (stepSize);
+    const double bpm = juce::jmax (1.0, owner.proc.getHostBpm());
+    const auto dot = juce::String::fromUTF8 (" \xc2\xb7 ");
+    g.drawText (seq::barsText (beats / seq::kBeatsPerBar) + dot + juce::String (beats * 60.0 / bpm, 1) + " s at "
+                    + juce::String (juce::roundToInt (bpm)) + " BPM",
+                left.withHeight (20).withY (36), juce::Justification::centredLeft);
+    if (inSong) g.drawText ("On the Grid", left.withHeight (18).withY (54), juce::Justification::centredLeft);
 
     // parts
     g.setFont (theme::font (13.0f));
@@ -248,12 +315,26 @@ void PatternsView::Row::paint (juce::Graphics& g)
     {
         const int top = parts.back().chip.getBottom() + 8;
         const int x0 = parts.front().chip.getX();
-        const int cell = juce::jlimit (3, 10, (open.getX() - 24 - x0) / juce::jmax (1, length) - 2);
+        // long patterns: one cell per 4 steps (a beat at 1/16), lit if any of them has a hit
+        const int group = length > 64 ? 4 : 1;
+        const int n = (length + group - 1) / group;
+        // the playhead: the step playing, or where it paused
+        int head = -1;
+        if (state == Playing::playing && s.getStep() >= 0) head = (s.getStep() % length) / group;
+        else if (state == Playing::paused && s.getPausedStep() >= 0) head = (s.getPausedStep() % length) / group;
+        const int cell = juce::jlimit (3, 10, (remove.getX() - 24 - x0) / juce::jmax (1, n) - 2);
         if (top + cell <= getHeight())
-            for (int i = 0; i < length && i < (int) steps.size(); ++i)
+            for (int c = 0; c < n; ++c)
             {
-                g.setColour (steps[(size_t) i] ? theme::wave : theme::control);
-                g.fillRect (x0 + i * (cell + 2), top, cell, cell);
+                bool on = false;
+                for (int i = c * group; i < juce::jmin (length, (c + 1) * group) && i < (int) steps.size(); ++i) on = on || steps[(size_t) i];
+                g.setColour (on ? theme::wave : theme::control);
+                g.fillRect (x0 + c * (cell + 2), top, cell, cell);
+                if (c == head)
+                {
+                    g.setColour (theme::marker);
+                    g.drawRect (juce::Rectangle<int> (x0 + c * (cell + 2), top, cell, cell).expanded (1), 1);
+                }
             }
     }
 }

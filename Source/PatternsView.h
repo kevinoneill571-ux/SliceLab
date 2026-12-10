@@ -5,8 +5,9 @@
 
 /** The Patterns page: every pattern that has something in it, one row each. A row shows the
     pattern's length, whether the Grid's song uses it, its parts (drums, chops, bass, each track)
-    with their hit counts and a strip of its steps. The x on a part deletes just that part;
-    Delete clears the whole pattern; Open shows it on the Sequencer page. Deleting a pattern the
+    with their lengths in bars and a strip of its steps. The x on a part deletes just that part;
+    Delete clears the whole pattern. In each row's bottom right
+    corner, play / pause and stop audition that pattern on its own (while Live isn't playing). Deleting a pattern the
     song uses asks first, then removes its blocks from the song. */
 class PatternsView : public juce::Component
 {
@@ -19,7 +20,6 @@ public:
     void tick();
     void refresh();
 
-    std::function<void (int pattern)> onOpenPattern;
     std::function<void (const juce::String&, bool)> onStatus;
 
     // for tests
@@ -49,10 +49,14 @@ private:
         int pattern;
         std::vector<PartInfo> parts;
         std::vector<bool> steps;
-        int length = 16;
+        int length = 16, stepSize = 2;
         bool inSong = false;
         int hoverCross = -1;
-        juce::TextButton open { "Open" }, remove { "Delete" };
+        juce::TextButton remove { "Delete" }, playPause, stop;
+        /** Play / pause and stop show what this row's pattern is doing. */
+        void refreshTransport();
+        enum class Playing { no, playing, paused };
+        Playing playing() const;
     };
 
     juce::String partName (const seq::PatternPart&) const;
@@ -67,4 +71,7 @@ private:
     int empty = 0;
     int lastCurrent = -1;
     bool lastRec = false;
+    double lastBpm = 0.0;
+    int lastStep = -2, lastPaused = -2;
+    bool lastRunning = false, lastHost = false;
 };
