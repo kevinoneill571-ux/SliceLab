@@ -66,13 +66,13 @@ public:
     static juce::String voiceName (int voice, bool alt = false);
     /** Does this voice have a second sound on a switch? */
     static bool hasAltSound (int voice) noexcept;
-    /** Default note for a voice in the shared SliceLab map or the RD-9 map. */
-    static int midiNote (int voice, bool rd9 = false) noexcept;
+    /** Default note for a voice in the shared SliceLab map or the General MIDI map. */
+    static int midiNote (int voice, bool gm = false) noexcept;
     /** Voice for a mapped MIDI note, -1 = none. */
-    static int voiceForNote (int note, bool rd9 = false) noexcept;
-    bool usesRd9MidiMap() const noexcept
+    static int voiceForNote (int note, bool gm = false) noexcept;
+    bool usesGmMidiMap() const noexcept
     {
-        return isHybrid() && p.rd9MidiMap != nullptr && p.rd9MidiMap->load() > 0.5f;
+        return isHybrid() && p.gmMidiMap != nullptr && p.gmMidiMap->load() > 0.5f;
     }
     /** Is the voice's switch on its second sound right now? (Never on the Hybrid machine.) */
     bool isAlt (int voice) const noexcept;
@@ -164,7 +164,7 @@ private:
         std::atomic<float>* wdAttack {}, * wdSustain {}, * fltOn {}, * fltHp {}, * fltCutoff {}, * fltReso {};
         // the Hybrid machine
         std::atomic<float>* hybrid {};
-        std::atomic<float>* rd9MidiMap {};
+        std::atomic<float>* gmMidiMap {};
         std::atomic<float>* hLevel[numVoices] {};
         std::atomic<float>* hTune[numVoices] {};
         std::atomic<float>* hDecay[numVoices] {};

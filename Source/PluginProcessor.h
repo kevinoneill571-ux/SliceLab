@@ -349,7 +349,7 @@ public:
     //==============================================================================
     // Drums page
     static constexpr int kDrumPage = 4;
-    /** MIDI channel the drums always listen on, with the RD-8 note map (1..16, 0 = off). */
+    /** MIDI channel the drums always listen on, with the SliceLab drum map (1..16, 0 = off). */
     std::atomic<int> drumChannel { 10 };
     /** Plays a drum voice from the page (clicking its name). */
     void drumUiHit (int voice) noexcept { if (voice >= 0 && voice < DrumSynth::numVoices) drumUiHits.fetch_or (1u << voice); }

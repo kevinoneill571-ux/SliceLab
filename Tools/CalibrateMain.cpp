@@ -2,7 +2,7 @@
 //
 //   SliceLabCalibrate kit <folder> [analog|hybrid]       writes the MIDI files and TAKES.md (what to record)
 //   SliceLabCalibrate compare <folder> [analog|hybrid]   compares the recordings in <folder> with SliceLab, writes REPORT.md
-//   SliceLabCalibrate replay-midi <input.mid> <output.wav> <drum-channel> [voice-id] [--rd9]
+//   SliceLabCalibrate replay-midi <input.mid> <output.wav> <drum-channel> [voice-id] [--gm]
 //
 // The machine defaults to analog.
 
@@ -18,7 +18,7 @@
 
 namespace
 {
-    juce::Result replayMidi (const juce::File& input, const juce::File& output, int channel, int stemVoice, bool rd9)
+    juce::Result replayMidi (const juce::File& input, const juce::File& output, int channel, int stemVoice, bool gm)
     {
         if (output.exists() || ! output.hasFileExtension ("wav"))
             return juce::Result::fail ("Choose a new .wav output file.");
@@ -51,10 +51,10 @@ namespace
 
         SliceLabProcessor processor;
         processor.drumChannel.store (channel);
-        if (rd9)
+        if (gm)
         {
             processor.apvts.getParameter ("drum_hybrid")->setValueNotifyingHost (1.0f);
-            processor.apvts.getParameter ("drum_rd9_midi_map")->setValueNotifyingHost (1.0f);
+            processor.apvts.getParameter ("drum_gm_midi_map")->setValueNotifyingHost (1.0f);
         }
         processor.setPlayConfigDetails (0, 2, sampleRate, blockSize);
         processor.prepareToPlay (sampleRate, blockSize);
@@ -103,8 +103,8 @@ int main (int argc, char* argv[])
 {
     juce::ScopedJuceInitialiser_GUI init;
     const juce::String cmd = argc > 1 ? argv[1] : "";
-    const bool rd9 = cmd == "replay-midi" && argc > 5 && std::string_view (argv[argc - 1]) == "--rd9";
-    const int replayArgs = argc - (rd9 ? 1 : 0);
+    const bool gm = cmd == "replay-midi" && argc > 5 && std::string_view (argv[argc - 1]) == "--gm";
+    const int replayArgs = argc - (gm ? 1 : 0);
     if (cmd == "replay-midi" && (replayArgs == 5 || replayArgs == 6))
     {
         int channel = 0;
@@ -119,7 +119,7 @@ int main (int argc, char* argv[])
         if (replayArgs == 6)
         {
             for (int v = 0; v < DrumSynth::numVoices; ++v)
-                if (calib::fileId (rd9 ? calib::Machine::hybrid : calib::Machine::analog, v) == argv[5])
+                if (calib::fileId (gm ? calib::Machine::hybrid : calib::Machine::analog, v) == argv[5])
                     voice = v;
             if (voice < 0)
             {
@@ -128,7 +128,7 @@ int main (int argc, char* argv[])
             }
         }
         const auto cwd = juce::File::getCurrentWorkingDirectory();
-        const auto result = replayMidi (cwd.getChildFile (argv[2]), cwd.getChildFile (argv[3]), channel, voice, rd9);
+        const auto result = replayMidi (cwd.getChildFile (argv[2]), cwd.getChildFile (argv[3]), channel, voice, gm);
         if (result.failed()) std::cerr << result.getErrorMessage() << "\n";
         return result.wasOk() ? 0 : 1;
     }
@@ -138,7 +138,7 @@ int main (int argc, char* argv[])
     {
         std::cout << "usage:\n  SliceLabCalibrate kit <folder> [analog|hybrid]       write the MIDI files and TAKES.md\n"
                      "  SliceLabCalibrate compare <folder> [analog|hybrid]   compare recordings with SliceLab, write REPORT.md\n"
-                     "  SliceLabCalibrate replay-midi <input.mid> <output.wav> <drum-channel> [voice-id] [--rd9]\n";
+                     "  SliceLabCalibrate replay-midi <input.mid> <output.wav> <drum-channel> [voice-id] [--gm]\n";
         return 2;
     }
     const auto machine = which == "hybrid" ? calib::Machine::hybrid : calib::Machine::analog;

@@ -731,7 +731,7 @@ void Sequencer::emit (const Pattern& pat, int patIndex, const SongRow* row, doub
         }
         else if (accentLane == nullptr && ! l.mute) accentLane = &l;
     }
-    // Solo wins over mute: a soloed lane plays even if it's muted (as on the RD-8)
+    // Solo wins over mute: a soloed lane plays even if it's muted
     auto audible = [&] (const Lane& l)
     {
         return (! trackPreview || row->owns (l)) && (anySolo ? l.solo : ! l.mute);
