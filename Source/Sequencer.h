@@ -9,7 +9,7 @@
 #include <span>
 #include <vector>
 
-/** SliceLab's step sequencer (the RD-8's, extended): 16 patterns of up to 256 steps (16 bars of 16ths). Each
+/** SliceLab's step sequencer: 16 patterns of up to 256 steps (16 bars of 16ths). Each
     pattern has lanes, and a lane plays a drum voice, a chop of the program on screen or a
     pad of a track. The Accent lane makes every hit on its steps accented.
 
@@ -96,7 +96,7 @@ namespace seq
         std::vector<Lane> lanes;
         bool drumDraft = false;      // first save of a drum part made alongside another instrument
         std::optional<DrumSynth::Kit> drumKit; // recorded knob positions; older patterns use the live kit
-        /** Filter automation (the RD-8's): the drum filter's cutoff on each step, 0..255 of the
+        /** Filter automation: the drum filter's cutoff on each step, 0..255 of the
             knob's turn, -1 = none. The value holds until the next step that has one. */
         std::array<int16_t, kMaxSteps> cutoff;
         bool hasCutoff() const noexcept { for (auto c : cutoff) if (c >= 0) return true; return false; }

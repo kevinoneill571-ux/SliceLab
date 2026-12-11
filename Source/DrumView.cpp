@@ -720,9 +720,9 @@ DrumView::DrumView (SliceLabProcessor& p)
             if (v == DrumSynth::snare) knobs.push_back ({ "drum_sd_snappy", "Snappy" });
             if (v == DrumSynth::clap)  knobs.push_back ({ "drum_cp_length", "Length" });
             const auto standardNote = DrumSynth::midiNote (v);
-            const auto rd9Note = DrumSynth::midiNote (v, true);
+            const auto gmNote = DrumSynth::midiNote (v, true);
             auto notes = juce::String (standardNote);
-            if (rd9Note != standardNote) notes += " (RD-9 MIDI: " + juce::String (rd9Note) + ")";
+            if (gmNote != standardNote) notes += " (GM MIDI: " + juce::String (gmNote) + ")";
             col->name.setTooltip ("Click to hear it and to edit its steps below.\nMIDI note "
                                   + notes + " on the drum channel, pad " + seq_ui::padName (v) + " on this page.");
             if (DrumSynth::hasAltSound (v))
@@ -942,7 +942,7 @@ void DrumView::tick()
     }
     if (proc.isDrumHybrid() != shownHybrid) showMachine (proc.isDrumHybrid());
     // Cutoff knob moved: with Rec on (and playing) it records into the pattern; playing without Rec
-    // it takes over from the automation (Auto off), as on the RD-8
+    // it takes over from the automation (Auto off)
     if (auto* cutParam = s.getParameter ("drum_flt_cutoff"))
     {
         const float cut = cutParam->getValue();

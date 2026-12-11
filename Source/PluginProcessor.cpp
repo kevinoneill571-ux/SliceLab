@@ -465,7 +465,7 @@ void SliceLabProcessor::handleMidi (const juce::MidiMessage& m)
         }
     }
 
-    // Drums: their own channel plays the RD-8 note map; on the Drums page, so does every channel no
+    // Drums: their own channel plays the SliceLab drum map; on the Drums page, so does every channel no
     // track uses, with pads 1-11 playing the voices in order (kick .. closed hat)
     if (ch >= 1 && ch <= 16 && (m.isNoteOn() || m.isNoteOff()))
     {
@@ -478,7 +478,7 @@ void SliceLabProcessor::handleMidi (const juce::MidiMessage& m)
         {
             if (m.isNoteOn())
             {
-                const int v = ownChannel ? DrumSynth::voiceForNote (note, drums.usesRd9MidiMap()) : note - getRootNote();
+                const int v = ownChannel ? DrumSynth::voiceForNote (note, drums.usesGmMidiMap()) : note - getRootNote();
                 if (v >= 0 && v < DrumSynth::numVoices)
                 {
                     drums.trigger (v, m.getVelocity() >= 110);

@@ -11,7 +11,7 @@ namespace
                                     "Cymbal", "Open hat", "Closed hat" };
     constexpr const char* altNames[] { "", "", "Low conga", "Mid conga", "Hi conga", "Claves", "Maracas", "", "", "", "" };
     constexpr int notes[] { 36, 40, 45, 47, 50, 37, 39, 56, 51, 46, 42 };
-    constexpr int rd9Notes[] { 36, 38, 45, 47, 50, 37, 39, 51, 49, 46, 42 };
+    constexpr int gmNotes[] { 36, 38, 45, 47, 50, 37, 39, 51, 49, 46, 42 };
 
     bool hasTune (int v)  { return v <= DrumSynth::hiTom || v == DrumSynth::openHat || v == DrumSynth::closedHat; }
     // the Hybrid machine's knobs, as on its panel: Tune on the drums, ride and crash (and the hats, an addition); Decay on the
@@ -41,9 +41,9 @@ namespace
 //==============================================================================
 juce::String DrumSynth::voiceId (int v)    { return ids[juce::jlimit (0, numVoices - 1, v)]; }
 bool DrumSynth::hasAltSound (int v) noexcept { return v >= lowTom && v <= clap; }
-int DrumSynth::midiNote (int v, bool rd9) noexcept
+int DrumSynth::midiNote (int v, bool gm) noexcept
 {
-    return (rd9 ? rd9Notes : notes)[juce::jlimit (0, numVoices - 1, v)];
+    return (gm ? gmNotes : notes)[juce::jlimit (0, numVoices - 1, v)];
 }
 
 juce::String DrumSynth::voiceName (int v, bool alt)
@@ -52,9 +52,9 @@ juce::String DrumSynth::voiceName (int v, bool alt)
     return alt && hasAltSound (v) ? altNames[v] : names[v];
 }
 
-int DrumSynth::voiceForNote (int note, bool rd9) noexcept
+int DrumSynth::voiceForNote (int note, bool gm) noexcept
 {
-    const auto& map = rd9 ? rd9Notes : notes;
+    const auto& map = gm ? gmNotes : notes;
     for (int v = 0; v < numVoices; ++v)
         if (map[v] == note) return v;
     return -1;
@@ -134,7 +134,7 @@ void DrumSynth::addParameters (Layout& l)
     addPct (l, hybridParamId (kick, "attack"), "Hybrid Kick Attack", 0, 50);
     addPct (l, hybridParamId (snare, "tone"), "Hybrid Snare Tone", 0, 50);
     addPct (l, hybridParamId (snare, "snappy"), "Hybrid Snare Snappy", 0, 50);
-    addBool (l, "drum_rd9_midi_map", "RD-9 MIDI Map", false);
+    addBool (l, "drum_gm_midi_map", "GM MIDI Map", false);
 
     // Keep the circuit decay parameters for saved projects, automation and calibration.
     for (int machine = 0; machine < 2; ++machine)
@@ -166,7 +166,7 @@ void DrumSynth::attach (juce::AudioProcessorValueTreeState& s)
     p.fltCutoff = s.getRawParameterValue ("drum_flt_cutoff");
     p.fltReso = s.getRawParameterValue ("drum_flt_reso");
     p.hybrid = s.getRawParameterValue ("drum_hybrid");
-    p.rd9MidiMap = s.getRawParameterValue ("drum_rd9_midi_map");
+    p.gmMidiMap = s.getRawParameterValue ("drum_gm_midi_map");
     for (int v = 0; v < numVoices; ++v)
     {
         p.hLevel[v] = s.getRawParameterValue (hybridParamId (v, "level"));
@@ -189,15 +189,7 @@ namespace
     constexpr double pi = juce::MathConstants<double>::pi;
     constexpr double vNormal = 4.0;          // trigger pulse, volts: 4 V for a normal hit ...
     constexpr double vAccentRange = 10.0;    // ... up to 14 V with Accent all the way up
-    // Gate widths measured by replaying the original RD-8 firmware.
-    constexpr double kickPulseLength = 0.001005;
-    constexpr double snarePulseLength = 0.001004;
-    constexpr double tomPulseLength = 0.001005;
-    constexpr double rimPulseLength = 0.001005;
-    constexpr double clapPulseLength = 0.001005;
-    constexpr double cowbellPulseLength = 0.001005;
-    constexpr double cymbalPulseLength = 0.001005;
-    constexpr double hatPulseLength = 0.001005;
+    constexpr double pulseLength = 0.001;    // the common trigger is 1 ms long
 
     using Coefs = std::array<double, 5>;
 
@@ -709,7 +701,7 @@ void DrumSynth::trigger (int v, bool accent, float gain, const Kit* savedKit)
         {
             accentGain = tableAccentGain();
             const double fm = sr * metalOver;
-            s.metalGateSamples = cymbalPulseLength * fm;
+            s.metalGateSamples = pulseLength * fm;
             // Three paths, mixed by the Tone pot (VR4 20k, wiper to ground):
             //  A: high band -> VCA Q16 -> C49 .0033, R106 6.8k, C53 = C54 .001, R108 = R109 18k, IC5 gain 1 + 39k/22k
             //  B: high band -> VCA Q17 -> C51 = C52 .001, R107 = R113 18k, IC5 gain 2
@@ -751,8 +743,8 @@ void DrumSynth::trigger (int v, bool accent, float gain, const Kit* savedKit)
             // + R162 33k; R470k || C220p). Tone isn't on the original: it moves both filters by up
             // to 1.25 octaves either way; 50% is the stock circuit.
             const bool open = v == openHat;
-            // Keep the modeled envelope charged during the firmware trigger pulse.
-            s.metalGateSamples = hatPulseLength * fm;
+            // Keep the modeled envelope charged during the trigger pulse.
+            s.metalGateSamples = pulseLength * fm;
             // Tune isn't on the original either: it moves the hat's own copy of the six oscillators
             // and the high band up to an octave either way. It starts in step with the shared ones,
             // so at 50% the hat is the stock circuit, note for note.
@@ -850,7 +842,7 @@ double DrumSynth::renderKick (VoiceState& s) noexcept
     for (int k = 0; k < n; ++k)
     {
         const double start = s.t + k * h;
-        const double highTime = kickPulseLength - start;
+        const double highTime = pulseLength - start;
         if (highTime > 0.0 && highTime < h)
         {
             // Keep the falling edge at its measured time between integration points.
@@ -924,7 +916,7 @@ float DrumSynth::renderVoice (int v, VoiceState& s) noexcept
         }
         case snare:
         {
-            const double highFraction = (snarePulseLength - s.t) * sr;
+            const double highFraction = (pulseLength - s.t) * sr;
             const double low = s.core1.process (s.in1.stepPulse (s.vTrig, highFraction));
             const double high = s.core2.process (s.in2.stepPulse (s.vTrig, highFraction));
             const double snappy = (s.hasSavedSettings ? s.savedSnappy : param (p.snappy, 50.0f)) / 100.0;
@@ -940,7 +932,7 @@ float DrumSynth::renderVoice (int v, VoiceState& s) noexcept
         }
         case lowTom: case midTom: case hiTom:
         {
-            const double highFraction = (tomPulseLength - s.t) * sr;
+            const double highFraction = (pulseLength - s.t) * sr;
             const double drum = s.core1.process (s.in1.stepPulse (s.vTrig, highFraction));
             double nz = 0.0;
             if (! s.alt)
@@ -955,7 +947,7 @@ float DrumSynth::renderVoice (int v, VoiceState& s) noexcept
         }
         case rim:
         {
-            const double highFraction = (rimPulseLength - s.t) * sr;
+            const double highFraction = (pulseLength - s.t) * sr;
             const double hi = s.core1.process (s.in1.stepPulse (s.vTrig, highFraction));
             double y;
             if (s.alt) y = -hi;                                 // IC20b's output through R319
@@ -986,9 +978,9 @@ float DrumSynth::renderVoice (int v, VoiceState& s) noexcept
                 // Sawtooth envelope (three claps, ~11 ms apart), then the reverb envelope (C138 .047,
                 // 1M): 100 ms to -20 dB with Length at its default, as in the manual.
                 constexpr double burstInterval = 0.011;
-                // Hold the first burst at its peak while the firmware gate is high.
+                // Hold the first burst at its peak while the trigger pulse is high.
                 // The following bursts come from the clap circuit at their existing spacing.
-                const double burstAge = t < burstInterval ? juce::jmax (0.0, t - clapPulseLength)
+                const double burstAge = t < burstInterval ? juce::jmax (0.0, t - pulseLength)
                                                           : std::fmod (t, burstInterval);
                 const double burst = t < 3.0 * burstInterval ? std::exp (-burstAge / 0.0028) : 0.0;
                 const double length = (s.hasSavedSettings ? s.savedClapLength : param (p.clapLength, 40.0f)) / 100.0;
@@ -1005,12 +997,12 @@ float DrumSynth::renderVoice (int v, VoiceState& s) noexcept
             const double u = (square (metalPh[4], 540.0 * dt) + square (metalPh[5], 800.0 * dt)) * (s.env1 + s.env2);   // (same oscillators, read once per sample)
             out = s.post2.process (s.post1.process (u));
             // Hold the modeled envelope charge during the gate, then decay both components.
-            if (s.t >= cowbellPulseLength)
+            if (s.t >= pulseLength)
             {
                 s.env1 *= s.c1;
                 s.env2 *= s.c2;
             }
-            else if (const double decayFraction = (s.t + dt - cowbellPulseLength) * sr; decayFraction > 0.0)
+            else if (const double decayFraction = (s.t + dt - pulseLength) * sr; decayFraction > 0.0)
             {
                 s.env1 *= std::pow (s.c1, decayFraction);
                 s.env2 *= std::pow (s.c2, decayFraction);

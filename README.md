@@ -222,13 +222,14 @@ keep ringing between hits, as the circuit does, so fast repeats don't restart fr
 - **Send** puts a voice through the **FX bus**: the **Wave Designer** (Attack adds or takes away punch, Sustain
   makes the ring longer or shorter; 12 o'clock leaves it alone), then a **Filter** (low-pass or high-pass, with
   Cutoff and Reso, when it's **On**). Voices not sent go straight out.
-- **Filter automation** (as on the RD-8): each pattern can hold a cutoff for any step, and it holds until the next
+- **Filter automation**: each pattern can hold a cutoff for any step, and it holds until the next
   step that has one. Set them in the step row's **Cutoff** mode (click or drag up and down in a step; right-click
   removes one; **Clear** removes them all), or turn **Cutoff** while **Rec** is on and the pattern plays. **Auto**
   (in the Filter section) plays them; turning Cutoff while playing without Rec turns Auto off, for live control.
 - **Playing them from MIDI**: the drums always listen on the **Drum MIDI ch** (10 by default) with the usual drum
   machine map: kick 36, rim 37, clap 39, snare 40, closed hat 42, low tom 45, open hat 46, mid tom 47, hi tom 50,
-  cymbal 51, cowbell 56. On the Drums page, the pads play them too: pad 1 is the kick, pad 2 the snare, and so on
+  cymbal 51, cowbell 56. With **Hybrid**, the **GM MIDI** switch uses General MIDI notes instead (snare 38,
+  crash 49, ride 51). On the Drums page, the pads play them too: pad 1 is the kick, pad 2 the snare, and so on
   in the order on screen. A SliceLab track on the drum channel wins, as with the bass.
 - Every drum control is a plugin parameter, so Live can automate it.
 - **Checking the drums against a real machine**: the hardware makes its sound with analog circuits (its
@@ -257,15 +258,15 @@ A step sequencer runs across the whole plugin: it plays the drums, and also **ch
 - **Edit mode** decides what a click does: **Steps** (on / off), **Accent** (accents that step for every lane),
   **Prob** (plays only some of the time, by the Prob amount; shows %), **Flam** (a quieter grace hit just
   before; shows F), **Repeat** (2, 4 or 8 quick hits in the step; shows x2, x4, x8; click again to step through)
-  or **Rand** (shows ?): on each step, of the voices with Rand there, one plays, picked at random each time,
-  as the RD-8's Random function does (good for random tom fills).
+  or **Rand** (shows ?): on each step, of the voices with Rand there, one plays, picked at random each time
+  (good for random tom fills).
 - **Groove**: **Swing** pushes every second step later (Off = straight, 66% feels like triplets), **Prob** is the
   chance for Prob steps, **Flam** is the grace hit's spacing, **Step size** (1/8, 1/8T, 1/16, 1/16T, 1/32) and
   **Length** (1-256 steps) belong to the pattern.
 - **SEQUENCER page**: every lane of the pattern on one grid. **+ ADD LANE** adds a drum voice, a **chop** of the
   program on screen (the Edit page's sample) or a **pad of one of your tracks** (up to 24 lanes). Choosing a lane
   for a different instrument opens a separate pattern. Click a lane's
-  name to change its sound, clear it or remove it. **M** mutes a lane, **S** solos it (solo wins over mute, as on the RD-8), and **Length** gives a lane
+  name to change its sound, clear it or remove it. **M** mutes a lane, **S** solos it (solo wins over mute), and **Length** gives a lane
   its own length (Pat = the pattern's), so lanes of 3 or 5 steps loop against 16 for polyrhythms.
 - Chops and pads play like a pad hit and are let go near the end of the step (Note on slices stop there;
   One shot slices play out).

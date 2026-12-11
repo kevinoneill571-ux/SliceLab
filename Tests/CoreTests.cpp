@@ -3246,33 +3246,33 @@ int main()
                 report << DrumSynth::voiceId (v) << " " << juce::String (peak, 2) << "  ";
                 allSane = allSane && peak > 0.05f && peak < 2.5f && tail < 1.0e-3f;
             }
-            CHECK (allSane, "every voice plays from its RD-8 note on ch 10 and dies away (" + report.toStdString() + ")");
+            CHECK (allSane, "every voice plays from its drum-map note on ch 10 and dies away (" + report.toStdString() + ")");
 
             {
-                SliceLabProcessor rd9;
-                fresh (rd9);
-                setParam (rd9, "drum_hybrid", 1.0f);
+                SliceLabProcessor gm;
+                fresh (gm);
+                setParam (gm, "drum_hybrid", 1.0f);
                 auto playNotes = [&] (std::initializer_list<int> notes)
                 {
-                    return run (rd9, 1, [&] (int, juce::MidiBuffer& midi)
+                    return run (gm, 1, [&] (int, juce::MidiBuffer& midi)
                     {
                         for (int note : notes)
                             midi.addEvent (juce::MidiMessage::noteOn (10, note, (juce::uint8) 100), 32);
                     });
                 };
                 playNotes ({ 38, 49, 51 });
-                CHECK (hitsOf (rd9, DrumSynth::snare) == 0 && hitsOf (rd9, DrumSynth::cowbell) == 0
-                       && hitsOf (rd9, DrumSynth::cymbal) == 1, "Hybrid defaults to the existing MIDI map");
-                setParam (rd9, "drum_rd9_midi_map", 1.0f);
+                CHECK (hitsOf (gm, DrumSynth::snare) == 0 && hitsOf (gm, DrumSynth::cowbell) == 0
+                       && hitsOf (gm, DrumSynth::cymbal) == 1, "Hybrid defaults to the existing MIDI map");
+                setParam (gm, "drum_gm_midi_map", 1.0f);
                 const auto mapped = playNotes ({ 38, 45, 49, 51 });
-                CHECK (hitsOf (rd9, DrumSynth::snare) == 1 && hitsOf (rd9, DrumSynth::lowTom) == 1
-                       && hitsOf (rd9, DrumSynth::cowbell) == 1 && hitsOf (rd9, DrumSynth::cymbal) == 2
+                CHECK (hitsOf (gm, DrumSynth::snare) == 1 && hitsOf (gm, DrumSynth::lowTom) == 1
+                       && hitsOf (gm, DrumSynth::cowbell) == 1 && hitsOf (gm, DrumSynth::cymbal) == 2
                        && mapped.getMagnitude (0, 32, 480) > 0.05f,
-                       "the RD-9 MIDI map routes snare, low tom, crash, and ride to Hybrid audio");
-                setParam (rd9, "drum_hybrid", 0.0f);
+                       "the GM MIDI map routes snare, low tom, crash, and ride to Hybrid audio");
+                setParam (gm, "drum_hybrid", 0.0f);
                 playNotes ({ 38, 40, 56 });
-                CHECK (hitsOf (rd9, DrumSynth::snare) == 2 && hitsOf (rd9, DrumSynth::cowbell) == 2,
-                       "Analog uses the existing MIDI map even when the RD-9 map is selected");
+                CHECK (hitsOf (gm, DrumSynth::snare) == 2 && hitsOf (gm, DrumSynth::cowbell) == 2,
+                       "Analog uses the existing MIDI map even when the GM map is selected");
             }
 
             const auto quiet = run (p, 20, [] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOn (10, 36, (juce::uint8) 100), 0); });
