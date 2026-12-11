@@ -372,6 +372,10 @@ public:
     const seq::Sequencer& getSequencer() const noexcept { return sequencer; }
     seq::Sequencer& getSequencerUnlocked() noexcept { return sequencer; }   // atomics only (transport, groove)
     void editSequencer (const std::function<void (seq::Sequencer&)>& fn, bool recordHistory = true);
+    /** Selects a pattern, optionally loading its saved kit into the live drum controls. */
+    void openPattern (int index, bool recallDrumKit = true);
+    /** Selects and auditions a pattern. Resuming it preserves the working knob settings. */
+    void auditionPattern (int index);
     void setToolbarPlayback (int target, bool play);
     int getSequencerVersion() const noexcept { return seqVersion.load(); }
     /** Writes what Rec caught into the pattern (the processor's timer does this every 20 ms). */

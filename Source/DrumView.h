@@ -43,7 +43,7 @@ private:
 class GrooveControls : public juce::Component
 {
 public:
-    explicit GrooveControls (SliceLabProcessor&);
+    explicit GrooveControls (SliceLabProcessor&, bool drumEditing = false);
     void resized() override;
     void refresh();
 
@@ -64,6 +64,8 @@ public:
     std::function<seq_ui::EditMode()> mode;
     std::vector<int> pages { 0 };   // the 16-step pages shown, in order, one row each
     bool showNumbers = false;
+    bool drumEditing = false;
+    std::function<void()> onNoPatternSlot;
     int numCells() const noexcept { return 16 * juce::jmax (1, (int) pages.size()); }
     int stepOf (int cell) const noexcept { return pages[(size_t) juce::jlimit (0, (int) pages.size() - 1, cell / 16)] * 16 + cell % 16; }
 
@@ -83,6 +85,8 @@ private:
     int cellAt (juce::Point<int>) const;
     juce::Rectangle<float> cellBounds (int i) const;
     void edit (int step, bool first);
+    bool prepareEdit (seq::Sequencer&, bool needsDrums);
+    bool reportedFullBank = false;
 
     SliceLabProcessor& proc;
     bool paintValue = true;
@@ -104,6 +108,7 @@ public:
 
     /** Shown in the header by the editor. */
     DataField channel { "Drum MIDI ch" };
+    std::function<void (const juce::String&, bool)> onStatus;
 
 private:
     struct Column
@@ -157,6 +162,7 @@ class SequencerView : public juce::Component
 {
 public:
     explicit SequencerView (SliceLabProcessor&);
+    std::function<void (const juce::String&, bool)> onStatus;
 
     void paint (juce::Graphics&) override;
     void resized() override;

@@ -16,6 +16,7 @@
 #include "../Source/BassView.h"
 #include "../Source/BassPresets.h"
 #include "../Source/StemExport.h"
+#include "../Source/DrumView.h"
 #include <cmath>
 #include <algorithm>
 #include <iostream>
@@ -1263,6 +1264,8 @@ int main()
             setKnob (p, prefix + "tune", 67.0f);
             setKnob (p, prefix + "tone", 19.0f);  // Analog has a dedicated tone knob.
             setKnob (p, prefix + "decay_amount", 35.0f);
+            const juce::String closedDecay = hybrid ? "drumh_ch_decay_amount" : "drum_ch_decay_amount";
+            setKnob (p, closedDecay, 63.0f);
             p.editSequencer ([] (seq::Sequencer& s) { s.pattern().lanes[1 + DrumSynth::openHat].steps[0].on = true; }, false);
             juce::String error;
             const int captured = p.captureDrumPattern (error);
@@ -1312,6 +1315,59 @@ int main()
                    name + " Grid playback recalls the saved sound after reload and live knob changes");
             CHECK (oldPattern.getMagnitude (0, 512) < 1.0e-6f,
                    name + " patterns without saved settings still use the live kit");
+            {
+                SliceLabProcessor reopened;
+                reopened.setStateInformation (state.getData(), (int) state.getSize());
+                reopened.viewMode = SliceLabProcessor::kPatternsPage;
+                const float otherMachine = hybrid ? 0.0f : 1.0f;
+                setKnob (reopened, "drum_hybrid", otherMachine);
+                setKnob (reopened, prefix + "level", 5.0f);
+                setKnob (reopened, prefix + "tune", 10.0f);
+                setKnob (reopened, prefix + "tone", 15.0f);
+                setKnob (reopened, prefix + "decay_amount", 90.0f);
+                setKnob (reopened, closedDecay, 20.0f);
+                const auto value = [&reopened] (const juce::String& id)
+                {
+                    return reopened.apvts.getRawParameterValue (id)->load();
+                };
+
+                std::unique_ptr<juce::AudioProcessorEditor> editor (reopened.createEditor());
+                std::vector<juce::Button*> openButtons;
+                const auto collectOpen = [&openButtons] (auto&& collect, juce::Component& c) -> void
+                {
+                    for (auto* child : c.getChildren())
+                    {
+                        if (auto* button = dynamic_cast<juce::Button*> (child);
+                            button && button->isVisible() && button->getButtonText() == "Open")
+                            openButtons.push_back (button);
+                        collect (collect, *child);
+                    }
+                };
+                collectOpen (collectOpen, *editor);
+                CHECK (openButtons.size() == 2, "Patterns exposes Open for each drum pattern");
+                if (openButtons.size() == 2) openButtons[1]->onClick();
+
+                CHECK (reopened.viewMode == SliceLabProcessor::kDrumPage
+                       && reopened.getSequencer().current.load() == captured
+                       && reopened.isDrumHybrid() == hybrid, name + " Open selects the pattern and its drum machine");
+                CHECK (std::abs (value (prefix + "level") - 71.0f) < .001f
+                       && std::abs (value (prefix + "tune") - 67.0f) < .001f
+                       && std::abs (value (prefix + "decay_amount") - 35.0f) < .001f
+                       && std::abs (value (closedDecay) - 63.0f) < .001f
+                       && (hybrid || std::abs (value (prefix + "tone") - 19.0f) < .001f),
+                       name + " Open recalls both decay knobs and the other saved voice settings");
+
+                reopened.undo();
+                CHECK (reopened.getSequencer().current.load() == 0 && value ("drum_hybrid") == otherMachine
+                       && std::abs (value (closedDecay) - 20.0f) < .001f,
+                       "Undo restores the prior pattern and working drum settings");
+                reopened.redo();
+                setKnob (reopened, closedDecay, 90.0f);
+                reopened.openPattern (0);
+                CHECK (std::abs (value (closedDecay) - 90.0f) < .001f, "Opening an older pattern retains the working kit");
+                reopened.openPattern (captured);
+                CHECK (std::abs (value (closedDecay) - 63.0f) < .001f, "Reopening a saved pattern restores its original snapshot");
+            }
             const int liveTake = p.startRecordingTake (error, seq::RecordingSource { seq::LaneKind::drum, 0 });
             CHECK (liveTake >= 0 && p.getSequencer().patterns[(size_t) liveTake].drumKit.has_value(),
                    name + " live drum takes also snapshot the kit");
@@ -2128,6 +2184,169 @@ int main()
             s.deletePattern (2);
             CHECK (seq::partsOf (s.patterns[2]).empty() && ! s.patternInSong (2) && s.patterns[2].lanes.size() == seq::Sequencer::defaultLanes().size(),
                    "deleting a pattern clears it and takes it off the Grid");
+        }
+
+        // Open instrument parts from the Patterns page.
+        {
+            SliceLabProcessor p;
+            juce::String error;
+            SampleData sample;
+            sample.sampleRate = SR;
+            sample.audio = makeDrumLoop ({ 0 }, 8192);
+            sample.slices = slicesFromBoundaries ({ 0 }, sample.numSamples());
+            p.addProgramFromAudio (std::move (sample), "Pattern navigation");
+            CHECK (p.sliceToNewTrack (error) == 0 && p.sliceToNewTrack (error) == 1,
+                   "created two tracks for pattern navigation");
+            if (p.getNumTracks() == 2)
+            {
+                const int trackUid = p.getTrack (1).uid;
+                p.editSequencer ([trackUid] (seq::Sequencer& s)
+                {
+                    const auto addPart = [&s] (int pattern, seq::LaneKind kind, int uid = 0)
+                    {
+                        seq::Lane lane;
+                        lane.kind = kind;
+                        lane.trackUid = uid;
+                        lane.steps[0].on = true;
+                        s.patterns[(size_t) pattern].lanes.push_back (lane);
+                    };
+                    addPart (0, seq::LaneKind::bass);
+                    addPart (1, seq::LaneKind::chop);
+                    addPart (2, seq::LaneKind::trackPad, trackUid);
+                }, false);
+
+                p.currentTrack = 0;
+                p.viewMode = SliceLabProcessor::kPatternsPage;
+                std::unique_ptr<juce::AudioProcessorEditor> editor (p.createEditor());
+                SegmentedControl* pages = nullptr;
+                for (auto* child : editor->getChildren())
+                    if (auto* control = dynamic_cast<SegmentedControl*> (child); control && control->getSelected() == 7)
+                        pages = control;
+                CHECK (pages != nullptr, "the editor exposes its page selector");
+                if (pages != nullptr)
+                {
+                    const auto findOpen = [] (auto&& visit, juce::Component& c, std::vector<juce::Button*>& buttons) -> void
+                    {
+                        for (auto* child : c.getChildren())
+                        {
+                            if (! child->isVisible()) continue;
+                            if (auto* b = dynamic_cast<juce::Button*> (child); b && b->getButtonText() == "Open")
+                                buttons.push_back (b);
+                            visit (visit, *child, buttons);
+                        }
+                    };
+                    const auto clickOpen = [&] (int index)
+                    {
+                        pages->setSelected (7, true);
+                        std::vector<juce::Button*> buttons;
+                        findOpen (findOpen, *editor, buttons);
+                        CHECK (buttons.size() == 3, "all three pattern rows have an Open button");
+                        if (buttons.size() == 3) buttons[(size_t) index]->onClick();
+                    };
+                    clickOpen (0);
+                    CHECK (p.viewMode == SliceLabProcessor::kBassPage && p.getSequencer().current == 0,
+                           "Open takes a bass pattern to Bass");
+                    clickOpen (1);
+                    CHECK (p.viewMode == 0 && p.getSequencer().current == 1, "Open takes a chop pattern to Edit");
+                    clickOpen (2);
+                    CHECK (p.viewMode == 1 && p.getSequencer().current == 2 && p.currentTrack == 1,
+                           "Open takes a track-pad pattern to its own track");
+                }
+            }
+        }
+
+        // Drum page edits allocate a separate pattern and keep the selected sample audible.
+        {
+            SliceLabProcessor p;
+            p.viewMode = SliceLabProcessor::kDrumPage;
+            p.editSequencer ([] (seq::Sequencer& s)
+            {
+                seq::Lane chop;
+                chop.kind = seq::LaneKind::chop;
+                chop.steps[0].on = true;
+                s.pattern().lanes.push_back (chop);
+            }, false);
+            std::unique_ptr<juce::AudioProcessorEditor> editor (p.createEditor());
+            DrumView* drums = nullptr;
+            for (auto* child : editor->getChildren())
+                if ((drums = dynamic_cast<DrumView*> (child)) != nullptr) break;
+            StepCells* steps = nullptr;
+            if (drums)
+                for (auto* child : drums->getChildren())
+                    if ((steps = dynamic_cast<StepCells*> (child)) != nullptr) break;
+            CHECK (steps != nullptr, "the Drums page exposes editable steps");
+            if (steps)
+            {
+                const auto clickFirstStep = [steps]
+                {
+                    const juce::Point<float> point { 10.0f, 12.0f };
+                    const auto time = juce::Time::getCurrentTime();
+                    const juce::MouseEvent event (juce::Desktop::getInstance().getMainMouseSource(), point,
+                                                  juce::ModifierKeys::leftButtonModifier, {}, {}, {}, {}, {},
+                                                  steps, steps, time, point, time, 1, false);
+                    steps->mouseDown (event);
+                    steps->mouseUp (event);
+                };
+                clickFirstStep(); // Kick
+                drums->selectColumn (1 + DrumSynth::closedHat);
+                clickFirstStep();
+                auto& s = p.getSequencerUnlocked();
+                const int drum = s.current.load();
+                const auto sampleParts = seq::partsOf (s.patterns[0]);
+                const auto drumParts = seq::partsOf (s.pattern());
+                CHECK (drum != 0 && sampleParts.size() == 1 && sampleParts.front().kind == seq::RowKind::chops
+                       && drumParts.size() == 1 && drumParts.front().kind == seq::RowKind::drums && drumParts.front().hits == 2,
+                       "kick and hat edits share a drum pattern and leave the sample pattern intact");
+                s.setInternalPlay (true);
+                seq::Event events[32];
+                const int count = s.process (512, SR, 120, false, 0, events, 32);
+                CHECK (count == 3 && s.isLayered (0), "audition plays the sample against both drum hits");
+
+                juce::String error;
+                CHECK (p.captureDrumPattern (error) == drum && s.pattern().drumKit.has_value(),
+                       "Rec saves the new drum pattern in its slot with the current kit");
+                p.editSequencer ([drum] (seq::Sequencer& sq)
+                {
+                    for (auto& row : sq.song.rows)
+                        if (row.kind == seq::RowKind::drums || row.kind == seq::RowKind::chops)
+                            row.blocks.push_back ({ row.kind == seq::RowKind::drums ? drum : 0, 0, 1 });
+                }, false);
+                const auto stems = stems::songStems (p, false);
+                CHECK (stems.size() == 2 && std::find (stems.begin(), stems.end(), SliceLabProcessor::stemDrums) != stems.end()
+                       && std::find (stems.begin(), stems.end(), SliceLabProcessor::stemSampler) != stems.end(),
+                       "the Grid arrangement exports independent drum and sample stems");
+            }
+        }
+
+        // An old project with a full bank can split a mixed pattern without losing Grid blocks.
+        {
+            SliceLabProcessor original;
+            original.editSequencer ([] (seq::Sequencer& s)
+            {
+                for (auto& pattern : s.patterns) pattern.lanes[1].steps[0].on = true;
+                seq::Lane bass;
+                bass.kind = seq::LaneKind::bass;
+                bass.steps[5].on = true;
+                s.patterns[0].lanes.push_back (bass);
+                seq::SongRow drumRow, bassRow;
+                bassRow.kind = seq::RowKind::bass;
+                drumRow.blocks.push_back ({ 0, 0, 1 });
+                bassRow.blocks.push_back ({ 0, 0, 1 });
+                s.song.rows = { drumRow, bassRow };
+            }, false);
+            juce::MemoryBlock state;
+            original.getStateInformation (state);
+            SliceLabProcessor restored;
+            restored.setStateInformation (state.getData(), (int) state.getSize());
+            const auto& sq = restored.getSequencer();
+            const auto& rows = sq.song.rows;
+            CHECK (sq.patternCount() == seq::kNumPatterns + 1
+                   && std::all_of (sq.patterns.begin(), sq.patterns.end(), [] (const auto& p) { return seq::partsOf (p, true).size() == 1; }),
+                   "legacy migration makes room for every instrument when all slots are occupied");
+            CHECK (rows.size() == 2 && rows[0].blocks.front().pattern == 0
+                   && rows[1].blocks.front().pattern == seq::kNumPatterns
+                   && seq::patternHasRow (sq.patterns.back(), rows[1]),
+                   "the Grid's bass block follows the split bass pattern");
         }
 
         // Flip to mono: one channel becomes a new mono program
@@ -3455,11 +3674,16 @@ int main()
             fresh (q);
             q.setStateInformation (state.getData(), (int) state.getSize());
             const auto& s = q.getSequencer();
-            const auto& lanes = s.patterns[3].lanes;
-            CHECK (s.swing.load() == 61 && lanes.size() == 14 && lanes[13].kind == seq::LaneKind::trackPad
-                   && lanes[13].trackUid == q.getTrack (0).uid && (lanes[13].steps[9] == seq::Step { true, true, false, 2 })
-                   && lanes[12].kind == seq::LaneKind::chop && lanes[12].steps[0].on && s.patterns[5].lanes.size() == 12,
-                   "patterns, lanes and steps are saved with the set");
+            const auto& chops = s.patterns[3].lanes;
+            const auto track = std::find_if (s.patterns.begin(), s.patterns.end(), [] (const auto& pattern)
+            {
+                return pattern.lanes.size() == 1 && pattern.lanes.front().kind == seq::LaneKind::trackPad;
+            });
+            CHECK (s.swing.load() == 61 && track != s.patterns.end()
+                   && track->lanes[0].trackUid == q.getTrack (0).uid && (track->lanes[0].steps[9] == seq::Step { true, true, false, 2 })
+                   && chops.size() == 1 && chops[0].kind == seq::LaneKind::chop && chops[0].steps[0].on
+                   && s.patterns[5].lanes.size() == 12,
+                   "old projects restore each instrument's lanes and steps in its own pattern");
 
             seq::Lane l;
             l.steps[0] = { true, false, true, 8 };
@@ -3646,9 +3870,27 @@ int main()
             CHECK (qs.song.rows.size() == 2 && qs.song.rows[0].blocks.size() == 2 && qs.song.rows[0].blocks[1].start == 2
                      && qs.song.rows[0].blocks[1].pattern == 1 && qs.songMode.load(),
                    "the song is saved with the set");
-            const auto& ql = qs.patterns[0].lanes.back();
-            CHECK (ql.kind == seq::LaneKind::bass && ql.steps[0].on && ql.steps[0].note == 40 && ql.steps[0].ties == 4,
-                   "bass notes are saved with the set (pitch and length)");
+            const auto bassRow = std::find_if (qs.song.rows.begin(), qs.song.rows.end(), [] (const auto& row)
+            {
+                return row.kind == seq::RowKind::bass;
+            });
+            CHECK (bassRow != qs.song.rows.end(), "the bass row is saved with the set");
+            if (bassRow != qs.song.rows.end())
+            {
+                // This fixture removed the arranged bass blocks before saving, so find the migrated bass pattern.
+                const auto bassPattern = std::find_if (qs.patterns.begin(), qs.patterns.end(), [&] (const auto& pattern)
+                {
+                    return seq::patternHasRow (pattern, *bassRow);
+                });
+                CHECK (bassPattern != qs.patterns.end() && bassPattern->lanes.size() == 1,
+                       "a legacy bass lane loads into its own pattern");
+                if (bassPattern != qs.patterns.end())
+                {
+                    const auto& ql = bassPattern->lanes.front();
+                    CHECK (ql.kind == seq::LaneKind::bass && ql.steps[0].on && ql.steps[0].note == 40 && ql.steps[0].ties == 4,
+                           "bass notes are saved with the set (pitch and length)");
+                }
+            }
         }
 
         // Rec: a take counts in for exactly the bars chosen, then hits go into the pattern on the nearest step
@@ -3660,7 +3902,7 @@ int main()
             sq.countInBars = 2;
             sq.takeBars = 1;
             juce::String err;
-            CHECK (p.startRecordingTake (err) == 0 && sq.getTakeState() == seq::TakeState::armed,
+            CHECK (p.startRecordingTake (err, seq::RecordingSource { seq::LaneKind::drum }) == 0 && sq.getTakeState() == seq::TakeState::armed,
                    "Rec from a stop takes the empty pattern on screen");
             // the count-in: 2 bars = 8 clicks, one a beat, the first of each bar a downbeat, nothing recorded yet
             const int beatLen = 4 * stepLen;
@@ -3701,8 +3943,7 @@ int main()
             for (const auto& l : pat.lanes) if (l.kind == seq::LaneKind::bass) bassRec = &l;
             CHECK (pat.lanes[(size_t) sdLane].steps[4].on, "a snare played on step 5 is recorded on step 5");
             CHECK (pat.lanes[(size_t) bdLane].steps[0].on, "a kick played just before the first step lands on step 1");
-            CHECK (bassRec != nullptr && bassRec->steps[4].on && bassRec->steps[4].note == 43 && bassRec->steps[4].ties == 2,
-                   "a bass note is recorded with its pitch and length (G1, 2 steps)");
+            CHECK (bassRec == nullptr, "a bass note played during a drum take stays out of the drum pattern");
             run (p, (int) std::lround (10.0 * stepLen / 512.0) + 1, nullptr);   // past the take's 1 bar
             CHECK (sq.getTakeState() == seq::TakeState::idle && ! sq.recording.load() && sq.isRunning(),
                    "the take stops by itself after its length, and the pattern keeps playing");
@@ -3717,7 +3958,7 @@ int main()
 
             // the next take goes into the next empty pattern, as long as asked
             sq.takeBars = 16;
-            CHECK (p.startRecordingTake (err) == 1 && sq.current.load() == 1 && p.getSequencer().patterns[1].length == 256,
+            CHECK (p.startRecordingTake (err, seq::RecordingSource { seq::LaneKind::drum }) == 1 && sq.current.load() == 1 && p.getSequencer().patterns[1].length == 256,
                    "the next take gets the next empty pattern (Pattern 2), 16 bars = 256 steps");
             sq.stopTake();
             CHECK (! sq.recording.load(), "pressing Rec again ends the take");
@@ -3727,7 +3968,7 @@ int main()
             CHECK (p.deleteLastTake() == 1 && seq::partsOf (p.getSequencer().patterns[1]).empty() && sq.current.load() == 1
                        && ! seq::partsOf (p.getSequencer().patterns[0]).empty(),
                    "Delete take clears only the last take's pattern and stays on it");
-            CHECK (p.startRecordingTake (err) == 1, "the retake records into the same slot");
+            CHECK (p.startRecordingTake (err, seq::RecordingSource { seq::LaneKind::drum }) == 1, "the retake records into the same slot");
             p.editSequencer ([] (seq::Sequencer& s) { s.patterns[1].lanes[1].steps[0].on = true; });
             CHECK (p.deleteLastTake() == 1 && ! sq.recording.load() && seq::partsOf (p.getSequencer().patterns[1]).empty(),
                    "during a take, Delete take stops it and clears it");

@@ -570,7 +570,7 @@ int SliceLabProcessor::deleteLastTake()
 {
     const HistoryEdit history (*this);
     const int idx = sequencer.lastTake.load();
-    if (idx < 0 || idx >= seq::kNumPatterns) return -1;
+    if (idx < 0 || idx >= sequencer.patternCount()) return -1;
     sequencer.stopTake();
     drainRecordedHits();   // hits still on their way go in first, then everything goes
     editSequencer ([idx] (seq::Sequencer& s)
@@ -583,7 +583,8 @@ int SliceLabProcessor::deleteLastTake()
 
 int SliceLabProcessor::startRecordingTake (juce::String& error, std::optional<seq::RecordingSource> source)
 {
-    if (source && source->kind == seq::LaneKind::trackPad && trackIndexForUid (source->trackUid) < 0)
+    if (! source) source = seq::RecordingSource { seq::LaneKind::chop, 0 };
+    if (source->kind == seq::LaneKind::trackPad && trackIndexForUid (source->trackUid) < 0)
     {
         error = "Select a track before recording a pattern.";
         return -1;
@@ -598,7 +599,7 @@ int SliceLabProcessor::startRecordingTake (juce::String& error, std::optional<se
         if (target < 0) return;
         auto& p = s.patterns[(size_t) target];
         p = seq::Pattern{};
-        p.lanes = seq::Sequencer::defaultLanes();
+        if (source->kind == seq::LaneKind::drum) p.lanes = seq::Sequencer::defaultLanes();
         p.stepSize = seq::sixteenth;
         p.length = juce::jlimit (1, seq::kMaxSteps, juce::jlimit (1, 16, s.takeBars.load()) * 16);
         if (source && source->kind == seq::LaneKind::drum) p.drumKit = drums.captureKit();
@@ -609,7 +610,7 @@ int SliceLabProcessor::startRecordingTake (juce::String& error, std::optional<se
         takeHistoryStart = std::move (before);
         ++takeHistoryId;
     }
-    if (target < 0) error = "All 16 patterns have something in them. Delete one on the Patterns page to record a new take.";
+    if (target < 0) error = "All pattern slots are in use. Free one on the Patterns page to record a new take.";
     return target;
 }
 
@@ -623,10 +624,10 @@ int SliceLabProcessor::captureDrumPattern (juce::String& error)
         return -1;
     }
 
-    const int slot = sequencer.emptyPatternSlot();
+    const int slot = sequencer.pattern().drumDraft ? sequencer.current.load() : sequencer.emptyPatternSlot();
     if (slot < 0)
     {
-        error = "All 16 pattern slots are in use. Free one on the Patterns page to save this beat.";
+        error = "All pattern slots are in use. Free one on the Patterns page to save this beat.";
         return -1;
     }
 
@@ -634,6 +635,7 @@ int SliceLabProcessor::captureDrumPattern (juce::String& error)
     {
         auto beat = s.pattern();
         beat.drumKit = kit;
+        beat.drumDraft = false;
         std::erase_if (beat.lanes, [] (const seq::Lane& lane)
         {
             return lane.kind != seq::LaneKind::drum && lane.kind != seq::LaneKind::accent;
@@ -741,6 +743,33 @@ void SliceLabProcessor::setToolbarPlayback (int target, bool play)
     releaseToolbarNotes = true;
     if (play) sequencer.playFromToolbar (target);
     else      sequencer.stopFromToolbar (target);
+}
+
+void SliceLabProcessor::openPattern (int index, bool recallDrumKit)
+{
+    const HistoryEdit history (*this);
+    std::optional<DrumSynth::Kit> kit;
+    {
+        const juce::SpinLock::ScopedLockType lock (dataLock);
+        sequencer.current = sequencer.patternIndex (index);
+        if (recallDrumKit) kit = sequencer.pattern().drumKit;
+    }
+    if (kit) kit->applyTo (apvts);
+    ++seqVersion;
+}
+
+void SliceLabProcessor::auditionPattern (int index)
+{
+    const int previous = sequencer.current.load();
+    const HistoryEdit history (*this);
+    std::optional<DrumSynth::Kit> kit;
+    {
+        const juce::SpinLock::ScopedLockType lock (dataLock);
+        sequencer.auditionAlongside (index, previous);
+        if (index != previous) kit = sequencer.pattern().drumKit;
+    }
+    if (kit) kit->applyTo (apvts);
+    ++seqVersion;
 }
 
 void SliceLabProcessor::editSequencer (const std::function<void (seq::Sequencer&)>& fn, bool recordHistory)
@@ -2901,12 +2930,13 @@ void SliceLabProcessor::restoreStateTree (const juce::ValueTree& root, bool hist
     if (const auto ex = root.getChildWithName ("EXPORT"); ex.isValid()) exportPrefs = ex.createCopy();
     const auto currentSequence = sequencer.toTree ([this] (int uid) { return trackIndexForUid (uid); });
     if (! history || ! currentSequence.isEquivalentTo (root.getChildWithName ("SEQUENCER")))
-        editSequencer ([this, &root] (seq::Sequencer& sq)
+        editSequencer ([this, &root, history] (seq::Sequencer& sq)
     {
         sq.fromTree (root.getChildWithName ("SEQUENCER"), [this] (int index)
         {
             return index >= 0 && index < (int) tracks.size() ? tracks[(size_t) index]->uid : 0;
         });
+        if (! history) sq.splitLegacyPatterns();
     }, false);
     if (auto bt = root.getChildWithName ("BASS"); bt.isValid())
     {

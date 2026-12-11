@@ -230,10 +230,9 @@ SeqTransport::SeqTransport (SliceLabProcessor& p) : proc (p)
 
 void SeqTransport::stepPattern (int delta)
 {
-    proc.editSequencer ([delta] (seq::Sequencer& s)
-    {
-        s.current = juce::jlimit (0, seq::kNumPatterns - 1, s.current.load() + delta);
-    });
+    const int current = proc.getSequencer().current.load();
+    const int nextPattern = proc.getSequencer().patternIndex (current + delta);
+    if (nextPattern != current) proc.openPattern (nextPattern);
     refresh();
 }
 
@@ -241,7 +240,7 @@ void SeqTransport::showPatternMenu()
 {
     const int cur = proc.getSequencer().current.load();
     juce::PopupMenu copy;
-    for (int i = 0; i < seq::kNumPatterns; ++i)
+    for (int i = 0; i < proc.getSequencer().patternCount(); ++i)
         copy.addItem (100 + i, "Pattern " + juce::String (i + 1), i != cur);
     juce::PopupMenu m;
     m.addSubMenu ("Copy this pattern to", copy);
@@ -264,10 +263,10 @@ void SeqTransport::refresh()
 {
     const auto& s = proc.getSequencer();
     patternBox.setButtonText ((patternBox.getWidth() < 80 ? "Pat " : "Pattern ") + juce::String (s.current.load() + 1));
-    patternBox.setTooltip (s.pattern().drumKit ? "This pattern plays its saved drum settings. Current knobs apply to live hits and new captures."
+    patternBox.setTooltip (s.pattern().drumKit ? "Opening this pattern loads its saved drum settings. Knob tweaks apply to live hits and new captures."
                                              : "The pattern playing and on screen. Click to copy or clear it.");
     prev.setEnabled (s.current.load() > 0);
-    next.setEnabled (s.current.load() < seq::kNumPatterns - 1);
+    next.setEnabled (s.current.load() < s.patternCount() - 1);
     const bool patternPlayback = s.toolbarTarget() == 0;
     const bool host = patternPlayback && s.isHostDriven() && s.isRunning();
     play.setToggleState (patternPlayback && s.isRunning(), juce::dontSendNotification);
@@ -325,7 +324,7 @@ void SeqTransport::resized()
 }
 
 //==============================================================================
-GrooveControls::GrooveControls (SliceLabProcessor& p) : proc (p)
+GrooveControls::GrooveControls (SliceLabProcessor& p, bool drumEditing) : proc (p)
 {
     swing.setRange (25, 75, 1);
     swing.textFromValue = [] (double v) { return juce::roundToInt (v) == 50 ? juce::String ("Off") : juce::String (juce::roundToInt (v)) + "%"; };
@@ -346,8 +345,22 @@ GrooveControls::GrooveControls (SliceLabProcessor& p) : proc (p)
     swing.onChange = [this] { proc.editSequencer ([v = juce::roundToInt (swing.getValue())] (seq::Sequencer& s) { s.swing = v; }); };
     prob.onChange = [this] { proc.editSequencer ([v = juce::roundToInt (prob.getValue())] (seq::Sequencer& s) { s.probability = v; }); };
     flam.onChange = [this] { proc.editSequencer ([v = juce::roundToInt (flam.getValue())] (seq::Sequencer& s) { s.flam = v; }); };
-    stepSize.onChange = [this] { proc.editSequencer ([v = juce::roundToInt (stepSize.getValue())] (seq::Sequencer& s) { s.pattern().stepSize = v; }); };
-    length.onChange = [this] { proc.editSequencer ([v = juce::roundToInt (length.getValue())] (seq::Sequencer& s) { s.pattern().length = v; }); };
+    stepSize.onChange = [this, drumEditing]
+    {
+        proc.editSequencer ([v = juce::roundToInt (stepSize.getValue()), drumEditing] (seq::Sequencer& s)
+        {
+            if (! drumEditing || s.selectInstrumentPattern ({ seq::RowKind::drums })) s.pattern().stepSize = v;
+        });
+        refresh();
+    };
+    length.onChange = [this, drumEditing]
+    {
+        proc.editSequencer ([v = juce::roundToInt (length.getValue()), drumEditing] (seq::Sequencer& s)
+        {
+            if (! drumEditing || s.selectInstrumentPattern ({ seq::RowKind::drums })) s.pattern().length = v;
+        });
+        refresh();
+    };
     for (auto* control : { &swing, &prob, &flam, &length })
     {
         control->onGestureStart = [this] { proc.beginHistoryEdit(); };
@@ -520,6 +533,14 @@ void StepCells::paint (juce::Graphics& g)
     }
 }
 
+bool StepCells::prepareEdit (seq::Sequencer& sequencer, bool needsDrums)
+{
+    if (! needsDrums || sequencer.selectInstrumentPattern ({ seq::RowKind::drums })) return true;
+    if (! reportedFullBank && onNoPatternSlot) onNoPatternSlot();
+    reportedFullBank = true;
+    return false;
+}
+
 void StepCells::edit (int step, bool first)
 {
     const auto m = mode ? mode() : EditMode::steps;
@@ -534,8 +555,9 @@ void StepCells::edit (int step, bool first)
     }
     proc.editSequencer ([this, step, m] (seq::Sequencer& s)
     {
+        if (! prepareEdit (s, drumEditing || m == EditMode::accent)) return;
         auto& pat = s.pattern();
-        const int li = laneOf ? laneOf (pat, true) : -1;
+        const int li = m != EditMode::accent && laneOf ? laneOf (pat, true) : -1;
         applyStepEdit (pat, li, step, m, paintValue);
     });
     repaint();
@@ -575,9 +597,11 @@ void StepCells::setCutoffAt (const juce::MouseEvent& e)
     // height in the cell sets the value; a right-click (or Alt-click) removes it
     const int v = e.mods.isPopupMenu() || e.mods.isAltDown() ? -1
                 : juce::jlimit (0, 255, juce::roundToInt ((1.0f - ((float) e.y - r.getY() - 3.0f) / (r.getHeight() - 6.0f)) * 255.0f));
-    proc.editSequencer ([step, v] (seq::Sequencer& s)
+    proc.editSequencer ([this, step, v] (seq::Sequencer& s)
     {
-        if (step < s.pattern().length) s.pattern().cutoff[(size_t) step] = (int16_t) v;
+        if (v < 0 && s.pattern().cutoff[(size_t) step] < 0) return;
+        if (prepareEdit (s, true) && step < s.pattern().length)
+            s.pattern().cutoff[(size_t) step] = (int16_t) v;
     });
     repaint();
 }
@@ -585,6 +609,7 @@ void StepCells::setCutoffAt (const juce::MouseEvent& e)
 void StepCells::mouseDown (const juce::MouseEvent& e)
 {
     proc.beginHistoryEdit();
+    reportedFullBank = false;
     pitchStep = -1;
     lastCell = cellAt (e.getPosition());
     if (lastCell < 0) return;
@@ -668,7 +693,7 @@ void StepCells::tick()
 
 //==============================================================================
 DrumView::DrumView (SliceLabProcessor& p)
-    : proc (p), s (p.apvts), fltType (p.apvts, "drum_flt_hp", { "LP", "HP" }), groove (p), cells (p)
+    : proc (p), s (p.apvts), fltType (p.apvts, "drum_flt_hp", { "LP", "HP" }), groove (p, true), cells (p)
 {
     struct K { juce::String id, label; };
     const juce::String hatDecayTooltip = "Hi-hat decay: 0% keeps the attack, 100% plays the full sound";
@@ -788,6 +813,11 @@ DrumView::DrumView (SliceLabProcessor& p)
         addAndMakeVisible (pages[(size_t) i]);
     }
     cells.showNumbers = true;
+    cells.drumEditing = true;
+    cells.onNoPatternSlot = [this]
+    {
+        if (onStatus) onStatus ("Free a pattern slot before adding drum steps.", true);
+    };
     cells.mode = [this] { return (EditMode) editMode.getSelected(); };
     cells.laneOf = [this] (seq::Pattern& pat, bool create) { return laneForColumn (pat, selected, create); };
     addAndMakeVisible (cells);
@@ -846,7 +876,7 @@ void DrumView::toggleLaneFlag (int column, bool solo)
 {
     proc.editSequencer ([this, column, solo] (seq::Sequencer& sq)
     {
-        const int li = laneForColumn (sq.pattern(), column, true);
+        const int li = laneForColumn (sq.pattern(), column, false);
         if (li < 0) return;
         auto& l = sq.pattern().lanes[(size_t) li];
         if (solo) l.solo = ! l.solo;
@@ -884,6 +914,7 @@ void DrumView::selectColumn (int column)
 
 void DrumView::refresh()
 {
+    if (proc.isDrumHybrid() != shownHybrid) showMachine (proc.isDrumHybrid());
     const auto& pat = proc.getSequencer().pattern();
     for (int c = 0; c < (int) cols.size(); ++c)
     {
@@ -1124,7 +1155,7 @@ SequencerView::SequencerView (SliceLabProcessor& p) : proc (p), groove (p)
     viewport.setViewedComponent (&content, false);
     viewport.setScrollBarsShown (true, false);
     addAndMakeVisible (viewport);
-    addLane.setTooltip ("Adds a lane: a drum voice, a chop of the program on screen (Edit page), or a pad of one of your tracks");
+    addLane.setTooltip ("Add a lane. Choosing a different instrument opens a separate pattern.");
     addLane.onClick = [this]
     {
         juce::PopupMenu m;
@@ -1190,21 +1221,29 @@ void SequencerView::applySound (int lane, int id)
     else if (id == 50)   { proto.kind = seq::LaneKind::bass; proto.index = 0; }
     else return;
 
-    proc.editSequencer ([lane, proto] (seq::Sequencer& s)
+    bool full = false;
+    proc.editSequencer ([lane, proto, &full] (seq::Sequencer& s)
     {
+        const int previous = s.current.load();
+        const auto& existing = s.pattern().lanes;
+        if (lane >= (int) existing.size()) return;
+        const auto instrument = seq::instrumentOf (proto.kind, proto.trackUid);
+        // Look up the lane before choosing a slot, since an empty pattern may lose its default lanes.
+        const auto old = lane < 0 ? std::optional<seq::Instrument>{}
+                                 : std::optional (seq::instrumentOf (existing[(size_t) lane].kind, existing[(size_t) lane].trackUid));
+        full = ! s.selectInstrumentPattern (instrument);
+        if (full) return;
         auto& lanes = s.pattern().lanes;
-        if (lane < 0)
+        if (previous == s.current.load() && old == instrument && lane < (int) lanes.size()
+            && seq::instrumentOf (lanes[(size_t) lane].kind, lanes[(size_t) lane].trackUid) == instrument)
+            lanes[(size_t) lane].index = proto.index;
+        else if (lanes.size() < (size_t) seq::kMaxLanes)
         {
-            if (lanes.size() < (size_t) seq::kMaxLanes) lanes.push_back (proto);
-        }
-        else if (lane < (int) lanes.size())
-        {
-            auto& l = lanes[(size_t) lane];
-            l.kind = proto.kind;
-            l.index = proto.index;
-            l.trackUid = proto.trackUid;
+            if (proto.kind == seq::LaneKind::drum && seq_ui::findDrumLane (s.pattern(), proto.index) >= 0) return;
+            lanes.push_back (proto);
         }
     });
+    if (full && onStatus) onStatus ("Free a pattern slot before adding another instrument.", true);
 }
 
 void SequencerView::showLaneMenu (int lane)

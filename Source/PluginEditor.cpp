@@ -136,13 +136,33 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
     addChildComponent (drumView);
     addChildComponent (drumView.channel);
     addChildComponent (seqView);
+    drumView.onStatus = seqView.onStatus = [this] (const juce::String& message, bool error) { setStatus (message, error); };
     addChildComponent (gridView);
     gridView.onOpenPattern = [this] (int pattern)
     {
-        proc.editSequencer ([pattern] (seq::Sequencer& s) { s.current = juce::jlimit (0, seq::kNumPatterns - 1, pattern); });
+        proc.openPattern (pattern);
         setViewMode (SliceLabProcessor::kSeqPage);
     };
     addChildComponent (patternsView);
+    patternsView.onOpenPart = [this] (int pattern, const seq::PatternPart& part)
+    {
+        int pageToOpen = SliceLabProcessor::kSeqPage;
+        int track = -1;
+        switch (part.kind)
+        {
+            case seq::RowKind::drums: pageToOpen = SliceLabProcessor::kDrumPage; break;
+            case seq::RowKind::bass:  pageToOpen = SliceLabProcessor::kBassPage; break;
+            case seq::RowKind::chops: pageToOpen = 0; break;   // Edit, where chop lanes get their sample
+            case seq::RowKind::track:
+                track = proc.trackIndexForUid (part.trackUid);
+                if (track >= 0) pageToOpen = 1;                // Tracks
+                break;
+        }
+        const SliceLabProcessor::HistoryEdit history (proc);
+        proc.openPattern (pattern, part.kind == seq::RowKind::drums);
+        if (track >= 0) gotoTrack (track);
+        setViewMode (pageToOpen);
+    };
     patternsView.onStatus = [this] (const juce::String& s, bool err) { setStatus (s, err); };
     addChildComponent (transport);
     bassView.onStatus = [this] (const juce::String& s, bool err)

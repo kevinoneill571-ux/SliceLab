@@ -215,7 +215,7 @@ std::vector<int> GridView::patternsFor (int row) const
     std::vector<int> out;
     const auto& s = proc.getSequencer();
     if (row < 0 || row >= (int) s.song.rows.size()) return out;
-    for (int p = 0; p < seq::kNumPatterns; ++p)
+    for (int p = 0; p < s.patternCount(); ++p)
         if (seq::patternHasRow (s.patterns[(size_t) p], s.song.rows[(size_t) row])) out.push_back (p);
     return out;
 }
@@ -560,7 +560,7 @@ void GridView::Canvas::paint (juce::Graphics& g)
             g.drawText (patternName (b.pattern), box.withHeight (12.0f).reduced (3.0f, 0.0f), juce::Justification::centred, true);
 
             // the pattern's notes for this instrument, repeating to fill the block
-            const auto& pat = sq.patterns[(size_t) juce::jlimit (0, seq::kNumPatterns - 1, b.pattern)];
+            const auto& pat = sq.patterns[(size_t) sq.patternIndex (b.pattern)];
             const double sb = seq::stepBeats (pat.stepSize);
             const double stepBars = sb / seq::kBeatsPerBar;
             const float stepPx = (float) (stepBars * o.barWidth);

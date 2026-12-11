@@ -100,7 +100,7 @@ namespace
 std::vector<int> patternStems (const SliceLabProcessor& p, int pattern, bool drumsPerVoice)
 {
     std::vector<int> out;
-    addPatternStems (p, p.getSequencer().patterns[(size_t) juce::jlimit (0, seq::kNumPatterns - 1, pattern)], nullptr, drumsPerVoice, out);
+    addPatternStems (p, p.getSequencer().patterns[(size_t) p.getSequencer().patternIndex (pattern)], nullptr, drumsPerVoice, out);
     sortStems (out);
     return out;
 }
@@ -115,7 +115,7 @@ std::vector<int> songStems (const SliceLabProcessor& p, bool drumsPerVoice)
     {
         if (r.mute || (anySolo && ! r.solo)) continue;
         for (const auto& b : r.blocks)
-            addPatternStems (p, sq.patterns[(size_t) juce::jlimit (0, seq::kNumPatterns - 1, b.pattern)], &r, drumsPerVoice, out);
+            addPatternStems (p, sq.patterns[(size_t) sq.patternIndex (b.pattern)], &r, drumsPerVoice, out);
     }
     sortStems (out);
     return out;
@@ -294,7 +294,7 @@ Result renderPattern (SliceLabProcessor& p, const Settings& s, const std::array<
     p.setBusesLayout (layout);
     p.prepareToPlay (sr, block);
     p.setStemTap (true, block);
-    p.getSequencerUnlocked().current = juce::jlimit (0, seq::kNumPatterns - 1, s.pattern);
+    p.getSequencerUnlocked().current = p.getSequencer().patternIndex (s.pattern);
     p.editSequencer ([song = s.song] (seq::Sequencer& q) { q.songMode = song; q.song.loop = false; });
     if (s.song) return renderSong (p, s, names, progress, cancel);
     RenderHead head;

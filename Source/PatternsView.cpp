@@ -39,7 +39,7 @@ juce::String PatternsView::signature() const
     // what the list shows: rebuilt only when this changes
     const auto& s = proc.getSequencer();
     juce::String sig;
-    for (int i = 0; i < seq::kNumPatterns; ++i)
+    for (int i = 0; i < s.patternCount(); ++i)
     {
         const auto& pat = s.patterns[(size_t) i];
         const auto parts = seq::partsOf (pat);
@@ -59,7 +59,7 @@ void PatternsView::refresh()
     const auto& s = proc.getSequencer();
     rows.clear();
     empty = 0;
-    for (int i = 0; i < seq::kNumPatterns; ++i)
+    for (int i = 0; i < s.patternCount(); ++i)
     {
         const auto& pat = s.patterns[(size_t) i];
         const auto parts = seq::partsOf (pat);
@@ -102,7 +102,7 @@ void PatternsView::tick()
         lastPaused = s.getPausedPattern();
         lastRunning = running;
         lastHost = host;
-        for (auto& r : rows) { r->refreshTransport(); r->repaint(); }
+        for (auto& row : rows) { row->refreshTransport(); row->repaint(); }
     }
 }
 
@@ -138,6 +138,13 @@ void PatternsView::resized()
 }
 
 //==============================================================================
+void PatternsView::openPattern (int pattern)
+{
+    if (! onOpenPart) return;
+    const auto parts = seq::partsOf (proc.getSequencer().patterns[(size_t) pattern]);
+    if (! parts.empty()) onOpenPart (pattern, parts.front());
+}
+
 void PatternsView::deletePatternNow (int pattern)
 {
     proc.editSequencer ([pattern] (seq::Sequencer& s) { s.deletePattern (pattern); });
@@ -179,13 +186,16 @@ PatternsView::Row::Row (PatternsView& o, int p) : owner (o), pattern (p)
                                          { if (safe != nullptr) safe->askDeletePattern (pat); });
     };
     addAndMakeVisible (remove);
+    open.setTooltip ("Open this pattern on its instrument page.");
+    open.onClick = [this] { owner.openPattern (pattern); };
+    addAndMakeVisible (open);
 
     // audition: play / pause and stop this pattern on its own
     playPause.onClick = [this]
     {
         auto& s = owner.proc.getSequencerUnlocked();
         if (playing() == Playing::playing) s.auditionPause();
-        else s.auditionPlay (pattern);
+        else owner.proc.auditionPattern (pattern);
         owner.tick();
     };
     stop.setButtonText (juce::String::fromUTF8 ("\xe2\x96\xa0"));
@@ -202,7 +212,7 @@ PatternsView::Row::Playing PatternsView::Row::playing() const
 {
     const auto& s = owner.proc.getSequencer();
     if (s.getPausedPattern() == pattern) return Playing::paused;
-    if (s.isInternalPlay() && s.isRunning() && ! s.isHostDriven() && s.current.load() == pattern) return Playing::playing;
+    if (s.isInternalPlay() && s.isRunning() && ! s.isHostDriven() && (s.current.load() == pattern || s.isLayered (pattern))) return Playing::playing;
     return Playing::no;
 }
 
@@ -215,7 +225,7 @@ void PatternsView::Row::refreshTransport()
     playPause.setToggleState (p == Playing::playing, juce::dontSendNotification);
     playPause.setTooltip (live ? "Live is playing: the sequencer follows Live. Stop Live to audition patterns here."
                                : p == Playing::playing ? "Pause (play carries on from here)"
-                               : p == Playing::paused ? "Carry on from where it paused" : "Play this pattern on a loop");
+                               : p == Playing::paused ? "Carry on from where it paused" : "Play this pattern. Other instruments can play alongside it.");
     playPause.setEnabled (! live);
     stop.setEnabled (! live && p != Playing::no);
 }
@@ -223,13 +233,14 @@ void PatternsView::Row::refreshTransport()
 void PatternsView::Row::resized()
 {
     auto r = getLocalBounds().reduced (16, 0);
-    auto right = r.removeFromRight (80);
-    remove.setBounds (right.withHeight (30).withY (10));
+    auto right = r.removeFromRight (136);
+    remove.setBounds (right.withLeft (right.getRight() - 80).withHeight (30).withY (10));
     // play / pause and stop, in the bottom right corner
     auto tr = right.withHeight (26).withY (getHeight() - 26 - 10);
     stop.setBounds (tr.removeFromRight (36));
     tr.removeFromRight (6);
     playPause.setBounds (tr.removeFromRight (36));
+    open.setBounds (tr.withTrimmedRight (6));
 
     // part chips, laid out left to right in the middle column
     r.removeFromLeft (140);
@@ -320,9 +331,9 @@ void PatternsView::Row::paint (juce::Graphics& g)
         const int n = (length + group - 1) / group;
         // the playhead: the step playing, or where it paused
         int head = -1;
-        if (state == Playing::playing && s.getStep() >= 0) head = (s.getStep() % length) / group;
+        if (state == Playing::playing && current && s.getStep() >= 0) head = (s.getStep() % length) / group;
         else if (state == Playing::paused && s.getPausedStep() >= 0) head = (s.getPausedStep() % length) / group;
-        const int cell = juce::jlimit (3, 10, (remove.getX() - 24 - x0) / juce::jmax (1, n) - 2);
+        const int cell = juce::jlimit (3, 10, (open.getX() - 24 - x0) / juce::jmax (1, n) - 2);
         if (top + cell <= getHeight())
             for (int c = 0; c < n; ++c)
             {

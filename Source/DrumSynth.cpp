@@ -463,6 +463,39 @@ DrumSynth::Kit DrumSynth::captureKit() const noexcept
     return kit;
 }
 
+void DrumSynth::Kit::applyTo (juce::AudioProcessorValueTreeState& state) const
+{
+    const auto set = [&state] (const juce::String& id, float value)
+    {
+        if (auto* parameter = state.getParameter (id))
+        {
+            const float normalized = parameter->convertTo0to1 (value);
+            if (normalized != parameter->getValue())
+                parameter->setValueNotifyingHost (normalized);
+        }
+    };
+
+    for (int v = 0; v < numVoices; ++v)
+    {
+        const auto& voice = voices[(size_t) v];
+        const auto id = [this, v] (const juce::String& control)
+        {
+            return hybrid ? hybridParamId (v, control) : "drum_" + voiceId (v) + "_" + control;
+        };
+        set (id ("level"), voice.level);
+        set (id ("tune"), voice.tune);
+        set (id ("tone"), voice.tone);
+        set (id ("decay"), voice.decay);
+        if (isHat (v)) set (hatDecayParamId (v, hybrid), voice.hatDecay);
+        if (! hybrid && hasAltSound (v)) set (id ("alt"), voice.alt ? 1.0f : 0.0f);
+    }
+    set ("drum_accent", accent);
+    set (hybrid ? hybridParamId (snare, "snappy") : "drum_sd_snappy", voices[snare].snappy);
+    if (hybrid) set (hybridParamId (kick, "attack"), voices[kick].attack);
+    else        set ("drum_cp_length", voices[clap].length);
+    set ("drum_hybrid", hybrid ? 1.0f : 0.0f);
+}
+
 namespace
 {
     const std::pair<const char*, float DrumSynth::VoiceSettings::*> kitProperties[] {

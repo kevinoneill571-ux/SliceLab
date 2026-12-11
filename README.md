@@ -244,8 +244,9 @@ keep ringing between hits, as the circuit does, so fast repeats don't restart fr
 ## Sequencer
 A step sequencer runs across the whole plugin: it plays the drums, and also **chops** and **track pads**.
 
-- **16 patterns** of up to **256 steps** (16 bars of 16ths). ◀ ▶ (or the Left / Right keys on the Drums and Sequencer pages) change
-  pattern; click the pattern name to copy it to another pattern, clear its steps or reset its lanes.
+- **16 pattern slots** to start, with up to **256 steps** per pattern (16 bars of 16ths). ◀ ▶ (or the Left / Right keys on the Drums and Sequencer pages) change
+  pattern. Each pattern belongs to Drums, Bass, the Edit page's chops, or one sample track. Click the pattern name
+  to copy it, clear its steps or reset its lanes.
 - **Timing**: when Live plays, the sequencer follows Live's song position (step 1 on each bar line) and tempo.
   When Live is stopped, **PLAY** runs it on its own at Live's tempo.
 - **Step row** (Drums page): 16 steps of the voice you clicked. **1-16 / 17-32 / 33-48 / 49-64** each turn a page on or
@@ -262,7 +263,8 @@ A step sequencer runs across the whole plugin: it plays the drums, and also **ch
   chance for Prob steps, **Flam** is the grace hit's spacing, **Step size** (1/8, 1/8T, 1/16, 1/16T, 1/32) and
   **Length** (1-256 steps) belong to the pattern.
 - **SEQUENCER page**: every lane of the pattern on one grid. **+ ADD LANE** adds a drum voice, a **chop** of the
-  program on screen (the Edit page's sample) or a **pad of one of your tracks** (up to 24 lanes). Click a lane's
+  program on screen (the Edit page's sample) or a **pad of one of your tracks** (up to 24 lanes). Choosing a lane
+  for a different instrument opens a separate pattern. Click a lane's
   name to change its sound, clear it or remove it. **M** mutes a lane, **S** solos it (solo wins over mute, as on the RD-8), and **Length** gives a lane
   its own length (Pat = the pattern's), so lanes of 3 or 5 steps loop against 16 for polyrhythms.
 - Chops and pads play like a pad hit and are let go near the end of the step (Note on slices stop there;
@@ -270,12 +272,10 @@ A step sequencer runs across the whole plugin: it plays the drums, and also **ch
 - **Bass lane**: **+ ADD LANE → Bass** gives the pattern its own bass notes, played by the Bass page's synth.
   Each on-step shows its note (C1 ...) and length (L2 = two steps). Drag a step up or down (or use the mouse
   wheel) to change its note; a click without dragging switches it off. In **Repeat** mode a click lengthens the note.
-- On **Drums**, use the page's pattern **Play** button to hear programmed drum steps alongside the existing
-  sample-based pattern. **Rec** in the top banner saves the drum part to the first free pattern slot. It
-  copies the steps, accents, and drum filter automation. It also saves the current drum model and voice knob
-  positions, including hi-hat Decay, Tune, Tone where available, and Level. The copy plays those saved settings
-  in Patterns and on Grid, while manual hits use the current knobs. The source pattern stays selected and
-  playback continues.
+- On **Drums**, adding steps while a sample or Bass pattern is selected opens a new drum pattern. Use the
+  page's **Play** button to hear both together. **Rec** saves the current drum model and voice knob positions,
+  including hi-hat Decay, Tune, Tone where available, and Level. The first save of a drum pattern made this way
+  keeps its slot. Saving another kit variation creates a separate copy.
 - For live **takes**, **Rec** records the Bass synth on Bass and the selected track on the other pages.
   On Drums, choose **Record live drum hits** in the menu beside Rec. The source is fixed when you arm
   the take. A live drum take saves its knob positions when armed. Other instruments can sound in the
@@ -301,25 +301,20 @@ A step sequencer runs across the whole plugin: it plays the drums, and also **ch
 
 ## Patterns
 
-The **PATTERNS** page lists every pattern that has something in it (there are 16 slots). Each row shows:
-- the pattern's length in bars and how long that lasts at Live's tempo (*2 bars · 3.8 s at 126 BPM*; the
-  standalone app uses its Tempo field), *On the Grid* if the song uses it, and *● REC* on the pattern being recorded
-- its parts: Drums, Bass, the Edit page's chops and each track, each with its length in bars (a part can be
-  shorter than its pattern and repeat), and a strip of the steps that have a hit (one cell per beat for patterns
-  over 4 bars).
+The **PATTERNS** page lists every pattern with steps or recorded hits. Each row shows its instrument, length,
+and steps. **Open** goes to its instrument page and restores a saved drum kit on **Drums**.
 
-Click the **×** on a part to delete just that part (a track's hits, say, keeping the drums). **DELETE** clears
-the whole pattern; if the Grid's song uses it, SliceLab asks first and takes its blocks off the Grid.
+Use **▶** on patterns from different instruments to hear them together, or the same instrument to switch
+variations. **❚❚** pauses audition playback. **■** stops it and goes back to the start. These controls are
+available when Live is stopped. Arrange patterns on the Grid to set where they play in the song.
 
-To hear a pattern on its own, use the buttons in its row's bottom right corner: **▶** plays it on a loop (the row
-gets a green outline and a playhead moves along its steps), **❚❚** pauses it where it is and ▶ carries on from
-there, and **■** stops it and goes back to the start. One pattern plays at a time. While Live is playing, the
-sequencer follows Live, so these are greyed out until you stop Live.
+**DELETE** clears the pattern. If the Grid uses it, SliceLab asks first and removes its blocks. When an older
+project opens, SliceLab splits mixed patterns into separate instrument patterns and updates the Grid's blocks.
 
 ## Grid (the song)
 The **GRID** page builds a song from your patterns, one row per instrument: the **drums**, the **chops** of the
 program on screen, the **bass**, and each **track**, in the order you made them (track 1 at the top). A row shows
-up as soon as one of the 16 patterns has steps for that instrument.
+up as soon as a pattern has steps for that instrument.
 
 - Each row has a colour, a number, its name and sound, and a **Pattern** drop-down listing the patterns that
   play that instrument. Pick one, then **click an empty bar** on the row to place it. **Drag** a block to move it;
@@ -347,7 +342,7 @@ Live. MIDI works as before; this is extra.
   Live stops (or click **Stop**). This catches everything Live's MIDI plays too, like the **bass**. The files are
   padded back to the bar line, so they start on a bar; the folder says which one ("Recording from bar 9").
   It keeps going with SliceLab's window closed, and the Export button shows **REC...** while it runs.
-- **Stems**: each drum voice on its own (Kick, Snare ...) or **one Drums stem**; the chops of the program on
+- **Stems**: **one Drums stem** by default, with an option to export each drum voice on its own (Kick, Snare ...); the chops of the program on
   screen; each track; the bass. Untick any you don't want. Stems that make no sound aren't written. **Also export
   the full mix** adds "00 Full mix.wav".
 - **Ends** (Render pattern): **Loop-ready** files are exactly the bars long, and what rings past the end (a hat,

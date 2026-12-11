@@ -40,6 +40,7 @@ public:
         float accent = 50.0f;
         bool hybrid = false;
 
+        void applyTo (juce::AudioProcessorValueTreeState&) const;
         juce::ValueTree toTree() const;
         static Kit fromTree (const juce::ValueTree&);
     };

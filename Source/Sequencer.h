@@ -78,12 +78,23 @@ namespace seq
     double stepBeats (int stepSize) noexcept;
     juce::String stepSizeName (int stepSize);
 
+    enum class RowKind { drums = 0, chops = 1, bass = 2, track = 3 };
+
+    struct Instrument
+    {
+        RowKind kind;
+        int trackUid = 0;
+        bool operator== (const Instrument&) const noexcept = default;
+    };
+    Instrument instrumentOf (LaneKind, int trackUid = 0) noexcept;
+
     struct Pattern
     {
         Pattern() { cutoff.fill (-1); }
         int length = 16;             // 1..kMaxSteps
         int stepSize = sixteenth;
         std::vector<Lane> lanes;
+        bool drumDraft = false;      // first save of a drum part made alongside another instrument
         std::optional<DrumSynth::Kit> drumKit; // recorded knob positions; older patterns use the live kit
         /** Filter automation (the RD-8's): the drum filter's cutoff on each step, 0..255 of the
             knob's turn, -1 = none. The value holds until the next step that has one. */
@@ -95,8 +106,6 @@ namespace seq
     /** The Grid page's song. Each row is one instrument: the drums, the chops of the program on
         screen, the bass or one track. A block on a row plays that row's lanes of one pattern, from
         its start bar for its length (the pattern repeats to fill it). 4 beats to the bar. */
-    enum class RowKind { drums = 0, chops = 1, bass = 2, track = 3 };
-
     struct Block
     {
         int pattern = 0;
@@ -144,7 +153,7 @@ namespace seq
 
     /** The parts of a pattern that have steps, in order: drums, chops, bass, then tracks as
         their lanes first appear. Empty (no parts) means nothing was recorded or entered. */
-    std::vector<PatternPart> partsOf (const Pattern&);
+    std::vector<PatternPart> partsOf (const Pattern&, bool includeHidden = false);
     /** Which steps of the pattern have a hit on any lane (pattern length long). */
     std::vector<bool> stepsWithHits (const Pattern&);
 
@@ -201,7 +210,9 @@ namespace seq
     public:
         Sequencer();
 
-        std::array<Pattern, kNumPatterns> patterns;
+        std::vector<Pattern> patterns;
+        int patternCount() const noexcept { return (int) patterns.size(); }
+        int patternIndex (int index) const noexcept { return juce::jlimit (0, patternCount() - 1, index); }
         std::atomic<int> current { 0 };        // pattern playing and on screen
         std::atomic<int> swing { 50 };         // 50 = straight, 25..75
         std::atomic<int> probability { 50 };   // % chance for steps flagged Prob
@@ -268,7 +279,12 @@ namespace seq
         /** Patterns page: is pattern `index` used in the song (on any row)? */
         bool patternInSong (int index) const noexcept;
         /** An unused pattern slot that is also free of Grid blocks, or -1. */
-        int emptyPatternSlot (int preferred = -1) const;
+        int emptyPatternSlot (int preferred = -1, int excluded = -1) const;
+        /** Select a compatible editing slot, keeping the previous instrument available for audition. */
+        bool selectInstrumentPattern (Instrument);
+        bool isLayered (int pattern) const noexcept;
+        void auditionAlongside (int index, int previous) noexcept;
+        void splitLegacyPatterns();
         /** Patterns page: clears pattern `index` back to a new one (default lanes, no steps,
             16 steps of 1/16) and removes its blocks from the song. */
         void deletePattern (int index);
@@ -279,8 +295,8 @@ namespace seq
         /** Writes a recorded hit into its take pattern at its played position. */
         void applyRecordedHit (const RecordedHit&);
 
-        Pattern& pattern() noexcept { return patterns[(size_t) juce::jlimit (0, kNumPatterns - 1, current.load())]; }
-        const Pattern& pattern() const noexcept { return patterns[(size_t) juce::jlimit (0, kNumPatterns - 1, current.load())]; }
+        Pattern& pattern() noexcept { return patterns[(size_t) patternIndex (current.load())]; }
+        const Pattern& pattern() const noexcept { return patterns[(size_t) patternIndex (current.load())]; }
 
         /** The default lanes: Accent then the 11 drum voices. */
         static std::vector<Lane> defaultLanes();
@@ -327,12 +343,15 @@ namespace seq
             pattern's step 0 at `origin`. Beat `w0` is sample `sampleBase`. */
         void emit (const Pattern& pat, int patIndex, const SongRow* row, double origin, double lo, double hi,
                    double w0, int sampleBase, double beatsPerSample, int numSamples, double bpm, Event* out, int maxEvents, int& count,
-                   bool trackPreview = false);
+                   bool trackPreview = false, bool updateCutoff = true);
         std::atomic<double> songBeat { -1.0 };
         void runTake (double start, double end, double bps, int numSamples, double sr);
         std::atomic<int> takeState { 0 }, takePat { 0 }, takeSourceKind { -1 }, takeSourceUid { 0 };
         std::atomic<int> takeMonitorPattern { -1 }, takeMonitorTrack { 0 };
         double takeMonitorOrigin = 0.0;
+        std::array<std::atomic<int>, kMaxLanes> auditionLayers;
+        void clearAuditionLayers() noexcept;
+        void layerPrevious (int previous, int next, std::optional<Instrument> nextInstrument = {}) noexcept;
         std::atomic<double> takeStart { 0.0 }, countStart { 0.0 }, takeEnd { 0.0 }, nowBeat { 0.0 };
         /** A take keeps its own count of beats played: Live's position plus this. When Live jumps (its loop
             wrapping back, say) mid-take, this takes up the jump, so the take carries on for all its bars. */

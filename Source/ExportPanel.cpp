@@ -82,9 +82,6 @@ ExportPanel::ExportPanel (SliceLabProcessor& p) : proc (p)
     blurb.setColour (juce::Label::textColourId, theme::textDim);
     addAndMakeVisible (blurb);
 
-    juce::StringArray pats { "Song" };
-    for (int i = 1; i <= seq::kNumPatterns; ++i) pats.add (juce::String (i).paddedLeft ('0', 2));
-    pattern.setChoices (pats);
     pattern.setTooltip ("Song: the whole song on the Grid page, one file per track. Or one sequencer pattern.");
     pattern.onChange = [this] { setDefaultBars(); rebuildList(); };
     bars.setRange (1, 64, 1);
@@ -150,11 +147,14 @@ void ExportPanel::open()
     const auto& pr = proc.exportPrefs;
     mode.setSelected (proc.stemRecording != nullptr ? 1 : juce::jlimit (0, 1, (int) pr.getProperty ("mode", 0)));
     const auto& sq = proc.getSequencer();
+    juce::StringArray pats { "Song" };
+    for (int i = 1; i <= sq.patternCount(); ++i) pats.add (juce::String (i).paddedLeft ('0', 2));
+    pattern.setChoices (pats);
     pattern.setValue (sq.playsSong() ? 0 : sq.current.load() + 1);
     setDefaultBars();
     tempo.setValue (proc.getHostBpm());
     ends.setValue (juce::jlimit (0, 1, (int) pr.getProperty ("ends", 0)));
-    drums.setValue (juce::jlimit (0, 1, (int) pr.getProperty ("drums", 0)));
+    drums.setValue (juce::jlimit (0, 1, (int) pr.getProperty ("drums", 1)));
     format.setValue (0);
     juce::StringArray rates { rateName (0) };
     for (int i = 1; i < (int) std::size (fixedRates); ++i) rates.add (khz (fixedRates[i]));

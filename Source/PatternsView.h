@@ -21,6 +21,7 @@ public:
     void refresh();
 
     std::function<void (const juce::String&, bool)> onStatus;
+    std::function<void (int, const seq::PatternPart&)> onOpenPart;
 
     // for tests
     int numRows() const noexcept { return (int) rows.size(); }
@@ -52,13 +53,14 @@ private:
         int length = 16, stepSize = 2;
         bool inSong = false;
         int hoverCross = -1;
-        juce::TextButton remove { "Delete" }, playPause, stop;
+        juce::TextButton remove { "Delete" }, open { "Open" }, playPause, stop;
         /** Play / pause and stop show what this row's pattern is doing. */
         void refreshTransport();
         enum class Playing { no, playing, paused };
         Playing playing() const;
     };
 
+    void openPattern (int pattern);
     juce::String partName (const seq::PatternPart&) const;
     juce::String signature() const;
     void askDeletePattern (int pattern);

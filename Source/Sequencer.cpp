@@ -22,8 +22,9 @@ juce::String stepSizeName (int s)
     return n[juce::jlimit (0, numStepSizes - 1, s)];
 }
 
-Sequencer::Sequencer()
+Sequencer::Sequencer() : patterns (kNumPatterns)
 {
+    clearAuditionLayers();
     for (auto& p : patterns) p.lanes = defaultLanes();
 }
 
@@ -53,7 +54,7 @@ void Sequencer::startTake (int index, std::optional<RecordingSource> source)
     takeSourceUid = source ? source->trackUid : 0;
     takeSourceKind = source ? (int) source->kind : -1;
     held = {};
-    takePat.store (juce::jlimit (0, kNumPatterns - 1, index));
+    takePat.store (patternIndex (index));
     current = takePat.load();
     lastTake = takePat.load();
     const bool fromStop = ! running.load();
@@ -146,10 +147,12 @@ void Sequencer::setInternalPlay (bool on) noexcept
     paused = false;
     internalPlay = on;
     if (on) restartRequested = true;
+    else    clearAuditionLayers();
 }
 
 void Sequencer::playFromToolbar (int target) noexcept
 {
+    clearAuditionLayers();
     stopTake();
     setInternalPlay (true);
     toolbarRoute = target;
@@ -172,7 +175,7 @@ void Sequencer::clearToolbarStop() noexcept
 void Sequencer::auditionPlay (int index) noexcept
 {
     toolbarRoute = 0;
-    index = juce::jlimit (0, kNumPatterns - 1, index);
+    index = patternIndex (index);
     if (getTakeState() != TakeState::idle) stopTake();
     const bool resume = paused.load() && pausedPattern.load() == index;
     current = index;
@@ -201,6 +204,7 @@ void Sequencer::auditionStop() noexcept
 
 void Sequencer::stop() noexcept
 {
+    clearAuditionLayers();
     toolbarRoute = 0;
     paused.store (false);
     internalPlay.store (false);
@@ -234,22 +238,9 @@ bool SongRow::owns (const Lane& l) const noexcept
 //==============================================================================
 namespace
 {
-    RowKind rowKindOf (const Lane& l) noexcept
-    {
-        switch (l.kind)
-        {
-            case LaneKind::chop:     return RowKind::chops;
-            case LaneKind::bass:     return RowKind::bass;
-            case LaneKind::trackPad: return RowKind::track;
-            case LaneKind::accent:
-            case LaneKind::drum:     break;
-        }
-        return RowKind::drums;
-    }
-
     bool laneInPart (const Lane& l, RowKind kind, int uid) noexcept
     {
-        return rowKindOf (l) == kind && (kind != RowKind::track || l.trackUid == uid);
+        return instrumentOf (l.kind, l.trackUid) == Instrument { kind, kind == RowKind::track ? uid : 0 };
     }
 
     int laneHits (const Lane& l, int patternLength) noexcept
@@ -261,6 +252,48 @@ namespace
     }
 }
 
+Instrument instrumentOf (LaneKind kind, int trackUid) noexcept
+{
+    switch (kind)
+    {
+        case LaneKind::accent:
+        case LaneKind::drum:     return { RowKind::drums };
+        case LaneKind::bass:     return { RowKind::bass };
+        case LaneKind::chop:     return { RowKind::chops };
+        case LaneKind::trackPad: return { RowKind::track, trackUid };
+    }
+    return { RowKind::drums };
+}
+
+namespace
+{
+    std::optional<Instrument> patternInstrument (const Pattern& pattern) noexcept
+    {
+        if (pattern.hasCutoff()) return Instrument { RowKind::drums };
+        const auto hasSteps = [] (const Lane& lane)
+        {
+            return ! lane.hits.empty() || std::any_of (lane.steps.begin(), lane.steps.end(), [] (const Step& step) { return step.on; });
+        };
+        for (const auto& lane : pattern.lanes)
+            if (hasSteps (lane)) return instrumentOf (lane.kind, lane.trackUid);
+        return {};
+    }
+
+    void keepInstrument (Pattern& pattern, Instrument source)
+    {
+        std::erase_if (pattern.lanes, [source] (const Lane& lane)
+        {
+            return instrumentOf (lane.kind, lane.trackUid) != source;
+        });
+        if (source.kind != RowKind::drums)
+        {
+            pattern.cutoff.fill (-1);
+            pattern.drumKit.reset();
+            pattern.drumDraft = false;
+        }
+    }
+}
+
 juce::String barsText (double bars)
 {
     const double r = std::round (bars * 100.0) / 100.0;
@@ -269,7 +302,7 @@ juce::String barsText (double bars)
     return s + (std::abs (r - 1.0) < 1.0e-9 || r < 1.0 ? " bar" : " bars");
 }
 
-std::vector<PatternPart> partsOf (const Pattern& pat)
+std::vector<PatternPart> partsOf (const Pattern& pat, bool includeHidden)
 {
     std::vector<PatternPart> parts;
     const int patLen = juce::jlimit (1, kMaxSteps, pat.length);
@@ -285,15 +318,21 @@ std::vector<PatternPart> partsOf (const Pattern& pat)
         parts.push_back ({ k, uid, hits, hits > 0 ? steps : 0 });
     };
     auto stepsOf = [patLen] (const Lane& l) { return juce::jlimit (1, kMaxSteps, l.lengthIn (patLen)); };
+    const auto hitsInLane = [&](const Lane& lane)
+    {
+        if (! includeHidden) return laneHits (lane, pat.length);
+        const int allSteps = (int) std::count_if (lane.steps.begin(), lane.steps.end(), [] (const Step& step) { return step.on; });
+        return juce::jmax (allSteps, lane.hits.empty() ? 0 : 1);
+    };
     // fixed order first, so the list doesn't jump around
     for (auto k : { RowKind::drums, RowKind::chops, RowKind::bass })
         for (const auto& l : pat.lanes)
-            if (rowKindOf (l) == k && l.kind != LaneKind::accent) add (k, 0, laneHits (l, pat.length), stepsOf (l));
+            if (instrumentOf (l.kind, l.trackUid).kind == k && l.kind != LaneKind::accent) add (k, 0, hitsInLane (l), stepsOf (l));
     for (const auto& l : pat.lanes)
-        if (l.kind == LaneKind::trackPad) add (RowKind::track, l.trackUid, laneHits (l, pat.length), stepsOf (l));
+        if (l.kind == LaneKind::trackPad) add (RowKind::track, l.trackUid, hitsInLane (l), stepsOf (l));
     // the drums part also counts if only its accents or filter automation are set
     bool drumExtras = pat.hasCutoff();
-    for (const auto& l : pat.lanes) if (l.kind == LaneKind::accent && laneHits (l, pat.length) > 0) drumExtras = true;
+    for (const auto& l : pat.lanes) if (l.kind == LaneKind::accent && hitsInLane (l) > 0) drumExtras = true;
     if (drumExtras) add (RowKind::drums, 0, 0, 0);
     for (auto& p : parts) if (p.steps == 0) p.steps = patLen;   // accents or automation only: the pattern's length
 
@@ -324,7 +363,7 @@ bool Sequencer::patternInSong (int index) const noexcept
     return false;
 }
 
-int Sequencer::emptyPatternSlot (int preferred) const
+int Sequencer::emptyPatternSlot (int preferred, int excluded) const
 {
     const auto isFree = [this] (int index)
     {
@@ -336,15 +375,135 @@ int Sequencer::emptyPatternSlot (int preferred) const
                     || std::any_of (lane.steps.begin(), lane.steps.end(), [] (const Step& step) { return step.on; });
             });
     };
-    if (preferred >= 0 && preferred < kNumPatterns && isFree (preferred)) return preferred;
-    for (int index = 0; index < kNumPatterns; ++index)
-        if (index != preferred && isFree (index)) return index;
+    if (preferred != excluded && preferred >= 0 && preferred < patternCount() && isFree (preferred)) return preferred;
+    for (int index = 0; index < patternCount(); ++index)
+        if (index != preferred && index != excluded && isFree (index)) return index;
     return -1;
+}
+
+void Sequencer::clearAuditionLayers() noexcept
+{
+    for (auto& layer : auditionLayers) layer.store (-1, std::memory_order_relaxed);
+}
+
+bool Sequencer::isLayered (int index) const noexcept
+{
+    return std::any_of (auditionLayers.begin(), auditionLayers.end(), [index] (const auto& layer)
+    {
+        return layer.load (std::memory_order_relaxed) == index;
+    });
+}
+
+void Sequencer::layerPrevious (int previous, int next, std::optional<Instrument> nextInstrument) noexcept
+{
+    const auto oldInstrument = patternInstrument (patterns[(size_t) previous]);
+    const auto newInstrument = nextInstrument ? nextInstrument : patternInstrument (patterns[(size_t) next]);
+    for (auto& layer : auditionLayers)
+    {
+        const int index = layer.load (std::memory_order_relaxed);
+        if (index == next || (index >= 0 && newInstrument && patternInstrument (patterns[(size_t) index]) == newInstrument))
+            layer.store (-1, std::memory_order_relaxed);
+    }
+    if (! oldInstrument || oldInstrument == newInstrument || previous == next || isLayered (previous)) return;
+    for (auto& layer : auditionLayers)
+        if (layer.load (std::memory_order_relaxed) == -1)
+        {
+            layer.store (previous, std::memory_order_relaxed);
+            break;
+        }
+}
+
+void Sequencer::auditionAlongside (int index, int previous) noexcept
+{
+    index = patternIndex (index);
+    if (! isInternalPlay() || playsSong() || index == previous)
+    {
+        auditionPlay (index);
+        return;
+    }
+    stopTake();
+    layerPrevious (patternIndex (previous), index);
+    current = index;
+    toolbarRoute = 0;
+}
+
+bool Sequencer::selectInstrumentPattern (Instrument source)
+{
+    const int previous = patternIndex (current.load());
+    auto owner = patternInstrument (patterns[(size_t) previous]);
+    if (! owner)
+        for (const auto& lane : patterns[(size_t) previous].lanes)
+            if (lane.kind != LaneKind::accent && lane.kind != LaneKind::drum)
+            {
+                owner = instrumentOf (lane.kind, lane.trackUid);
+                break;
+            }
+
+    if (owner && *owner != source)
+    {
+        const int next = emptyPatternSlot (-1, previous);
+        if (next < 0) return false;
+        Pattern fresh;
+        fresh.length = patterns[(size_t) previous].length;
+        fresh.stepSize = patterns[(size_t) previous].stepSize;
+        if (source.kind == RowKind::drums)
+        {
+            fresh.lanes = defaultLanes();
+            fresh.drumDraft = true;
+        }
+        patterns[(size_t) next] = std::move (fresh);
+        if (! playsSong() && getTakeState() == TakeState::idle)
+        {
+            layerPrevious (previous, next, source);
+            if (isRunning()) toolbarRoute = 0;
+        }
+        current = next;
+    }
+    else
+    {
+        keepInstrument (pattern(), source);
+    }
+    return true;
+}
+
+void Sequencer::splitLegacyPatterns()
+{
+    const int originalCount = patternCount();
+    for (int index = 0; index < originalCount; ++index)
+    {
+        const auto parts = partsOf (patterns[(size_t) index], true);
+        if (parts.empty()) continue;
+        if (parts.size() == 1)
+        {
+            keepInstrument (patterns[(size_t) index], { parts.front().kind, parts.front().trackUid });
+            continue;
+        }
+        const Pattern original = patterns[(size_t) index];
+
+        // Keep the first part in place. Give every other part a free slot, growing the bank
+        // only for older projects that already used all their slots.
+        for (size_t i = 0; i < parts.size(); ++i)
+        {
+            const Instrument instrument { parts[i].kind, parts[i].trackUid };
+            const int empty = i == 0 ? index : emptyPatternSlot();
+            const int slot = empty >= 0 ? empty : patternCount();
+            auto split = original;
+            keepInstrument (split, instrument);
+            if (slot == patternCount()) patterns.push_back (std::move (split));
+            else patterns[(size_t) slot] = std::move (split);
+            for (auto& row : song.rows)
+                if (row.sameAs (instrument.kind, instrument.trackUid))
+                    for (auto& block : row.blocks)
+                        if (block.pattern == index) block.pattern = slot;
+        }
+    }
 }
 
 void Sequencer::deletePattern (int index)
 {
-    if (index < 0 || index >= kNumPatterns) return;
+    if (index < 0 || index >= patternCount()) return;
+    for (auto& layer : auditionLayers)
+        if (layer.load (std::memory_order_relaxed) == index) layer.store (-1, std::memory_order_relaxed);
     auto& p = patterns[(size_t) index];
     p = Pattern{};
     p.lanes = defaultLanes();
@@ -355,17 +514,21 @@ void Sequencer::deletePattern (int index)
 
 void Sequencer::deletePart (int index, RowKind kind, int trackUid)
 {
-    if (index < 0 || index >= kNumPatterns) return;
+    if (index < 0 || index >= patternCount()) return;
     auto& p = patterns[(size_t) index];
     if (kind == RowKind::drums)
     {
         for (auto& l : p.lanes) if (laneInPart (l, kind, trackUid)) l.clear();
         p.cutoff.fill (-1);
         p.drumKit.reset();
+        p.drumDraft = false;
     }
     else
         p.lanes.erase (std::remove_if (p.lanes.begin(), p.lanes.end(), [&] (const Lane& l) { return laneInPart (l, kind, trackUid); }),
                        p.lanes.end());
+    if (! patternInstrument (p))
+        for (auto& layer : auditionLayers)
+            if (layer.load (std::memory_order_relaxed) == index) layer.store (-1, std::memory_order_relaxed);
     for (auto& r : song.rows)
         if (r.sameAs (kind, trackUid))
             r.blocks.erase (std::remove_if (r.blocks.begin(), r.blocks.end(), [index] (const Block& b) { return b.pattern == index; }),
@@ -446,7 +609,7 @@ bool Sequencer::recordCutoff (int value)
     if (const auto source = getRecordingSource(); source && source->kind != LaneKind::drum) return false;
     const int st = shownStep.load (std::memory_order_relaxed);
     if (getTakeState() != TakeState::recording || ! running.load (std::memory_order_relaxed) || st < 0) return false;
-    auto& pat = pattern();
+    auto& pat = patterns[(size_t) takePattern()];
     pat.cutoff[(size_t) (st % juce::jlimit (1, kMaxSteps, pat.length))] = (int16_t) juce::jlimit (0, 255, value);
     return true;
 }
@@ -482,7 +645,9 @@ size_t Lane::addHit (StepHit hit)
 
 void Sequencer::applyRecordedHit (const RecordedHit& h)
 {
-    auto& pat = patterns[(size_t) juce::jlimit (0, kNumPatterns - 1, h.pattern)];
+    auto& pat = patterns[(size_t) patternIndex (h.pattern)];
+    if (const auto owner = patternInstrument (pat); owner && *owner != instrumentOf (h.kind, h.trackUid))
+        return;
     const double sb = stepBeats (pat.stepSize);
     const int len = juce::jlimit (1, kMaxSteps, pat.length);
 
@@ -544,7 +709,7 @@ void Sequencer::applyRecordedHit (const RecordedHit& h)
 //==============================================================================
 void Sequencer::emit (const Pattern& pat, int patIndex, const SongRow* row, double origin, double lo, double hi,
                       double w0, int sampleBase, double bps, int numSamples, double bpm, Event* out, int maxEvents, int& count,
-                      bool trackPreview)
+                      bool trackPreview, bool updateCutoff)
 {
     if (hi <= lo) return;
     const double sb = stepBeats (pat.stepSize);
@@ -587,7 +752,7 @@ void Sequencer::emit (const Pattern& pat, int patIndex, const SongRow* row, doub
         const double base = origin + (double) n * sb + ((n & 1) != 0 ? swingOff : 0.0);
 
         // filter automation (the drums' FX bus): the step's value, if it has one, from its start
-        if ((row == nullptr || row->kind == RowKind::drums) && base >= lo && base < hi)
+        if (updateCutoff && (row == nullptr || row->kind == RowKind::drums) && base >= lo && base < hi)
         {
             const int c = pat.cutoff[(size_t) (n % patLen)];
             if (c >= 0) cutoffNow.store (c, std::memory_order_relaxed);
@@ -766,9 +931,22 @@ int Sequencer::process (int numSamples, double sr, double bpm, bool hostPlaying,
         trackRow.kind = RowKind::track;
         trackRow.trackUid = monitor >= 0 ? takeMonitorTrack.load() : route;
         const bool trackPreview = trackRow.trackUid > 0;
-        if (trackPreview) cutoffNow.store (-1, std::memory_order_relaxed);
-        emit (audiblePattern, monitor >= 0 ? monitor : current.load(), trackPreview ? &trackRow : nullptr,
-              audibleOrigin, start, end, start, 0, bps, numSamples, bpm, out, maxEvents, count, trackPreview);
+        const int audibleIndex = monitor >= 0 ? monitor : current.load();
+        bool hasCutoff = ! trackPreview && audiblePattern.hasCutoff();
+        emit (audiblePattern, audibleIndex, trackPreview ? &trackRow : nullptr,
+              audibleOrigin, start, end, start, 0, bps, numSamples, bpm, out, maxEvents, count, trackPreview, hasCutoff);
+        if (route == 0)
+            for (const auto& layer : auditionLayers)
+            {
+                const int index = layer.load (std::memory_order_relaxed);
+                if (index < 0 || index == audibleIndex || index == current.load()) continue;
+                const auto& other = patterns[(size_t) index];
+                const bool useCutoff = ! hasCutoff && other.hasCutoff();
+                emit (other, index, nullptr, loopOrigin (other, monitor >= 0 ? takeMonitorOrigin : patternOrigin),
+                      start, end, start, 0, bps, numSamples, bpm, out, maxEvents, count, false, useCutoff);
+                hasCutoff = hasCutoff || useCutoff;
+            }
+        if (! hasCutoff) cutoffNow.store (-1, std::memory_order_relaxed);
         return count;
     }
 
@@ -799,7 +977,7 @@ int Sequencer::process (int numSamples, double sr, double bpm, bool hostPlaying,
             {
                 const double bs = bk.start * kBeatsPerBar, be = bk.end() * kBeatsPerBar;
                 if (be <= a || bs >= b) continue;
-                const int pi = juce::jlimit (0, kNumPatterns - 1, bk.pattern);
+                const int pi = patternIndex (bk.pattern);
                 emit (patterns[(size_t) pi], pi, &r, bs, juce::jmax (a, bs), juce::jmin (b, be), a, sampleBase,
                       bps, numSamples, bpm, out, maxEvents, count);
             }
@@ -873,6 +1051,7 @@ juce::ValueTree Sequencer::toTree (const std::function<int (int)>& uidToIndex) c
         juce::ValueTree pt ("PATTERN");
         pt.setProperty ("length", p.length, nullptr);
         pt.setProperty ("stepSize", p.stepSize, nullptr);
+        if (p.drumDraft) pt.setProperty ("drumDraft", true, nullptr);
         if (p.drumKit) pt.appendChild (p.drumKit->toTree(), nullptr);
         if (p.hasCutoff())
         {
@@ -955,7 +1134,10 @@ juce::ValueTree Sequencer::toTree (const std::function<int (int)>& uidToIndex) c
 void Sequencer::fromTree (const juce::ValueTree& t, const std::function<int (int)>& indexToUid)
 {
     stop();
-    for (auto& p : patterns) { p = Pattern{}; p.lanes = defaultLanes(); }
+    const auto count = std::count_if (t.begin(), t.end(), [] (const auto& child) { return child.hasType ("PATTERN"); });
+    patterns.clear();
+    patterns.resize ((size_t) juce::jlimit (kNumPatterns, kNumPatterns * (kMaxLanes + 1), (int) count));
+    for (auto& p : patterns) p.lanes = defaultLanes();
     song = Song{};
     songMode = false;
     recording = false;
@@ -973,7 +1155,7 @@ void Sequencer::fromTree (const juce::ValueTree& t, const std::function<int (int
     flam = 8;
     if (! t.hasType ("SEQUENCER")) return;
 
-    current = juce::jlimit (0, kNumPatterns - 1, (int) t.getProperty ("current", 0));
+    current = patternIndex ((int) t.getProperty ("current", 0));
     swing = juce::jlimit (25, 75, (int) t.getProperty ("swing", 50));
     probability = juce::jlimit (0, 100, (int) t.getProperty ("prob", 50));
     flam = juce::jlimit (0, 24, (int) t.getProperty ("flam", 8));
@@ -1011,7 +1193,7 @@ void Sequencer::fromTree (const juce::ValueTree& t, const std::function<int (int
                 {
                     const auto parts = juce::StringArray::fromTokens (tok, ":", {});
                     if (parts.size() != 3) continue;
-                    Block b { juce::jlimit (0, kNumPatterns - 1, parts[0].getIntValue()),
+                    Block b { patternIndex (parts[0].getIntValue()),
                               parts[1].getIntValue(), juce::jlimit (1, kMaxSongBars, parts[2].getIntValue()) };
                     if (r.fits (b.start, b.bars)) r.blocks.push_back (b);
                 }
@@ -1019,10 +1201,11 @@ void Sequencer::fromTree (const juce::ValueTree& t, const std::function<int (int
             }
             continue;
         }
-        if (! pt.hasType ("PATTERN") || pi >= kNumPatterns) continue;
+        if (! pt.hasType ("PATTERN") || pi >= patternCount()) continue;
         auto& p = patterns[(size_t) pi++];
         p.length = juce::jlimit (1, kMaxSteps, (int) pt.getProperty ("length", 16));
         p.stepSize = juce::jlimit (0, numStepSizes - 1, (int) pt.getProperty ("stepSize", (int) sixteenth));
+        p.drumDraft = (bool) pt.getProperty ("drumDraft", false);
         if (const auto kit = pt.getChildWithName ("DRUM_KIT"); kit.isValid())
             p.drumKit = DrumSynth::Kit::fromTree (kit);
         p.cutoff.fill (-1);
