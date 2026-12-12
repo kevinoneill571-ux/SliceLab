@@ -2196,6 +2196,28 @@ int main()
             CHECK (p.getData().slices[0].tuneSemis == 5.0f && p.getProgramInfo (4).name.endsWith ("3"), "each keeps its slice's pad settings and number");
         }
 
+        // Trim sample (Trim tab): cuts the sample down to the selected slice, in place
+        {
+            SliceLabProcessor p;
+            makeToneProcessor (p, 1.0, 440.0);
+            const int n = p.getData().numSamples();
+            CHECK (! p.trimToSlice (0), "Trim sample does nothing while the slice covers the whole sample");
+            const int a = n / 5, b = 3 * n / 4;
+            p.applyEdit ([a, b] (SampleData& d) { d.slices[0].start = a; d.slices[0].end = b; d.slices[0].tuneSemis = 3.0f; });
+            const float atA = p.getData().audio.getSample (0, a + 10);
+            const int programs = p.getNumLibraryPrograms();
+            CHECK (p.trimToSlice (0), "Trim sample trims to the Start and End markers");
+            const auto& t = p.getData();
+            CHECK (t.numSamples() == b - a && std::abs (t.audio.getSample (0, 10) - atA) < 1e-6f,
+                   "the sample now runs from Start to End (" + std::to_string (t.numSamples()) + ")");
+            CHECK (t.slices.size() == 1 && t.slices[0].start == 0 && t.slices[0].end == b - a && t.slices[0].tuneSemis == 3.0f
+                       && p.getSelectedSlice() == 0,
+                   "the slice covers the trimmed sample and keeps its pad settings");
+            CHECK (p.getNumLibraryPrograms() == programs, "the trimmed sample replaces the untrimmed one (no new program)");
+            p.undo();
+            CHECK (p.getData().numSamples() == n, "Undo brings back the untrimmed sample");
+        }
+
         // Pads cut on the Edit page: saved with the program, and a new track starts with it
         {
             SliceLabProcessor p;

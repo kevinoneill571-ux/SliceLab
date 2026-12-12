@@ -228,6 +228,12 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
     sliceToTrack.onClick = [this] { doSliceToNewTrack(); };
     addAndMakeVisible (sliceToTrack);
 
+    // Trim tab only: cut the sample down to the selected slice's Start and End markers
+    trimSample.setTooltip ("Cut the sample down to this slice's Start and End markers.\n"
+                           "The trimmed sample replaces the untrimmed one (Undo brings it back).");
+    trimSample.onClick = [this] { doTrimSample(); };
+    addChildComponent (trimSample);
+
     prevTrack.onClick = [this] { gotoTrack (proc.currentTrack - 1); };
     nextTrack.onClick = [this] { gotoTrack (proc.currentTrack + 1); };
     resetPads.setTooltip ("Put the chops back on the pads in order (chop 1 on pad 1...), with default settings");
@@ -478,6 +484,11 @@ void SliceLabEditor::resized()
 
         sliceToTrack.setBounds (b.removeFromRight (150));
         b.removeFromRight (8);
+        if (currentTab == Tab::trim)
+        {
+            trimSample.setBounds (b.removeFromRight (110));
+            b.removeFromRight (8);
+        }
         slicePlus.setBounds (b.removeFromRight (70));
         b.removeFromRight (8);
         playButton.setBounds (b.removeFromRight (82));
@@ -489,6 +500,25 @@ void SliceLabEditor::resized()
     }
 
     pads.setBounds (padArea);
+}
+
+void SliceLabEditor::doTrimSample()
+{
+    const auto& d = proc.getData();
+    if (! d.hasAudio()) { setStatus ("Load a sample first", true); return; }
+    if (! proc.trimToSlice (proc.getSelectedSlice()))
+    {
+        setStatus ("Move the Start or End marker in first: the slice already covers the whole sample", true);
+        return;
+    }
+    wave.clearRange();
+    wave.setCue (0);
+    wave.audioChanged();
+    lastTrimSlice = proc.getSelectedSlice();
+    wave.zoomToSlice (lastTrimSlice);
+    trimPanel.refresh();
+    const auto& t = proc.getData();
+    setStatus ("Trimmed to " + juce::String (t.numSamples() / t.sampleRate, 2) + " s");
 }
 
 void SliceLabEditor::askDeleteTake()
@@ -538,6 +568,7 @@ void SliceLabEditor::setViewMode (int mode)
                                 (juce::Component*) &slicePlus, (juce::Component*) &sliceToTrack,
                                 (juce::Component*) &libraryButton, (juce::Component*) &crateDigger })
         c->setVisible (ed);
+    trimSample.setVisible (ed && currentTab == Tab::trim);
     library.setVisible (ed && libraryButton.getToggleState());
     for (juce::Component* c : { (juce::Component*) &trackWave, (juce::Component*) &trackPanel,
                                 (juce::Component*) &prevTrack, (juce::Component*) &nextTrack,
@@ -684,6 +715,8 @@ void SliceLabEditor::showTab (Tab t)
     trimPanel.setVisible (t == Tab::trim);
     slicePanel.setVisible (t == Tab::pad);
     processPanel.setVisible (t == Tab::process);
+    trimSample.setVisible (editMode() && t == Tab::trim);
+    resized();
 
     // Trim works on one slice: zoom to it (and back out when leaving)
     wave.setTrimMode (t == Tab::trim);
@@ -1010,6 +1043,12 @@ void SliceLabEditor::refreshAll()
                                  juce::dontSendNotification);
         }
         sliceToTrack.setEnabled (d.hasAudio() && ! d.slices.empty() && numTracks < SliceLabProcessor::kMaxTracks);
+        {
+            const int sel = proc.getSelectedSlice();
+            const bool valid = d.hasAudio() && sel >= 0 && sel < (int) d.slices.size();
+            const auto& sl = valid ? d.slices[(size_t) sel] : slicelab::Slice{};
+            trimSample.setEnabled (valid && sl.length() >= 16 && (sl.start > 0 || sl.end < d.numSamples()));
+        }
     }
 
     refreshHistoryButtons();

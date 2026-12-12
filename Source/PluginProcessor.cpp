@@ -1718,6 +1718,18 @@ int SliceLabProcessor::addProgramFromAudio (SampleData d, const juce::String& na
     return currentProgram;
 }
 
+bool SliceLabProcessor::trimToSlice (int index)
+{
+    const HistoryEdit history (*this);
+    if (! data.hasAudio() || index < 0 || index >= (int) data.slices.size()) return false;
+    const auto s = data.slices[(size_t) index];
+    if (s.length() < 16 || (s.start == 0 && s.end >= data.numSamples())) return false;
+    applyEdit ([s] (SampleData& d) { ops::crop (d, s.start, s.end); }, true);
+    selectedSlice = 0;   // the trimmed slice now starts the sample
+    ++dataVersion;
+    return true;
+}
+
 int SliceLabProcessor::extractToNewProgram (int a, int b)
 {
     const HistoryEdit history (*this);

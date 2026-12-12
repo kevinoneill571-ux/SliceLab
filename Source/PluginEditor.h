@@ -145,9 +145,10 @@ private:
     // bottom bar
     ModeTab chopTab { "Chop" }, trimTab { "Trim" }, padTab { "Pad" }, processTab { "Process" };
     juce::TextButton zoomOut { "-" }, zoomIn { "+" }, playButton { "Play" }, slicePlus { "Slice+" },
-                     sliceToTrack { "Slice to new track" },
+                     sliceToTrack { "Slice to new track" }, trimSample { "Trim sample" },
                      prevTrack { "Prev track" }, nextTrack { "Next track" }, resetPads { "Reset pads" }, deleteTake { "Delete take" };
     void askDeleteTake();
+    void doTrimSample();
     Tab currentTab = Tab::chop;
     int playingSource = 0, playingIndex = -1;
     static constexpr char typingPadKeys[] = "AWSEDFTGYHUJKOLP";

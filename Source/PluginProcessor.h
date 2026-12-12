@@ -254,6 +254,10 @@ public:
         If `d` has slices they're kept, otherwise it starts as one slice. Fills the current program
         instead when it's empty. Returns its index, or -1 when the library is full. */
     int addProgramFromAudio (slicelab::SampleData d, const juce::String& name);
+    /** Trim: cuts the sample on screen down to slice `index`'s start and end, in place (the
+        untrimmed audio is replaced; Undo brings it back). Chops inside the range are kept and
+        the trimmed slice is selected. Returns false when there's nothing to cut. */
+    bool trimToSlice (int index);
     /** Copies [a, b) of the program on screen into a new program (the original isn't changed). */
     int extractToNewProgram (int a, int b);
     /** Flip to mono: one channel of the program on screen (0 = left, 1 = right, 2 = both mixed)
