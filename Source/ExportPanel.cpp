@@ -1,25 +1,111 @@
 #include "ExportPanel.h"
+#include "GridView.h"
 
 namespace
 {
     constexpr double fixedRates[] { 0.0, 44100.0, 48000.0, 88200.0, 96000.0 };   // 0 = same as Live
+    constexpr int rowH = 40, stemRowH = 30;
 
     juce::String khz (double sr)
     {
         return juce::String (sr / 1000.0, std::abs (sr / 1000.0 - std::round (sr / 1000.0)) < 0.001 ? 0 : 1) + " kHz";
     }
 
-    juce::String noteFor (const SliceLabProcessor& p, int stem)
+    juce::String noteFor (int stem)
     {
         if (stem >= SliceLabProcessor::stemDrumVoice0) return "Drums";
         if (stem == SliceLabProcessor::stemDrums) return "Every drum voice";
         if (stem == SliceLabProcessor::stemSampler) return "Program on screen";
         if (stem == SliceLabProcessor::stemBass) return "Bass page";
         if (stem >= SliceLabProcessor::stemTrack0) return "Track " + juce::String (stem - SliceLabProcessor::stemTrack0 + 1);
-        juce::ignoreUnused (p);
         return {};
     }
 
+    juce::String rowKey (const seq::SongRow& r)
+    {
+        return juce::String ((int) r.kind) + ":" + juce::String (r.kind == seq::RowKind::track ? r.trackUid : 0);
+    }
+
+    juce::String barsText (int bars) { return juce::String (bars) + (bars == 1 ? " bar" : " bars"); }
+}
+
+//==============================================================================
+ExportPanel::GridRow::GridRow (ExportPanel& o, int r) : owner (o), row (r)
+{
+    const auto info = GridView::infoFor (o.proc, r);
+    const auto& song = o.proc.getSequencer().song;
+    const auto& sr = song.rows[(size_t) r];
+    bool anySolo = false;
+    for (const auto& x : song.rows) anySolo = anySolo || x.solo;
+    name = info.name;
+    source = info.source;
+    colour = info.colour;
+    key = rowKey (sr);
+    muted = sr.mute || (anySolo && ! sr.solo);
+
+    tick.setColour (juce::ToggleButton::tickColourId, theme::marker);
+    tick.setTooltip ("Export this track as one WAV file");
+    const auto it = o.rowTicks.find (key);
+    tick.setToggleState (it != o.rowTicks.end() ? it->second : ! muted, juce::dontSendNotification);
+    tick.onClick = [this] { owner.rowTicks[key] = tick.getToggleState(); owner.updateControls(); };
+    addAndMakeVisible (tick);
+
+    if (sr.kind == seq::RowKind::drums)
+    {
+        split = std::make_unique<juce::ToggleButton> ("One file per voice");
+        split->setColour (juce::ToggleButton::tickColourId, theme::marker);
+        split->setTooltip ("Off: one Drums file. On: a file for each drum voice that plays (Kick, Snare ...), all lined up.");
+        split->setToggleState (o.drumsSplit, juce::dontSendNotification);
+        split->onClick = [this] { owner.drumsSplit = split->getToggleState(); owner.savePrefs(); };
+        addAndMakeVisible (*split);
+    }
+}
+
+void ExportPanel::GridRow::resized()
+{
+    tick.setBounds (0, (getHeight() - 24) / 2, 24, 24);
+    if (split != nullptr) split->setBounds (getWidth() - owner.rightWidth + 4, (getHeight() - 24) / 2, 160, 24);
+}
+
+void ExportPanel::GridRow::paint (juce::Graphics& g)
+{
+    g.setColour (theme::divider);
+    g.fillRect (0, getHeight() - 1, getWidth(), 1);
+
+    auto r = getLocalBounds().withTrimmedLeft (30);
+    auto nameArea = r.removeFromLeft (150).reduced (0, 6);
+    g.setColour (colour);
+    g.fillRect (nameArea.removeFromLeft (4));
+    nameArea.removeFromLeft (8);
+    const bool on = tick.getToggleState();
+    g.setColour (on ? theme::text : theme::textDim);
+    g.setFont (theme::font (16.0f, true));
+    g.drawText (name, nameArea.removeFromTop (nameArea.getHeight() / 2 + 2), juce::Justification::bottomLeft, true);
+    g.setColour (theme::textDim);
+    g.setFont (theme::font (13.0f));
+    g.drawText (muted ? source + juce::String::fromUTF8 (" \xc2\xb7 muted on the Grid") : source, nameArea, juce::Justification::topLeft, true);
+
+    // the track's blocks, over the bars being exported
+    auto right = r.removeFromRight (owner.rightWidth);
+    const auto barsRange = owner.exportBars();
+    g.setColour (theme::textDim);
+    g.setFont (theme::font (13.0f));
+    g.drawText (barsText (barsRange.getLength()), right.removeFromRight (76), juce::Justification::centredRight);
+    auto lane = r.reduced (8, 10).toFloat();
+    g.setColour (theme::control);
+    g.fillRoundedRectangle (lane, 2.0f);
+    const auto& song = owner.proc.getSequencer().song;
+    if (row >= (int) song.rows.size() || barsRange.isEmpty()) return;
+    const float barW = lane.getWidth() / (float) barsRange.getLength();
+    for (const auto& b : song.rows[(size_t) row].blocks)
+    {
+        const int a = juce::jmax (b.start, barsRange.getStart()), e = juce::jmin (b.end(), barsRange.getEnd());
+        if (e <= a) continue;
+        const auto rect = juce::Rectangle<float> (lane.getX() + (float) (a - barsRange.getStart()) * barW, lane.getY(),
+                                                  (float) (e - a) * barW, lane.getHeight()).reduced (0.5f, 0.0f);
+        g.setColour (colour.withAlpha (on ? 0.85f : 0.3f));
+        g.fillRoundedRectangle (rect, 2.0f);
+    }
 }
 
 //==============================================================================
@@ -56,9 +142,10 @@ void ExportPanel::DragFiles::paint (juce::Graphics& g)
     g.fillRoundedRectangle (r, 5.0f);
     g.setColour (on ? theme::marker : theme::outline);
     g.drawRoundedRectangle (r, 5.0f, 1.0f);
+    g.setColour (on ? theme::text : theme::textDim);
     g.setFont (theme::font (15.0f, true));
-    g.drawText (juce::String::fromUTF8 ("\xe2\xa0\xbf  ") + (on ? "Drag " + juce::String (paths.size()) + (paths.size() == 1 ? " stem" : " stems") + " into Live"
-                                                                : juce::String ("Drag stems into Live")),
+    g.drawText (juce::String::fromUTF8 ("\xe2\xa0\xbf  ") + (on ? "Drag " + juce::String (paths.size()) + (paths.size() == 1 ? " file" : " files") + " into Live"
+                                                                : juce::String ("Drag the files into Live")),
                 getLocalBounds(), juce::Justification::centred);
 }
 
@@ -75,14 +162,26 @@ ExportPanel::ExportPanel (SliceLabProcessor& p) : proc (p)
     close.setTooltip ("Close (an export keeps going)");
     close.onClick = [this] { setVisible (false); if (onClose) onClose(); };
     addAndMakeVisible (close);
+    back.onClick = [this] { setView (gridView); };
+    back.setTooltip ("Back to exporting the Grid's tracks");
+    addChildComponent (back);
+    more.setTooltip ("Other ways to export: one pattern on its own, or recording each sound while Live plays");
+    more.onClick = [this] { showMoreMenu(); };
+    addAndMakeVisible (more);
+    allButton.onClick = [this] { selectAll (true); };
+    noneButton.onClick = [this] { selectAll (false); };
+    for (auto* b : { &allButton, &noneButton }) addAndMakeVisible (b);
 
-    mode.onChange = [this] (int) { updateModeControls(); rebuildList(); savePrefs(); };
-    addAndMakeVisible (mode);
-    blurb.setFont (theme::font (15.0f));
-    blurb.setColour (juce::Label::textColourId, theme::textDim);
-    addAndMakeVisible (blurb);
+    length.setTooltip ("The whole arrangement, from bar 1 to the end of the last block, or just the bars of the Grid's loop.");
+    length.onChange = [this] { listContent.repaint(); updateControls(); savePrefs(); };
+    gridEnds.setChoices ({ "Ring out", "Cut at the end", "Loop-ready" });
+    gridEnds.setTooltip ("Ring out: the last notes ring on past the end (every file gets the same tail).\n"
+                         "Cut at the end: files stop exactly at the last bar.\n"
+                         "Loop-ready: exactly the bars, with what rings past the end already sounding at the start, "
+                         "so the files loop without a gap.");
+    gridEnds.onChange = [this] { savePrefs(); };
 
-    pattern.setTooltip ("Song: the whole song on the Grid page, one file per track. Or one sequencer pattern.");
+    pattern.setTooltip ("Which pattern to render");
     pattern.onChange = [this] { setDefaultBars(); rebuildList(); };
     bars.setRange (1, 64, 1);
     bars.setTooltip ("How many bars (of 4 beats) to render. Shorter patterns repeat to fill them.");
@@ -95,16 +194,15 @@ ExportPanel::ExportPanel (SliceLabProcessor& p) : proc (p)
                      "so they loop without a gap. With tail: sounds ring out past the last bar.");
     ends.onChange = [this] { savePrefs(); };
     drums.setChoices ({ "Each voice", "One stem" });
-    drums.setTooltip ("Each drum voice as its own stem (Kick, Snare ...), or all the drums in one");
+    drums.setTooltip ("Each drum voice as its own file (Kick, Snare ...), or all the drums in one");
     drums.onChange = [this] { rebuildList(); savePrefs(); };
-    format.setChoices ({ "WAV" });
-    format.setTooltip ("Stems are WAV files");
     rate.setTooltip ("Same as Live means Live plays the files as they are, with no conversion");
     rate.onChange = [this] { savePrefs(); };
     depth.setChoices ({ "32-bit float", "24-bit" });
     depth.setTooltip ("32-bit float keeps exactly what SliceLab makes and can't clip. 24-bit files are smaller.");
     depth.onChange = [this] { savePrefs(); };
-    for (auto* f : { &pattern, &bars, &tempo, &ends, &drums, &format, &rate, &depth }) addAndMakeVisible (f);
+    for (auto* f : { &length, &gridEnds, &pattern, &bars, &tempo, &ends, &drums }) addChildComponent (f);
+    for (auto* f : { &rate, &depth }) addAndMakeVisible (f);
 
     listView.setViewedComponent (&listContent, false);
     listView.setScrollBarsShown (true, false);
@@ -116,9 +214,9 @@ ExportPanel::ExportPanel (SliceLabProcessor& p) : proc (p)
 
     mixToggle.setColour (juce::ToggleButton::tickColourId, theme::marker);
     mixToggle.onClick = [this] { savePrefs(); };
-    addAndMakeVisible (mixToggle);
+    addChildComponent (mixToggle);
 
-    folderButton.setTooltip ("Where the stems go: each export makes its own folder in here");
+    folderButton.setTooltip ("Where the files go: each export makes its own folder in here");
     folderButton.onClick = [this] { chooseFolder(); };
     addAndMakeVisible (folderButton);
     goButton.getProperties().set ("primary", true);
@@ -126,8 +224,8 @@ ExportPanel::ExportPanel (SliceLabProcessor& p) : proc (p)
     addAndMakeVisible (goButton);
     reveal.onClick = [this] { if (! lastFiles.isEmpty()) lastFiles.getFirst().revealToUser(); };
     addAndMakeVisible (reveal);
-    dragFiles.setTooltip ("Drag onto Live. Hold Cmd as you drop to put each stem on its own audio track "
-                         "(without it, Live stacks them on one track).");
+    dragFiles.setTooltip ("Drag onto Live. Hold Cmd as you drop to put each file on its own audio track "
+                          "(without it, Live stacks them on one track).");
     addAndMakeVisible (dragFiles);
     status.setFont (theme::font (15.0f));
     status.setColour (juce::Label::textColourId, theme::textSoft);
@@ -145,17 +243,25 @@ ExportPanel::~ExportPanel()
 void ExportPanel::open()
 {
     const auto& pr = proc.exportPrefs;
-    mode.setSelected (proc.stemRecording != nullptr ? 1 : juce::jlimit (0, 1, (int) pr.getProperty ("mode", 0)));
     const auto& sq = proc.getSequencer();
-    juce::StringArray pats { "Song" };
+    view = proc.stemRecording != nullptr ? (int) liveView : (int) gridView;
+
+    const auto& song = sq.song;
+    const int a = juce::jlimit (0, seq::kMaxSongBars - 1, song.loopStart), b = juce::jlimit (a, seq::kMaxSongBars - 1, song.loopEnd);
+    length.setChoices ({ "Whole arrangement (" + barsText (juce::jmax (0, song.lengthBars())) + ")",
+                         "Grid loop (bars " + juce::String (a + 1) + juce::String::fromUTF8 ("\xe2\x80\x93") + juce::String (b + 1) + ")" });
+    length.setValue (song.loop ? 1 : 0);
+    gridEnds.setValue (juce::jlimit (0, 2, (int) pr.getProperty ("gridEnds", song.loop ? 2 : 0)));
+    drumsSplit = pr.getProperty ("drumsSplit", false);
+
+    juce::StringArray pats;
     for (int i = 1; i <= sq.patternCount(); ++i) pats.add (juce::String (i).paddedLeft ('0', 2));
     pattern.setChoices (pats);
-    pattern.setValue (sq.playsSong() ? 0 : sq.current.load() + 1);
+    pattern.setValue (sq.current.load());
     setDefaultBars();
     tempo.setValue (proc.getHostBpm());
     ends.setValue (juce::jlimit (0, 1, (int) pr.getProperty ("ends", 0)));
     drums.setValue (juce::jlimit (0, 1, (int) pr.getProperty ("drums", 1)));
-    format.setValue (0);
     juce::StringArray rates { rateName (0) };
     for (int i = 1; i < (int) std::size (fixedRates); ++i) rates.add (khz (fixedRates[i]));
     rate.setChoices (rates);
@@ -164,11 +270,61 @@ void ExportPanel::open()
     mixToggle.setToggleState (pr.getProperty ("mix", false), juce::dontSendNotification);
     folderButton.setButtonText ("Folder: " + chosenFolder().getFullPathName().replace (
                                     juce::File::getSpecialLocation (juce::File::userHomeDirectory).getFullPathName(), "~"));
-    updateModeControls();
     rebuildList();
     setVisible (true);
     toFront (true);
     startTimerHz (15);
+}
+
+void ExportPanel::setView (int v)
+{
+    if (job != nullptr || proc.stemRecording != nullptr) return;   // finish (or stop) the export first
+    view = juce::jlimit (0, 2, v);
+    if (view == patternView) setDefaultBars();
+    rebuildList();
+}
+
+void ExportPanel::showMoreMenu()
+{
+    juce::PopupMenu m;
+    m.addItem (1, "Export one pattern...", view != patternView);
+    m.addItem (2, "Record from Live...", view != liveView);
+    if (view != gridView) m.addItem (3, "Export Grid tracks");
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (more),
+                     [safe = juce::Component::SafePointer<ExportPanel> (this)] (int r)
+    {
+        if (safe == nullptr || r <= 0) return;
+        safe->setView (r == 1 ? patternView : r == 2 ? liveView : gridView);
+    });
+}
+
+void ExportPanel::selectAll (bool on)
+{
+    for (auto& r : gridRows)
+    {
+        r->tick.setToggleState (on, juce::dontSendNotification);
+        rowTicks[r->key] = on;
+    }
+    listContent.repaint();
+    updateControls();
+}
+
+int ExportPanel::tickedRows() const
+{
+    int n = 0;
+    for (const auto& r : gridRows) n += r->tick.getToggleState() ? 1 : 0;
+    return n;
+}
+
+juce::Range<int> ExportPanel::exportBars() const
+{
+    const auto& song = proc.getSequencer().song;
+    if (juce::roundToInt (length.getValue()) == 1)
+    {
+        const int a = juce::jlimit (0, seq::kMaxSongBars - 1, song.loopStart);
+        return { a, juce::jlimit (a, seq::kMaxSongBars - 1, song.loopEnd) + 1 };
+    }
+    return { 0, juce::jmax (0, song.lengthBars()) };
 }
 
 juce::String ExportPanel::rateName (int index) const
@@ -188,38 +344,28 @@ juce::File ExportPanel::chosenFolder() const
 {
     const juce::String saved = proc.exportPrefs.getProperty ("folder", "");
     if (saved.isNotEmpty() && juce::File::isAbsolutePath (saved)) return juce::File (saved);
-    return juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("SliceLab Stems");
+    return juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("SliceLab Exports");
 }
 
 void ExportPanel::chooseFolder()
 {
     auto start = chosenFolder();
     if (! start.isDirectory()) start = start.getParentDirectory();
-    chooser = std::make_unique<juce::FileChooser> ("Choose where stems go", start);
+    chooser = std::make_unique<juce::FileChooser> ("Choose where exports go", start);
     chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
                           [safe = juce::Component::SafePointer<ExportPanel> (this)] (const juce::FileChooser& fc)
     {
         if (safe == nullptr || fc.getResult() == juce::File()) return;
         safe->proc.exportPrefs.setProperty ("folder", fc.getResult().getFullPathName(), nullptr);
-        safe->open();
+        safe->folderButton.setButtonText ("Folder: " + safe->chosenFolder().getFullPathName().replace (
+                                              juce::File::getSpecialLocation (juce::File::userHomeDirectory).getFullPathName(), "~"));
     });
 }
 
 void ExportPanel::setDefaultBars()
 {
-    const bool song = songChosen();
-    bars.setEnabled (! song);
-    ends.setEnabled (! song);
-    if (song)
-    {
-        bars.setRange (1, seq::kMaxSongBars, 1);
-        bars.setValue (juce::jmax (1, proc.getSequencer().song.lengthBars()));
-        ends.setValue (1);   // a song ends with its tails
-        return;
-    }
-    bars.setRange (1, 64, 1);
-    ends.setValue (juce::jlimit (0, 1, (int) proc.exportPrefs.getProperty ("ends", 0)));
-    const auto& pat = proc.getSequencer().patterns[(size_t) (juce::roundToInt (pattern.getValue()) - 1)];
+    const auto& sq = proc.getSequencer();
+    const auto& pat = sq.patterns[(size_t) sq.patternIndex (juce::roundToInt (pattern.getValue()))];
     const double beats = pat.length * seq::stepBeats (pat.stepSize);
     bars.setValue (juce::jlimit (1, 64, (int) std::ceil (beats / 4.0 - 1.0e-9)));
 }
@@ -227,72 +373,120 @@ void ExportPanel::setDefaultBars()
 void ExportPanel::savePrefs()
 {
     auto& pr = proc.exportPrefs;
-    pr.setProperty ("mode", mode.getSelected(), nullptr);
-    if (! songChosen()) pr.setProperty ("ends", juce::roundToInt (ends.getValue()), nullptr);
+    pr.setProperty ("ends", juce::roundToInt (ends.getValue()), nullptr);
+    pr.setProperty ("gridEnds", juce::roundToInt (gridEnds.getValue()), nullptr);
+    pr.setProperty ("drumsSplit", drumsSplit, nullptr);
     pr.setProperty ("drums", juce::roundToInt (drums.getValue()), nullptr);
     pr.setProperty ("rate", juce::roundToInt (rate.getValue()), nullptr);
     pr.setProperty ("depth", juce::roundToInt (depth.getValue()), nullptr);
     pr.setProperty ("mix", mixToggle.getToggleState(), nullptr);
 }
 
-void ExportPanel::updateModeControls()
+void ExportPanel::updateControls()
 {
-    const bool rec = recordMode();
-    blurb.setText (rec ? "Records each sound while Live plays: arm it, then press play in Live. It stops when Live stops."
-                       : "Renders the song on the Grid page, or one pattern, offline. Live doesn't need to play.",
-                   juce::dontSendNotification);
-    for (auto* f : { &pattern, &bars, &tempo, &ends }) f->setVisible (! rec);
+    const bool grid = view == gridView, rec = recordMode();
+    blurb = grid ? "Each ticked track becomes one WAV file that plays its patterns in order, exactly as arranged on the Grid. "
+                   "All files start at the first bar and are the same length, so they line up in Live."
+          : rec  ? "Records each sound while Live plays (so it catches anything Live's MIDI plays): arm it, then press play in Live. It stops when Live stops."
+                 : "Renders one pattern on its own, offline, as one file per sound. Live doesn't need to play.";
+    for (auto* f : { &length, &gridEnds }) f->setVisible (grid);
+    for (auto* f : { &pattern, &bars, &ends, &drums }) f->setVisible (view == patternView);
+    drums.setVisible (! grid);
+    tempo.setVisible (! rec);
+    mixToggle.setVisible (! grid);
+    for (auto* b : { &allButton, &noneButton }) b->setVisible (grid && ! gridRows.empty());
+    back.setVisible (! grid);
     rate.setEnabled (! rec);
     if (rec) rate.setValue (0);
     const bool busy = proc.stemRecording != nullptr;
-    mode.setEnabled (! busy && job == nullptr);
-    goButton.setButtonText (rec ? (busy ? "Stop" : "Arm") : (job != nullptr ? "Cancel" : "Render"));
+    more.setEnabled (! busy && job == nullptr);
+    back.setEnabled (! busy && job == nullptr);
+    if (grid)
+    {
+        const int n = tickedRows();
+        goButton.setButtonText (job != nullptr ? juce::String ("Cancel")
+                                               : n == 0 ? juce::String ("Export") : "Export " + juce::String (n) + (n == 1 ? " track" : " tracks"));
+        goButton.setEnabled (job != nullptr || n > 0);
+    }
+    else
+    {
+        goButton.setButtonText (rec ? (busy ? "Stop" : "Arm") : (job != nullptr ? "Cancel" : "Render"));
+        goButton.setEnabled (true);
+    }
     resized();
+    repaint();
 }
 
 void ExportPanel::rebuildList()
 {
-    const bool perVoice = juce::roundToInt (drums.getValue()) == 0;
-    auto list = recordMode() ? stems::liveStems (proc, perVoice)
-              : songChosen() ? stems::songStems (proc, perVoice)
-                             : stems::patternStems (proc, juce::roundToInt (pattern.getValue()) - 1, perVoice);
     rows.clear();
-    for (const int s : list)
+    gridRows.clear();
+    if (view == gridView)
     {
-        auto row = std::make_unique<StemRow> (s, proc.getStemName (s), noteFor (proc, s), true);
-        row->tick.setToggleState (! skip[(size_t) s], juce::dontSendNotification);
-        row->tick.onClick = [this, s, t = &row->tick] { skip[(size_t) s] = ! t->getToggleState(); };
-        listContent.addAndMakeVisible (*row);
-        rows.push_back (std::move (row));
+        const auto& song = proc.getSequencer().song;
+        rightWidth = 80;
+        for (const auto& sr : song.rows)
+            if (sr.kind == seq::RowKind::drums && ! sr.blocks.empty()) rightWidth = 250;   // room for the Drums row's split toggle
+        for (int i = 0; i < (int) song.rows.size(); ++i)
+        {
+            if (song.rows[(size_t) i].blocks.empty()) continue;   // nothing arranged on it
+            auto row = std::make_unique<GridRow> (*this, i);
+            listContent.addAndMakeVisible (*row);
+            gridRows.push_back (std::move (row));
+        }
+        emptyNote.setText ("The Grid is empty: place patterns on the Grid page, then export them here.", juce::dontSendNotification);
+        emptyNote.setVisible (gridRows.empty());
     }
-    if (! recordMode() && std::find (list.begin(), list.end(), (int) SliceLabProcessor::stemBass) == list.end())
+    else
     {
-        auto row = std::make_unique<StemRow> (SliceLabProcessor::stemBass, "Bass",
-                                              "No bass notes here: add a Bass lane on the Sequencer page, or use Record from Live", false);
-        listContent.addAndMakeVisible (*row);
-        rows.push_back (std::move (row));
+        const bool perVoice = juce::roundToInt (drums.getValue()) == 0;
+        auto list = recordMode() ? stems::liveStems (proc, perVoice)
+                                 : stems::patternStems (proc, juce::roundToInt (pattern.getValue()), perVoice);
+        for (const int s : list)
+        {
+            auto row = std::make_unique<StemRow> (s, proc.getStemName (s), noteFor (s), true);
+            row->tick.setToggleState (! skip[(size_t) s], juce::dontSendNotification);
+            row->tick.onClick = [this, s, t = &row->tick] { skip[(size_t) s] = ! t->getToggleState(); };
+            listContent.addAndMakeVisible (*row);
+            rows.push_back (std::move (row));
+        }
+        emptyNote.setText (recordMode() ? juce::String() : "This pattern has no steps yet: add some on the Drums or Sequencer page.",
+                           juce::dontSendNotification);
+        emptyNote.setVisible (list.empty() && ! recordMode());
     }
-    emptyNote.setText (recordMode() ? juce::String()
-                       : songChosen() ? "The song is empty: place patterns on the Grid page."
-                                      : "This pattern has no steps yet: add some on the Drums or Sequencer page.",
-                       juce::dontSendNotification);
-    emptyNote.setVisible (list.empty() && ! recordMode());
-    resized();
+    updateControls();
 }
 
 stems::Settings ExportPanel::makeSettings() const
 {
     stems::Settings s;
-    s.song = songChosen();
-    s.pattern = juce::jmax (0, juce::roundToInt (pattern.getValue()) - 1);
-    s.bars = juce::roundToInt (bars.getValue());
     s.bpm = tempo.getValue();
-    s.loopReady = juce::roundToInt (ends.getValue()) == 0;
-    s.drumsPerVoice = juce::roundToInt (drums.getValue()) == 0;
-    s.mix = mixToggle.getToggleState();
     s.sampleRate = chosenRate();
     s.bitDepth = juce::roundToInt (depth.getValue()) == 1 ? 24 : 32;
     s.folder = chosenFolder();
+    if (view == gridView)
+    {
+        s.song = true;
+        const auto range = exportBars();
+        s.songStartBar = range.getStart();
+        s.songBars = juce::jmax (1, range.getLength());
+        s.songEnds = juce::jlimit (0, 2, juce::roundToInt (gridEnds.getValue()));
+        s.drumsPerVoice = drumsSplit;
+        s.mix = false;
+        s.skip.fill (true);
+        for (const auto& r : gridRows)
+        {
+            if (! r->tick.getToggleState()) continue;
+            s.songRows.push_back (r->row);
+            for (const int k : stems::rowStems (proc, r->row, drumsSplit)) s.skip[(size_t) k] = false;
+        }
+        return s;
+    }
+    s.pattern = juce::jmax (0, juce::roundToInt (pattern.getValue()));
+    s.bars = juce::roundToInt (bars.getValue());
+    s.loopReady = juce::roundToInt (ends.getValue()) == 0;
+    s.drumsPerVoice = juce::roundToInt (drums.getValue()) == 0;
+    s.mix = mixToggle.getToggleState();
     s.skip = skip;
     return s;
 }
@@ -306,7 +500,7 @@ void ExportPanel::go()
             proc.stemRecordingResult = std::make_unique<stems::Result> (proc.stemRecording->finish());
             proc.stemRecording.reset();
             ++proc.stemRecordingResults;
-            updateModeControls();
+            updateControls();
             return;   // the timer shows the result
         }
         auto rec = std::make_unique<stems::LiveRecording> (proc, makeSettings());
@@ -320,7 +514,7 @@ void ExportPanel::go()
         dragFiles.paths.clear();
         dragFiles.repaint();
         setStatus ("Armed: press play in Live.");
-        updateModeControls();
+        updateControls();
         return;
     }
 
@@ -328,7 +522,7 @@ void ExportPanel::go()
     {
         job.reset();
         setStatus ("Cancelled.");
-        updateModeControls();
+        updateControls();
         return;
     }
     lastFiles.clear();
@@ -339,9 +533,9 @@ void ExportPanel::go()
     {
         job.reset();
         showResult (r);
-        updateModeControls();
+        updateControls();
     });
-    updateModeControls();
+    updateControls();
 }
 
 void ExportPanel::showResult (const stems::Result& r)
@@ -355,7 +549,7 @@ void ExportPanel::showResult (const stems::Result& r)
         setStatus (r.error.isNotEmpty() ? r.error : "Nothing was exported.", true);
         return;
     }
-    juce::String text = juce::String (r.files.size()) + (r.files.size() == 1 ? " stem" : " stems") + " in \"" + r.folder.getFileName() + "\"";
+    juce::String text = juce::String (r.files.size()) + (r.files.size() == 1 ? " file" : " files") + " in \"" + r.folder.getFileName() + "\"";
     if (r.files.size() > 1) text << ". Hold Cmd as you drop them on Live for a track each";
     if (r.clipped) text << ". Some went over 0 dB and clipped in 24-bit: turn Master down or use 32-bit float.";
     if (r.error.isNotEmpty()) text << ". " << r.error;
@@ -388,7 +582,7 @@ void ExportPanel::timerCallback()
     {
         lastResults = proc.stemRecordingResults;
         if (proc.stemRecordingResult != nullptr) showResult (*proc.stemRecordingResult);
-        updateModeControls();
+        updateControls();
     }
 }
 
@@ -408,57 +602,91 @@ void ExportPanel::paint (juce::Graphics& g)
 
     g.setColour (theme::text);
     g.setFont (theme::font (20.0f, true));
-    g.drawText ("Export stems", titleArea.withTrimmedLeft (16), juce::Justification::centredLeft);
+    const juce::String title = view == gridView ? "Export Grid tracks" : view == patternView ? "Export one pattern" : "Record from Live";
+    g.drawText (title, titleArea.withTrimmedLeft (back.isVisible() ? back.getRight() - box.getX() + 12 : 16), juce::Justification::centredLeft);
     g.setColour (theme::textDim);
-    g.setFont (theme::font (14.0f));
-    g.drawText ("Stems (only ones that make sound are written)", listTitleArea, juce::Justification::centredLeft);
+    g.setFont (theme::font (15.0f));
+    g.drawFittedText (blurb, blurbArea, juce::Justification::centredLeft, 2);
+
+    // bar numbers above the Grid tracks' pictures
+    if (view == gridView && ! gridRows.empty() && ! rulerArea.isEmpty())
+    {
+        const auto range = exportBars();
+        const int n = juce::jmax (1, range.getLength());
+        const float barW = (float) rulerArea.getWidth() / (float) n;
+        const int every = n <= 16 ? 1 : n <= 32 ? 4 : 8;
+        g.setFont (theme::font (12.0f));
+        for (int i = 0; i < n; i += every)
+            g.drawText (juce::String (range.getStart() + i + 1),
+                        juce::Rectangle<float> ((float) rulerArea.getX() + (float) i * barW, (float) rulerArea.getY(), 40.0f, (float) rulerArea.getHeight()),
+                        juce::Justification::centredLeft);
+    }
 }
 
 void ExportPanel::resized()
 {
-    box = getLocalBounds().withSizeKeepingCentre (juce::jmin (getWidth() - 40, 820), juce::jmin (getHeight() - 40, 640));
+    box = getLocalBounds().withSizeKeepingCentre (juce::jmin (getWidth() - 40, 860), juce::jmin (getHeight() - 40, 640));
     auto r = box;
     titleArea = r.removeFromTop (44);
-    close.setBounds (titleArea.withTrimmedLeft (titleArea.getWidth() - 44).reduced (8));
+    auto tr = titleArea;
+    close.setBounds (tr.removeFromRight (44).reduced (8));
+    tr.removeFromRight (4);
+    more.setBounds (tr.removeFromRight (110).reduced (0, 8));
+    back.setBounds (tr.withTrimmedLeft (8).removeFromLeft (130).reduced (0, 8));
     r = r.reduced (16, 0);
 
-    auto modeRow = r.removeFromTop (52).withTrimmedTop (10);
-    mode.setBounds (modeRow.removeFromLeft (320).reduced (0, 4));
-    modeRow.removeFromLeft (14);
-    blurb.setBounds (modeRow);
-
-    auto fields = r.removeFromTop (60).withTrimmedTop (8);
-    const int fw = 132;
-    if (! recordMode())
-        for (auto* f : { &pattern, &bars, &tempo, &ends })
-        {
-            f->setBounds (fields.removeFromLeft (fw).reduced (0, 2));
-            fields.removeFromLeft (10);
-        }
-    drums.setBounds (fields.removeFromLeft (fw).reduced (0, 2));
+    blurbArea = r.removeFromTop (54).withTrimmedTop (8);
 
     auto results = r.removeFromBottom (54);
     auto bottom = r.removeFromBottom (72);
     bottomArea = bottom.withX (box.getX()).withWidth (box.getWidth());
 
-    listTitleArea = r.removeFromTop (28).withTrimmedTop (6);
-    mixToggle.setBounds (r.removeFromBottom (34).withTrimmedTop (4));
+    // the settings row
+    auto fields = r.removeFromBottom (64).withTrimmedTop (8);
+    auto place = [&fields] (DataField& f, int w) { if (f.isVisible()) { f.setBounds (fields.removeFromLeft (w).reduced (0, 2)); fields.removeFromLeft (12); } };
+    if (view == gridView)
+    {
+        place (length, 230);
+        place (tempo, 110);
+        place (gridEnds, 150);
+    }
+    else
+    {
+        place (pattern, 90);
+        place (bars, 80);
+        place (tempo, 110);
+        place (ends, 130);
+        place (drums, 130);
+    }
+
+    if (view == gridView)
+    {
+        auto sel = r.removeFromBottom (34).withTrimmedTop (6);
+        allButton.setBounds (sel.removeFromLeft (100));
+        sel.removeFromLeft (8);
+        noneButton.setBounds (sel.removeFromLeft (110));
+        rulerArea = r.removeFromTop (gridRows.empty() ? 0 : 18).withTrimmedLeft (30 + 150 + 8)
+                        .withTrimmedRight (rightWidth + 8 + listView.getScrollBarThickness());
+    }
+    else
+    {
+        mixToggle.setBounds (r.removeFromBottom (34).withTrimmedTop (4));
+        rulerArea = {};
+    }
     listView.setBounds (r);
-    const int rowH = 30;
-    listContent.setSize (juce::jmax (1, listView.getWidth() - listView.getScrollBarThickness()),
-                         juce::jmax (rowH * 2, rowH * (int) rows.size()));
-    for (size_t i = 0; i < rows.size(); ++i)
-        rows[i]->setBounds (0, (int) i * rowH, listContent.getWidth(), rowH);
-    emptyNote.setBounds (listContent.getLocalBounds().withHeight (rowH * 2));
+    const int h = view == gridView ? rowH : stemRowH;
+    const int count = view == gridView ? (int) gridRows.size() : (int) rows.size();
+    listContent.setSize (juce::jmax (1, listView.getWidth() - listView.getScrollBarThickness()), juce::jmax (h * 2, h * count));
+    for (size_t i = 0; i < gridRows.size(); ++i) gridRows[i]->setBounds (0, (int) i * h, listContent.getWidth(), h);
+    for (size_t i = 0; i < rows.size(); ++i) rows[i]->setBounds (0, (int) i * h, listContent.getWidth(), h);
+    emptyNote.setBounds (listContent.getLocalBounds().withHeight (h * 2));
 
     bottom = bottom.reduced (0, 9);
-    format.setBounds (bottom.removeFromLeft (80));
-    bottom.removeFromLeft (10);
     rate.setBounds (bottom.removeFromLeft (200));
     bottom.removeFromLeft (10);
     depth.setBounds (bottom.removeFromLeft (130));
     bottom.removeFromLeft (10);
-    goButton.setBounds (bottom.removeFromRight (120).reduced (0, 6));
+    goButton.setBounds (bottom.removeFromRight (170).reduced (0, 6));
     bottom.removeFromRight (10);
     folderButton.setBounds (bottom.reduced (0, 6));
 

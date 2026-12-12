@@ -121,6 +121,28 @@ std::vector<int> songStems (const SliceLabProcessor& p, bool drumsPerVoice)
     return out;
 }
 
+std::vector<int> rowStems (const SliceLabProcessor& p, int row, bool drumsPerVoice)
+{
+    std::vector<int> out;
+    const auto& rows = p.getSequencer().song.rows;
+    if (row < 0 || row >= (int) rows.size()) return out;
+    const auto& r = rows[(size_t) row];
+    switch (r.kind)
+    {
+        case seq::RowKind::drums:
+            if (! drumsPerVoice) out.push_back (SliceLabProcessor::stemDrums);
+            else for (int v = 0; v < DrumSynth::numVoices; ++v) out.push_back (SliceLabProcessor::stemDrumVoice0 + v);
+            break;
+        case seq::RowKind::chops: out.push_back (SliceLabProcessor::stemSampler); break;
+        case seq::RowKind::bass:  out.push_back (SliceLabProcessor::stemBass); break;
+        case seq::RowKind::track:
+            if (const int t = p.trackIndexForUid (r.trackUid); t >= 0 && t < SliceLabProcessor::kMaxTracks)
+                out.push_back (SliceLabProcessor::stemTrack0 + t);
+            break;
+    }
+    return out;
+}
+
 std::vector<int> liveStems (const SliceLabProcessor& p, bool drumsPerVoice)
 {
     std::vector<int> out;
@@ -174,32 +196,56 @@ namespace
         const double sr = juce::jlimit (8000.0, 384000.0, s.sampleRate);
         const double bpm = juce::jlimit (20.0, 999.0, s.bpm);
         const int block = 512;
-        const int bars = p.getSequencer().song.lengthBars();
-        if (bars <= 0)
+        const int songBars = p.getSequencer().song.lengthBars();
+        if (songBars <= 0)
         {
             r.error = "Nothing to export: the song on the Grid page is empty.";
             return r;
         }
+        const int firstBar = juce::jlimit (0, seq::kMaxSongBars - 1, s.songStartBar);
+        const int bars = s.songBars > 0 ? juce::jlimit (1, seq::kMaxSongBars - firstBar, s.songBars) : juce::jmax (1, songBars - firstBar);
+        const double firstBeat = firstBar * seq::kBeatsPerBar;
+        const bool ringOut = s.songEnds == Settings::endsRingOut, wrap = s.songEnds == Settings::endsLoopReady;
 
         std::vector<int> wanted;
         for (int k = 0; k <= mixIndex; ++k)
             if (usesStem (s, k)) wanted.push_back (k);
         sortStems (wanted);
 
-        r.folder = newFolder (s.folder, "Song - " + juce::String (bars) + (bars == 1 ? " bar - " : " bars - ") + bpmText (bpm), r.error);
+        r.folder = newFolder (s.folder, (firstBar > 0 ? "Grid bars " + juce::String (firstBar + 1) + "-" + juce::String (firstBar + bars)
+                                                      : "Grid - " + juce::String (bars) + (bars == 1 ? " bar" : " bars"))
+                                            + " - " + bpmText (bpm), r.error);
         if (r.error.isNotEmpty()) return r;
 
         RenderHead head;
         head.bpm = bpm;
         p.setPlayHead (&head);
+        juce::MidiBuffer none;
 
         const int64_t len = (int64_t) std::llround (bars * seq::kBeatsPerBar * 60.0 / bpm * sr);
-        const int64_t total = len + (int64_t) (sr * 10.0);
+        const int64_t total = ringOut ? len + (int64_t) (sr * 10.0) : len;
+
+        // Loop-ready: play the bars once without writing, so what rings past the end is
+        // already sounding when the written pass starts at the top. The files then loop seamlessly.
+        if (wrap)
+        {
+            juce::AudioBuffer<float> pre (2, block);
+            for (int64_t q = 0; q < len; q += block)
+            {
+                if (cancel != nullptr && cancel->load()) { p.setPlayHead (nullptr); r.folder.deleteRecursively(); r.error = "Cancelled."; return r; }
+                const int n = (int) juce::jmin ((int64_t) block, len - q);
+                head.playing = true;
+                head.ppq = firstBeat + (double) q * bpm / 60.0 / sr;
+                pre.setSize (2, n, false, false, true);
+                pre.clear();
+                p.processBlock (pre, none);
+                if (progress != nullptr) progress->store (0.45f * (float) q / (float) len);
+            }
+        }
         std::array<std::unique_ptr<juce::AudioFormatWriter>, mixIndex + 1> writers;
         std::array<float, mixIndex + 1> peaks {};
         juce::AudioBuffer<float> out (2, block), zeros (2, block);
         zeros.clear();
-        juce::MidiBuffer none;
         int64_t pos = 0, lastSound = len;
 
         auto fail = [&] (const juce::String& why)
@@ -217,7 +263,7 @@ namespace
             if (cancel != nullptr && cancel->load()) return fail ("Cancelled.");
             const int n = (int) (pos < len ? juce::jmin ((int64_t) block, len - pos) : juce::jmin ((int64_t) block, total - pos));
             head.playing = pos < len;
-            head.ppq = (double) pos * bpm / 60.0 / sr;
+            head.ppq = firstBeat + (double) pos * bpm / 60.0 / sr;
             out.setSize (2, n, false, false, true);
             out.clear();
             p.processBlock (out, none);
@@ -254,7 +300,8 @@ namespace
                 if (sounding) lastSound = pos;
                 else if (pos - lastSound > (int64_t) (sr * 0.25)) break;
             }
-            if (progress != nullptr) progress->store (0.95f * (float) juce::jmin (1.0, (double) pos / ((double) len + sr)));
+            if (progress != nullptr)
+                progress->store ((wrap ? 0.45f : 0.0f) + (wrap ? 0.5f : 0.95f) * (float) juce::jmin (1.0, (double) pos / ((double) len + (ringOut ? sr : 0.0))));
         }
         p.setPlayHead (nullptr);
 
@@ -295,7 +342,19 @@ Result renderPattern (SliceLabProcessor& p, const Settings& s, const std::array<
     p.prepareToPlay (sr, block);
     p.setStemTap (true, block);
     p.getSequencerUnlocked().current = p.getSequencer().patternIndex (s.pattern);
-    p.editSequencer ([song = s.song] (seq::Sequencer& q) { q.songMode = song; q.song.loop = false; });
+    p.editSequencer ([song = s.song, rows = s.songRows] (seq::Sequencer& q)
+    {
+        q.songMode = song;
+        q.song.loop = false;
+        if (! song || rows.empty()) return;
+        // the chosen Grid rows play, even if muted on the Grid; the others stay quiet
+        for (int i = 0; i < (int) q.song.rows.size(); ++i)
+        {
+            auto& row = q.song.rows[(size_t) i];
+            row.solo = false;
+            row.mute = std::find (rows.begin(), rows.end(), i) == rows.end();
+        }
+    });
     if (s.song) return renderSong (p, s, names, progress, cancel);
     RenderHead head;
     head.bpm = bpm;

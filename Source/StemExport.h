@@ -22,6 +22,11 @@ namespace stems
     struct Settings
     {
         bool song = false;          // Render the Grid page's song instead of a pattern (bars and ends are ignored)
+        enum SongEnds { endsRingOut = 0, endsCut, endsLoopReady };
+        int songStartBar = 0;       // Grid export: first bar (from 0)
+        int songBars = 0;           // Grid export: how many bars (0 = the whole arrangement)
+        int songEnds = endsRingOut;    // Grid export: let the last notes ring, cut them at the end, or wrap them to the start
+        std::vector<int> songRows;  // Grid export: the Grid rows to play (empty = as they are, mutes and all)
         int pattern = 0;            // Render pattern: which pattern (0..15)
         int bars = 4;               // 1..64
         double bpm = 120.0;
@@ -41,6 +46,8 @@ namespace stems
     std::vector<int> patternStems (const SliceLabProcessor&, int pattern, bool drumsPerVoice);
     /** Stems the Grid page's song plays, in list order. */
     std::vector<int> songStems (const SliceLabProcessor&, bool drumsPerVoice);
+    /** The stems one Grid row writes to (its instrument's file, or each drum voice's). */
+    std::vector<int> rowStems (const SliceLabProcessor&, int row, bool drumsPerVoice);
     /** Stems that could sound while recording from Live, in list order. */
     std::vector<int> liveStems (const SliceLabProcessor&, bool drumsPerVoice);
 
