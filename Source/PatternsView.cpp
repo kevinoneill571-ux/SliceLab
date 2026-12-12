@@ -1,4 +1,5 @@
 #include "PatternsView.h"
+#include <algorithm>
 
 namespace
 {
@@ -76,6 +77,8 @@ void PatternsView::refresh()
         row->steps = seq::stepsWithHits (pat);
         row->length = juce::jlimit (1, seq::kMaxSteps, pat.length);
         row->stepSize = pat.stepSize;
+        row->recorded = std::any_of (pat.lanes.begin(), pat.lanes.end(), [] (const seq::Lane& l) { return ! l.hits.empty(); });
+        row->quantize.setEnabled (row->recorded);
         row->inSong = s.patternInSong (i);
         list.addAndMakeVisible (*row);
         rows.push_back (std::move (row));
@@ -160,6 +163,19 @@ void PatternsView::deletePartNow (int pattern, seq::RowKind kind, int trackUid)
     refresh();
 }
 
+void PatternsView::quantizeNow (int pattern)
+{
+    const int division = proc.getSequencer().quantizeDivision.load();
+    int moved = 0;
+    proc.editSequencer ([&] (seq::Sequencer& s) { moved = s.quantizePattern (pattern, division); });
+    if (onStatus)
+        onStatus (moved == 0 ? "Pattern " + juce::String (pattern + 1) + " is already on the 1/" + juce::String (division) + " grid"
+                             : "Pattern " + juce::String (pattern + 1) + ": " + juce::String (moved) + (moved == 1 ? " hit" : " hits")
+                                   + " snapped to 1/" + juce::String (division),
+                  false);
+    refresh();
+}
+
 void PatternsView::askDeletePattern (int pattern)
 {
     if (! proc.getSequencer().patternInSong (pattern)) { deletePatternNow (pattern); return; }
@@ -186,6 +202,10 @@ PatternsView::Row::Row (PatternsView& o, int p) : owner (o), pattern (p)
                                          { if (safe != nullptr) safe->askDeletePattern (pat); });
     };
     addAndMakeVisible (remove);
+    quantize.setTooltip ("Snap this pattern's recorded hits to the Quantize grid (1/16 unless you changed it "
+                         "on the Drums or Sequencer page). Undo brings the played timing back.");
+    quantize.onClick = [this] { owner.quantizeNow (pattern); };
+    addAndMakeVisible (quantize);
     open.setTooltip ("Open this pattern on its instrument page.");
     open.onClick = [this] { owner.openPattern (pattern); };
     addAndMakeVisible (open);
@@ -233,14 +253,16 @@ void PatternsView::Row::refreshTransport()
 void PatternsView::Row::resized()
 {
     auto r = getLocalBounds().reduced (16, 0);
-    auto right = r.removeFromRight (136);
+    auto right = r.removeFromRight (226);
     remove.setBounds (right.withLeft (right.getRight() - 80).withHeight (30).withY (10));
+    quantize.setBounds (remove.getBounds().withWidth (84).translated (-90, 0));
     // play / pause and stop, in the bottom right corner
     auto tr = right.withHeight (26).withY (getHeight() - 26 - 10);
     stop.setBounds (tr.removeFromRight (36));
     tr.removeFromRight (6);
     playPause.setBounds (tr.removeFromRight (36));
-    open.setBounds (tr.withTrimmedRight (6));
+    tr.removeFromRight (6);
+    open.setBounds (tr.removeFromRight (84));
 
     // part chips, laid out left to right in the middle column
     r.removeFromLeft (140);

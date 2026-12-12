@@ -1588,6 +1588,73 @@ int main()
                    name + " live drum takes also snapshot the kit");
         }
 
+        std::cout << "One take on a track makes one pattern\n";
+        {
+            SliceLabProcessor p;
+            p.setPlayConfigDetails (0, 2, SR, 512);
+            p.prepareToPlay (SR, 512);
+            juce::String error;
+            if (p.loadFile (tmp, error))
+            {
+                p.applyEdit ([] (SampleData& d) { d.slices = slicesFromBoundaries ({ d.numSamples() / 4, d.numSamples() / 2 }, d.numSamples()); });
+                p.sliceToNewTrack (error);
+            }
+            CHECK (p.getNumTracks() == 1, "made a track to record");
+            if (p.getNumTracks() == 1)
+            {
+                p.currentTrack = 0;
+                p.viewMode = 1;
+                auto& sq = p.getSequencerUnlocked();
+                sq.countInBars = 1;
+                sq.takeBars = 1;
+                sq.setInternalPlay (true);
+                juce::AudioBuffer<float> io (2, 512);
+                auto run = [&] (int blocks) { for (int i = 0; i < blocks; ++i) { juce::MidiBuffer none; p.processBlock (io, none); p.drainRecordedHits(); } };
+                run (2);
+                const int take = p.startRecordingTake (error, seq::RecordingSource { seq::LaneKind::trackPad, p.getTrack (0).uid });
+                sq.recording = true;
+                for (int i = 0; i < 400 && sq.getTakeState() != seq::TakeState::recording; ++i) run (1);
+                p.uiNoteOn (0, 0, 1.0f); run (20); p.uiNoteOff (0, 0);
+                p.uiNoteOn (0, 1, 1.0f); run (20); p.uiNoteOff (0, 1);
+                p.uiNoteOn (0, 0, 1.0f); run (20); p.uiNoteOff (0, 0);
+                for (int i = 0; i < 400 && sq.getTakeState() != seq::TakeState::idle; ++i) run (1);
+                int withHits = 0; std::string where;
+                for (int i = 0; i < sq.patternCount(); ++i)
+                {
+                    const auto parts = seq::partsOf (sq.patterns[(size_t) i]);
+                    if (parts.empty()) continue;
+                    ++withHits;
+                    where += " P" + std::to_string (i + 1) + ":" + std::to_string (parts.size()) + "parts/" + std::to_string (sq.patterns[(size_t) i].lanes.size()) + "lanes";
+                }
+                CHECK (take >= 0 && withHits == 1, "a take with two pads is one pattern (" + std::to_string (withHits) + where + ")");
+
+                // Quantize (Patterns page): played hits snap to the grid for good
+                {
+                    auto& pat = sq.patterns[(size_t) take];
+                    for (auto& lane : pat.lanes) lane.clear();   // only the hits below
+                    pat.lanes.front().steps[3].on = true;
+                    pat.lanes.front().addHit ({ 3, 0.7, 0.0, 0.5f, 36 });   // late: belongs on the next step
+                    pat.lanes.front().steps[4].on = true;
+                    pat.lanes.front().addHit ({ 4, 0.2, 0.0, 0.9f, 36 });   // a little late: the same step, louder
+                    pat.lanes.front().steps[15].on = true;
+                    pat.lanes.front().addHit ({ 15, 0.8, 0.0, 1.0f, 36 });  // rounds past the end: the first step
+                    pat.lanes.front().steps[9].on = true;                   // clicked in, no played hit
+                    const int moved = sq.quantizePattern (take, 16);
+                    const auto& l = pat.lanes.front();
+                    CHECK (moved == 3 && l.hits.size() == 2 && l.hits[0].step == 0 && l.hits[1].step == 4
+                               && l.hits[0].phase == 0.0 && l.hits[1].phase == 0.0 && l.hits[1].velocity == 0.9f,
+                           "Quantize snaps played hits to 1/16, keeps the louder of two on one step, wraps past the end");
+                    CHECK (l.steps[0].on && l.steps[4].on && ! l.steps[3].on && ! l.steps[15].on && l.steps[9].on,
+                           "the steps follow their hits; a clicked-in step stays");
+                    CHECK (sq.quantizePattern (take, 16) == 0, "quantizing again changes nothing");
+                    sq.patterns[(size_t) take].lanes.front().addHit ({ 6, 0.3, 0.0, 1.0f, 36 });
+                    sq.quantizePattern (take, 8);
+                    CHECK (sq.patterns[(size_t) take].lanes.front().hits.back().step == 6 || sq.patterns[(size_t) take].lanes.front().hits.back().step == 8,
+                           "a coarser grid snaps to eighths");
+                }
+            }
+        }
+
         std::cout << "Bank-aware typing shortcuts\n";
         {
             SliceLabProcessor p;

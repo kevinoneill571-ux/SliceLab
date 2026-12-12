@@ -30,7 +30,7 @@ private:
 
     DataField start { "Start" }, end { "End" }, cue { "Cue" }, slice { "Slice" };
     juce::TextButton link { "Link slices" };
-    SegmentedControl mode { { "Manual", "Threshold", "Regions", "BPM" } };
+    SegmentedControl mode { { "Regions", "Manual", "Threshold", "BPM" } };
     DataField sensitivity { "Sensitivity" }, minLength { "Min length" }, regions { "Regions" },
               bpm { "BPM" }, division { "Division" };
     juce::TextButton detect { "Detect" }, snap { "Snap 0X" }, clear { "Clear" };

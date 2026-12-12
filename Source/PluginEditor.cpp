@@ -186,7 +186,7 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
     trimTab.onClick    = [this] { showTab (Tab::trim); };
     padTab.onClick     = [this] { showTab (Tab::pad); };
     processTab.onClick = [this] { showTab (Tab::process); };
-    for (auto* t : { &chopTab, &trimTab, &padTab, &processTab }) addAndMakeVisible (t);
+    for (auto* t : { &trimTab, &processTab, &chopTab, &padTab }) addAndMakeVisible (t);
 
     zoomOut.onClick = [this] { wave.zoomBy (2.0); };
     zoomIn.onClick  = [this] { wave.zoomBy (0.5); };
@@ -473,7 +473,7 @@ void SliceLabEditor::resized()
     }
     else if (editMode())
     {
-        for (auto* t : { &chopTab, &trimTab, &padTab, &processTab })
+        for (auto* t : { &trimTab, &processTab, &chopTab, &padTab })
         {
             t->setBounds (b.removeFromLeft (76).withTrimmedTop (-6));
             b.removeFromLeft (4);

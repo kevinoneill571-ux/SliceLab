@@ -292,6 +292,13 @@ namespace seq
             cleared, other lanes removed) and removes that instrument's blocks of it from the song. */
         void deletePart (int index, RowKind kind, int trackUid);
 
+        /** Patterns page: snaps the recorded hits of pattern `index` to a grid of 1/`division` notes
+            for good (their played timing is replaced). Steps entered by clicking aren't touched; a
+            hit that rounds past the end of its lane moves to its first step. Two hits of the same
+            pad (or bass note) landing on one spot become one, the louder. Returns how many hits
+            moved. */
+        int quantizePattern (int index, int division);
+
         /** Writes a recorded hit into its take pattern at its played position. */
         void applyRecordedHit (const RecordedHit&);
 

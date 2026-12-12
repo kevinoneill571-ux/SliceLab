@@ -2671,7 +2671,7 @@ ChopSettings SliceLabProcessor::chopFromTree (const juce::ValueTree& c)
 {
     ChopSettings s;
     if (! c.isValid()) return s;
-    s.mode          = (ChopMode) (int) c.getProperty ("mode", 0);
+    s.mode          = (ChopMode) (int) c.getProperty ("mode", (int) ChopMode::regions);
     s.sensitivity   = c.getProperty ("sensitivity", 50.0f);
     s.minSliceMs    = c.getProperty ("minSliceMs", 60.0f);
     s.regions       = c.getProperty ("regions", 16);

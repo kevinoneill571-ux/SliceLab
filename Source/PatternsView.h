@@ -6,7 +6,8 @@
 /** The Patterns page: every pattern that has something in it, one row each. A row shows the
     pattern's length, whether the Grid's song uses it, its parts (drums, chops, bass, each track)
     with their lengths in bars and a strip of its steps. The x on a part deletes just that part;
-    Delete clears the whole pattern. In each row's bottom right
+    Delete clears the whole pattern; Quantize snaps its recorded hits to the Quantize grid for good.
+    In each row's bottom right
     corner, play / pause and stop audition that pattern on its own (while Live isn't playing). Deleting a pattern the
     song uses asks first, then removes its blocks from the song. */
 class PatternsView : public juce::Component
@@ -27,6 +28,7 @@ public:
     int numRows() const noexcept { return (int) rows.size(); }
     void deletePatternNow (int pattern);
     void deletePartNow (int pattern, seq::RowKind, int trackUid);
+    void quantizeNow (int pattern);
 
 private:
     struct PartInfo
@@ -51,9 +53,10 @@ private:
         std::vector<PartInfo> parts;
         std::vector<bool> steps;
         int length = 16, stepSize = 2;
+        bool recorded = false;   // has played hits to quantize
         bool inSong = false;
         int hoverCross = -1;
-        juce::TextButton remove { "Delete" }, open { "Open" }, playPause, stop;
+        juce::TextButton remove { "Delete" }, quantize { "Quantize" }, open { "Open" }, playPause, stop;
         /** Play / pause and stop show what this row's pattern is doing. */
         void refreshTransport();
         enum class Playing { no, playing, paused };

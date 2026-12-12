@@ -645,6 +645,71 @@ size_t Lane::addHit (StepHit hit)
     return index;
 }
 
+int Sequencer::quantizePattern (int index, int division)
+{
+    if (index < 0 || index >= patternCount()) return 0;
+    auto& pat = patterns[(size_t) index];
+    const double sb = stepBeats (pat.stepSize);
+    const double grid = 4.0 / juce::jlimit (1, 64, division);
+    const int patLen = juce::jlimit (1, kMaxSteps, pat.length);
+    int moved = 0;
+    for (auto& lane : pat.lanes)
+    {
+        if (lane.hits.empty()) continue;
+        const int len = juce::jlimit (1, kMaxSteps, lane.lengthIn (patLen));
+        const bool bassLane = lane.kind == LaneKind::bass;
+
+        // the recorded steps' settings, then those steps cleared: the hits set them again where they land
+        std::vector<std::pair<int, Step>> templates;
+        for (const auto& h : lane.hits)
+            if (h.step >= 0 && h.step < kMaxSteps) templates.emplace_back (h.step, lane.steps[(size_t) h.step]);
+        auto templateFor = [&templates] (int step)
+        {
+            for (const auto& [s, t] : templates) if (s == step) return t;
+            return Step{};
+        };
+
+        std::vector<StepHit> snapped;
+        std::vector<Step> settings;
+        for (const auto& h : lane.hits)
+        {
+            const double pos = (h.step + h.phase) * sb;
+            double q = std::round (pos / grid) * grid / sb;
+            int step = (int) std::floor (q + 1.0e-9);
+            double phase = juce::jmax (0.0, q - step);
+            if (phase > 1.0 - 1.0e-9) { ++step; phase = 0.0; }
+            if (step >= len) { step %= len; }
+            if (step != h.step || std::abs (phase - h.phase) > 1.0e-9) ++moved;
+            StepHit n = h;
+            n.step = step;
+            n.phase = phase;
+            // one hit per pad (per note on the bass) on each spot: keep the louder
+            auto same = std::find_if (snapped.begin(), snapped.end(), [&] (const StepHit& o)
+            {
+                return o.step == n.step && std::abs (o.phase - n.phase) < 1.0e-9 && (! bassLane || o.note == n.note);
+            });
+            if (same != snapped.end()) { if (n.velocity > same->velocity) *same = n; continue; }
+            snapped.push_back (n);
+            settings.push_back (templateFor (h.step));
+        }
+        for (const auto& [s, t] : templates) lane.steps[(size_t) s] = Step{};
+        lane.hits.clear();
+        for (size_t i = 0; i < snapped.size(); ++i)
+        {
+            const auto& n = snapped[i];
+            auto& st = lane.steps[(size_t) n.step];
+            if (! st.on)
+            {
+                st = settings[i];
+                st.on = true;
+            }
+            if (bassLane) st.note = n.note;
+            lane.addHit (n);
+        }
+    }
+    return moved;
+}
+
 void Sequencer::applyRecordedHit (const RecordedHit& h)
 {
     auto& pat = patterns[(size_t) patternIndex (h.pattern)];

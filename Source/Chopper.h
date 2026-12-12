@@ -10,7 +10,7 @@ enum class ChopMode { threshold = 0, regions = 1, bpm = 2, manual = 3 };
 
 struct ChopSettings
 {
-    ChopMode mode = ChopMode::threshold;
+    ChopMode mode = ChopMode::regions;
     float sensitivity   = 50.0f;  // threshold mode, 0..100 (higher = more slices)
     float minSliceMs    = 60.0f;  // threshold mode, shortest allowed slice
     int   regions       = 16;     // regions mode
