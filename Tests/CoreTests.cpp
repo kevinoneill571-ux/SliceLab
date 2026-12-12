@@ -1588,6 +1588,59 @@ int main()
                    name + " live drum takes also snapshot the kit");
         }
 
+        std::cout << "SliceLab's own tempo while Live is stopped\n";
+        {
+            struct FakeLive : juce::AudioPlayHead
+            {
+                double bpm = 90.0; bool playing = false; double ppq = 0.0;
+                juce::Optional<PositionInfo> getPosition() const override
+                {
+                    PositionInfo info;
+                    info.setBpm (bpm);
+                    info.setIsPlaying (playing);
+                    info.setPpqPosition (ppq);
+                    return info;
+                }
+            } live;
+            SliceLabProcessor p;
+            p.setPlayConfigDetails (0, 2, SR, 512);
+            p.prepareToPlay (SR, 512);
+            p.setPlayHead (&live);
+            juce::AudioBuffer<float> io (2, 512);
+            auto block = [&] { juce::MidiBuffer none; p.processBlock (io, none); if (live.playing) live.ppq += 512.0 / SR * live.bpm / 60.0; };
+            if (! p.isStandaloneApp())
+            {
+                block();
+                CHECK (std::abs (p.getPlayingBpm() - 90.0) < 1e-9 && std::abs (p.getOwnTempo() - 90.0) < 1e-9 && ! p.isOwnTempoChosen(),
+                       "until you set it, SliceLab's tempo follows Live's");
+                p.chooseOwnTempo (70.0);
+                block();
+                CHECK (std::abs (p.getPlayingBpm() - 70.0) < 1e-9 && std::abs (p.getHostBpm() - 90.0) < 1e-9 && ! p.isLivePlaying(),
+                       "with Live stopped, SliceLab plays at its own tempo (Live's stays Live's, for sample tempo and export)");
+                live.playing = true;
+                block();
+                CHECK (std::abs (p.getPlayingBpm() - 90.0) < 1e-9 && p.isLivePlaying(), "Live's tempo takes over while Live plays");
+                live.playing = false;
+                block();
+                CHECK (std::abs (p.getPlayingBpm() - 70.0) < 1e-9, "and SliceLab's comes back when Live stops");
+                juce::MemoryBlock saved;
+                p.getStateInformation (saved);
+                SliceLabProcessor q;
+                q.setStateInformation (saved.getData(), (int) saved.getSize());
+                CHECK (std::abs (q.getOwnTempo() - 70.0) < 1e-9 && q.isOwnTempoChosen(), "SliceLab's tempo is saved with the set");
+
+                // the sequencer runs at SliceLab's tempo while Live is stopped: a 1-bar pattern takes 4 beats at 70 BPM
+                auto& sq = p.getSequencerUnlocked();
+                sq.setInternalPlay (true);
+                const int blocks = (int) std::lround (60.0 / 70.0 * SR / 512.0 * 2.0);   // two beats
+                for (int i = 0; i < blocks; ++i) block();
+                const int step = sq.getStep();
+                CHECK (step >= 7 && step <= 8, "two beats at 70 BPM reach step 8 (" + std::to_string (step) + ")");
+                sq.setInternalPlay (false);
+            }
+            p.setPlayHead (nullptr);
+        }
+
         std::cout << "One take on a track makes one pattern\n";
         {
             SliceLabProcessor p;

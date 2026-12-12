@@ -293,9 +293,18 @@ public:
     bool isStandaloneApp() const noexcept { return standaloneApp; }
     /** Standalone app: how many inputs the audio interface has open (0 when none). */
     int getNumAudioInputs() const noexcept { return numAudioInputs.load (std::memory_order_relaxed); }
-    /** The tempo used when the host doesn't give one (the standalone app's Tempo field). Saved. */
+    /** SliceLab's own tempo (the Tempo field in the top bar). The sequencer, Grid, bass, count-in
+        and click run at it whenever Live isn't playing; while Live plays, Live's tempo takes over.
+        Until you set it, it follows Live's tempo. The standalone app always uses it. Saved. */
     double getOwnTempo() const noexcept { return ownTempo.load (std::memory_order_relaxed); }
     void setOwnTempo (double bpm) noexcept { ownTempo.store (juce::jlimit (20.0, 300.0, bpm), std::memory_order_relaxed); }
+    /** The Tempo field: sets SliceLab's tempo, which stops it following Live's. */
+    void chooseOwnTempo (double bpm) noexcept { setOwnTempo (bpm); ownTempoChosen.store (true, std::memory_order_relaxed); }
+    bool isOwnTempoChosen() const noexcept { return ownTempoChosen.load (std::memory_order_relaxed); }
+    /** Is Live playing (so its tempo is in charge)? Always false in the standalone app. */
+    bool isLivePlaying() const noexcept { return livePlaying.load (std::memory_order_relaxed); }
+    /** The tempo SliceLab plays at right now: Live's while Live plays, else its own. */
+    double getPlayingBpm() const noexcept { return playingBpm.load (std::memory_order_relaxed); }
     /** Does a take record one channel (Channels set to Mono, or a single interface input)? */
     bool recordsMono() const noexcept
     { return sampler.mono || (standaloneApp && sampler.source == RecSource::sidechain && ! sampler.inputPair); }
@@ -613,7 +622,8 @@ private:
     static BusesProperties makeBuses();
     const bool standaloneApp;
     std::atomic<int> numAudioInputs { 0 };
-    std::atomic<double> ownTempo { 120.0 };
+    std::atomic<double> ownTempo { 120.0 }, playingBpm { 120.0 };
+    std::atomic<bool> ownTempoChosen { false }, livePlaying { false };
     void fireSequencerEvent (const seq::Event&);
     /** Rec: queues a hit for the message thread to write into the pattern (audio thread). */
     void recordHit (seq::LaneKind, int index, int trackUid, int note = 0, bool off = false, float velocity = 1.0f);

@@ -116,6 +116,7 @@ private:
         by Quantize on the Patterns page. */
     juce::TextButton toolbarQuantize;
     void showQuantizeMenu();
+    void refreshTempoField();
     juce::Label toolbarTarget;
     DataField master { "Master" };
     DataField tempo { "Tempo" };   // standalone app only: there's no Live to give the tempo

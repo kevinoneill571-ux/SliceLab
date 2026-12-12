@@ -93,7 +93,7 @@ void PatternsView::tick()
 {
     const auto& s = proc.getSequencer();
     if (signature() != lastSignature) { refresh(); return; }
-    const double bpm = std::round (proc.getHostBpm() * 10.0) / 10.0;
+    const double bpm = std::round (proc.getPlayingBpm() * 10.0) / 10.0;
     const bool running = s.isRunning(), host = s.isHostDriven();
     if (s.current.load() != lastCurrent || s.recording.load() != lastRec || bpm != lastBpm || s.getStep() != lastStep
         || s.getPausedPattern() != lastPaused || running != lastRunning || host != lastHost)
@@ -321,7 +321,7 @@ void PatternsView::Row::paint (juce::Graphics& g)
     g.setFont (theme::font (12.0f));
     // its length in bars, and how long that lasts at Live's tempo (or the app's own)
     const double beats = length * seq::stepBeats (stepSize);
-    const double bpm = juce::jmax (1.0, owner.proc.getHostBpm());
+    const double bpm = juce::jmax (1.0, owner.proc.getPlayingBpm());
     const auto dot = juce::String::fromUTF8 (" \xc2\xb7 ");
     g.drawText (seq::barsText (beats / seq::kBeatsPerBar) + dot + juce::String (beats * 60.0 / bpm, 1) + " s at "
                     + juce::String (juce::roundToInt (bpm)) + " BPM",

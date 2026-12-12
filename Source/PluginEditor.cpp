@@ -99,11 +99,10 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
     tempo.setWheelStep (1.0);
     tempo.textFromValue = [] (double v) { return juce::String (v, 1); };
     tempo.setValue (proc.getOwnTempo());
-    tempo.onChange = [this] { const SliceLabProcessor::HistoryEdit history (proc); proc.setOwnTempo (tempo.getValue()); };
+    tempo.onChange = [this] { const SliceLabProcessor::HistoryEdit history (proc); proc.chooseOwnTempo (tempo.getValue()); };
     tempo.onGestureStart = [this] { proc.beginHistoryEdit(); };
     tempo.onGestureEnd = [this] { proc.endHistoryEdit(); };
-    tempo.setTooltip ("Tempo in BPM, for the sequencer, the Grid song and the bass");
-    if (proc.isStandaloneApp()) addAndMakeVisible (tempo);
+    addAndMakeVisible (tempo);
     exportButton.setTooltip ("Export stems: every sound as its own WAV file, for audio tracks in Live");
     exportButton.onClick = [this] { exportPanel.open(); };
     exportButton.getProperties().set ("redToggle", true);   // red while recording stems
@@ -398,11 +397,8 @@ void SliceLabEditor::resized()
     auto placeMaster = [&]
     {
         master.setBounds (h.removeFromRight (104));
-        if (proc.isStandaloneApp())
-        {
-            h.removeFromRight (10);
-            tempo.setBounds (h.removeFromRight (84));
-        }
+        h.removeFromRight (10);
+        tempo.setBounds (h.removeFromRight (84));
     };
     viewSwitch.setBounds (h.removeFromLeft (500).reduced (0, 4));
     h.removeFromLeft (10);
@@ -443,7 +439,7 @@ void SliceLabEditor::resized()
     }
     prevArrow.setBounds (h.removeFromLeft (34).reduced (0, 6));
     h.removeFromLeft (4);
-    const int rightSide = 104 + (proc.isStandaloneApp() ? 94 : 0) + 10 + 14 + 160;
+    const int rightSide = 104 + 94 + 10 + 14 + 160;
     const int besideBox = 4 + 34 + (editMode() ? 10 + 90 : 0);
     sampleBox.setBounds (h.removeFromLeft (juce::jlimit (200, 400, h.getWidth() - rightSide - besideBox)));
     h.removeFromLeft (4);
@@ -558,7 +554,7 @@ void SliceLabEditor::setViewMode (int mode)
     digPage.setVisible (showingDig);
     exportButton.setVisible (! showingDig);
     master.setVisible (! showingDig);
-    tempo.setVisible (! showingDig && proc.isStandaloneApp());
+    tempo.setVisible (! showingDig);
     if (showingDig) digPage.open();
     const bool ed = editMode(), tr = tracksMode(), sm = samplerMode(), bm = bassMode(), dm = drumMode(), qm = seqMode(), gm = gridMode();
     // the Grid page plays the song; the Drums and Sequencer pages play the pattern you're editing
@@ -884,6 +880,25 @@ void SliceLabEditor::startToolbarTake (seq::RecordingSource source)
         juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Record pattern", error);
 }
 
+void SliceLabEditor::refreshTempoField()
+{
+    // While Live plays, its tempo is in charge: the field shows it, greyed out. Stopped, it's
+    // SliceLab's own tempo (which follows Live's until you set it).
+    const bool live = proc.isLivePlaying();
+    if (tempo.isEnabled() == live) tempo.setEnabled (! live);
+    const double shown = live ? proc.getHostBpm() : proc.getOwnTempo();
+    if (! tempo.isDragging() && std::abs (tempo.getValue() - shown) > 1e-6) tempo.setValue (shown);
+    const juce::String tip = proc.isStandaloneApp()
+        ? "Tempo in BPM, for the sequencer, the Grid, the bass and the click"
+        : live ? "Following Live's tempo while Live plays. Stop Live to set SliceLab's own tempo."
+        : proc.isOwnTempoChosen()
+            ? "SliceLab's tempo while Live is stopped: the sequencer, the Grid, the bass, the count-in and the click. "
+              "Live's tempo takes over while Live plays."
+            : "Following Live's tempo. Set a tempo here to record or play at another one while Live is stopped; "
+              "Live's tempo takes over while Live plays.";
+    if (tempo.getTooltip() != tip) tempo.setTooltip (tip);
+}
+
 void SliceLabEditor::showQuantizeMenu()
 {
     juce::PopupMenu menu;
@@ -1105,8 +1120,7 @@ void SliceLabEditor::timerCallback()
         lastCrateCheck = now;
         receiveCrateSample (false);
     }
-    if (proc.isStandaloneApp() && ! tempo.isDragging() && std::abs (tempo.getValue() - proc.getOwnTempo()) > 1e-6)
-        tempo.setValue (proc.getOwnTempo());   // a loaded set's tempo
+    refreshTempoField();
     {
         // the Export button turns red while stems are being recorded from Live
         const bool rec = proc.stemRecording != nullptr;
