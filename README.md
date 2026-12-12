@@ -280,8 +280,11 @@ A step sequencer runs across the whole plugin: it plays the drums, and also **ch
   the voices shows what it is based on ("Working pattern · based on Pattern 3", or "not saved yet"). The strip's own
   **Play** loops it on its own, always with the knobs as they are now, so every step and knob change is heard
   straight away. Click the strip to **load** a saved drum pattern into it (this also sets the knobs it was saved
-  with) or to clear all steps. Leaving the Drums page stops it, and the top Play (the Grid) and the working pattern
-  never play at once.
+  with) or to clear all steps. Leaving the Drums page stops it.
+- While the **Grid** plays (top Play), the working pattern plays along with it in place of the Grid's Drums row,
+  so you hear new steps against your arranged samples and bass, and its playhead moves. With the Grid's **Loop** on,
+  the working pattern is as long as the loop and the step pages show all of it (a 4-bar loop shows steps 1-64).
+  A shorter beat is repeated to fill the loop, so it sounds the same.
 - The top **Rec** on Drums saves the working pattern as a **new pattern** in the next free slot, with the drum model
   and every voice knob (hi-hat Decay, Tune, Tone where available, and Level). Nothing starts or stops, and the working
   pattern stays as it is. Keep changing it and press Rec again to save the next version as another pattern.
@@ -338,33 +341,36 @@ up as soon as a pattern has steps for that instrument.
   stop), **Delete** (or the Delete key) and **Zoom − / +**. ⌘C and ⌘V work too.
 - The banner's **Play** and **Stop** run the Grid arrangement from every page. The Drums page has its own Play for
   the working pattern, and the Sequencer page its own pattern audition.
-- To mix in Live, **EXPORT → Pattern: Song** renders the whole song with one stem per instrument (see below).
+- To mix in Live, **EXPORT** renders each Grid track as its own audio file (see below).
 
-## Export stems (audio files for Live)
-**EXPORT** (top right, on every page) writes every sound as its own **WAV** file, to drop onto audio tracks in
-Live. MIDI works as before; this is extra.
+## Export (audio files for Live)
+**EXPORT** (top right, on every page) opens **Export Grid tracks**. MIDI works as before; this is extra.
 
-- **Render pattern** renders a sequencer pattern offline in a few seconds, on a copy of SliceLab, so Live doesn't
-  play and nothing you hear changes. Choose the **Pattern**, **Bars** (1-64; a shorter pattern repeats to fill
-  them) and **Tempo** (starts at Live's). **Song** (first in the Pattern list) renders the whole song from the
-  Grid page instead: every file starts on bar 1 and is the same length, so they line up in Live.
-- **Record from Live** records each sound while Live plays: click **Arm**, press play in Live, and it stops when
-  Live stops (or click **Stop**). This catches everything Live's MIDI plays too, like the **bass**. The files are
-  padded back to the bar line, so they start on a bar; the folder says which one ("Recording from bar 9").
-  It keeps going with SliceLab's window closed, and the Export button shows **REC...** while it runs.
-- **Stems**: **one Drums stem** by default, with an option to export each drum voice on its own (Kick, Snare ...); the chops of the program on
-  screen; each track; the bass. Untick any you don't want. Stems that make no sound aren't written. **Also export
-  the full mix** adds "00 Full mix.wav".
-- **Ends** (Render pattern): **Loop-ready** files are exactly the bars long, and what rings past the end (a hat,
-  a long chop) is mixed back onto the start, so they loop in Live without a gap or a click. **With tail** lets the
-  sounds ring out past the last bar instead.
+- The list is the **tracks on the Grid** that have blocks, with a picture of each track's arrangement. Each ticked
+  track becomes **one WAV file** that plays its patterns in order, exactly as arranged: one Drums file, one file
+  for the sample chops, one Bass file, and one for every other track. Empty bars are silence. Every file starts
+  at the first bar and is the same length, so they line up when you drop them in Live.
+- Tracks muted on the Grid start unticked (tick one to export it anyway). **Select all / Select none** tick or
+  untick them all. On the Drums row, **One file per voice** writes Kick, Snare ... as separate files instead.
+- **Length**: the **whole arrangement** (bar 1 to the end of the last block) or just the **Grid loop**.
+  **Tempo** starts at Live's. **Last notes**: **Ring out** lets them ring past the end, **Cut at the end** stops
+  every file exactly at the last bar, and **Loop-ready** makes the files exactly the bars with what rings past the
+  end already sounding at the start, so they loop in Live without a gap.
+- Rendering runs offline in a few seconds, on a copy of SliceLab, so Live doesn't play and nothing you hear changes.
+- **More** has the two other ways to export:
+  - **Export one pattern**: renders one pattern for a number of **Bars** (a shorter pattern repeats to fill them),
+    one file per sound. **Ends**: **Loop-ready** or **With tail**. **Also export the full mix** adds "00 Full mix.wav".
+  - **Record from Live**: records each sound while Live plays: click **Arm**, press play in Live, and it stops when
+    Live stops (or click **Stop**). This catches everything Live's MIDI plays too. The files are padded back to
+    the bar line, so they start on a bar; the folder says which one ("Recording from bar 9"). It keeps going with
+    SliceLab's window closed, and the Export button shows **REC...** while it runs.
 - **Quality**: stems come from the same engine you hear, after the Master volume, so they add up to the mix
   sample for sample. **32-bit float** (the default) keeps exactly what SliceLab makes and can't clip; **24-bit**
   files are smaller (it warns if anything went over 0 dB). **Sample rate** defaults to **Same as Live**, so Live
   plays the files with no conversion; 44.1, 48, 88.2 and 96 kHz are there too. Record from Live always uses
   Live's rate. Drum voice stems each get their own copy of the drum FX bus, so a voice sounds as in the mix.
-- Each export makes its own folder (in Music/SliceLab Stems unless you pick another with **Folder**), with the
-  files numbered in list order. When it's done, drag **Drag stems into Live** onto Live and **hold ⌘ as you
+- Each export makes its own folder (in Music/SliceLab Exports unless you pick another with **Folder**), with the
+  files numbered. Sounds that make no sound aren't written. When it's done, drag **Drag the files into Live** onto Live and **hold ⌘ as you
   drop** so each file gets its own audio track (without ⌘, Live stacks them on one track), or click
   **Show in Finder**.
 

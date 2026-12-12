@@ -191,6 +191,8 @@ public:
     void clearDrumWork();
     /** The editor: on while the Drums page is open. */
     void setDrumWorkMode (bool on);
+    /** Makes the working pattern as long as the Grid loop (when Loop is on). */
+    void matchDrumWorkToGridLoop();
     /** Delete take: ends a take in progress and clears the pattern of the last take (and its Grid
         blocks), staying on it so the next Rec reuses the slot. Returns the pattern, or -1 if none. */
     int deleteLastTake();

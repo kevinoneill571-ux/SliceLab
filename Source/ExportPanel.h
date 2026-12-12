@@ -4,8 +4,12 @@
 #include "Widgets.h"
 #include "Theme.h"
 
-/** The Export panel: renders the pattern, or records from Live, as one WAV per sound (stems).
-    Opens over the whole window from the header's Export button. */
+/** The Export panel. Opens over the whole window from the header's Export button.
+
+    Its main page lists the Grid's tracks: each one ticked becomes one WAV file that plays its
+    patterns in order, exactly as arranged, all starting at bar 1 so they line up in Live.
+    "More" holds the two other ways to export: one pattern on its own, and recording each sound
+    while Live plays. */
 class ExportPanel : public juce::Component,
                     private juce::Timer
 {
@@ -21,7 +25,27 @@ public:
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override {}   // clicks don't fall through to the page
 
+    enum View { gridView = 0, patternView, liveView };
+    void setView (int);
+    int getView() const noexcept { return view; }
+
 private:
+    /** One Grid track: tick, name, a picture of its blocks, and how long its file is. */
+    struct GridRow : public juce::Component
+    {
+        GridRow (ExportPanel&, int row);
+        void resized() override;
+        void paint (juce::Graphics&) override;
+        ExportPanel& owner;
+        int row;
+        juce::String name, source, key;
+        juce::Colour colour;
+        bool muted = false;
+        juce::ToggleButton tick;
+        std::unique_ptr<juce::ToggleButton> split;   // the Drums row: one file per drum voice
+    };
+
+    /** A sound in the pattern and Record-from-Live lists. */
     struct StemRow : public juce::Component
     {
         StemRow (int stem, const juce::String& name, const juce::String& note, bool available);
@@ -43,10 +67,9 @@ private:
     };
 
     void timerCallback() override;
-    bool recordMode() const { return mode.getSelected() == 1; }
-    bool songChosen() const { return juce::roundToInt (pattern.getValue()) == 0; }
+    bool recordMode() const { return view == liveView; }
     void rebuildList();
-    void updateModeControls();
+    void updateControls();
     void setDefaultBars();
     void savePrefs();
     void go();
@@ -57,26 +80,40 @@ private:
     juce::File chosenFolder() const;
     void chooseFolder();
     juce::String rateName (int index) const;
+    void showMoreMenu();
+    void selectAll (bool on);
+    int tickedRows() const;
+    juce::Range<int> exportBars() const;   // start bar and end bar (exclusive) of a Grid export
 
     SliceLabProcessor& proc;
-    juce::Rectangle<int> box, titleArea, listTitleArea, bottomArea;
+    int view = gridView;
+    juce::Rectangle<int> box, titleArea, blurbArea, rulerArea, bottomArea;
     juce::TextButton close { juce::String::fromUTF8 ("\xe2\x9c\x95") };
-    SegmentedControl mode { { "Render pattern", "Record from Live" } };
-    juce::Label blurb;
+    juce::TextButton back { juce::String::fromUTF8 ("\xe2\x97\x80  Grid tracks") };
+    juce::TextButton more { juce::String::fromUTF8 ("More  \xe2\x96\xbe") };
+    juce::TextButton allButton { "Select all" }, noneButton { "Select none" };
+    juce::String blurb;
+    DataField length { "Length" }, gridEnds { "Last notes" };
     DataField pattern { "Pattern" }, bars { "Bars" }, tempo { "Tempo" }, ends { "Ends" }, drums { "Drums" };
-    DataField format { "Format" }, rate { "Sample rate" }, depth { "Bit depth" };
+    DataField rate { "Sample rate" }, depth { "Bit depth" };
     juce::Viewport listView;
     juce::Component listContent;
+    std::vector<std::unique_ptr<GridRow>> gridRows;
     std::vector<std::unique_ptr<StemRow>> rows;
     juce::Label emptyNote;
     juce::ToggleButton mixToggle { "Also export the full mix" };
-    juce::TextButton folderButton, goButton { "Render" }, reveal { "Show in Finder" };
+    juce::TextButton folderButton, goButton { "Export" }, reveal { "Show in Finder" };
     DragFiles dragFiles;
     juce::Label status;
 
+    std::map<juce::String, bool> rowTicks;   // the Grid tracks you ticked or unticked, by instrument
+    bool drumsSplit = false;
+    int rightWidth = 80;   // the Grid rows' right column: bar count (and the Drums split toggle)
     std::array<bool, SliceLabProcessor::numStems> skip {};
     std::unique_ptr<stems::RenderJob> job;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::Array<juce::File> lastFiles;
     int lastResults = 0;
+
+    friend struct ExportPanelTest;
 };

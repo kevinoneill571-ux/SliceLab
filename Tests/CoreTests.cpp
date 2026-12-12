@@ -16,6 +16,7 @@
 #include "../Source/BassView.h"
 #include "../Source/BassPresets.h"
 #include "../Source/StemExport.h"
+#include "../Source/ExportPanel.h"
 #include "../Source/DrumView.h"
 #include <cmath>
 #include <algorithm>
@@ -1347,6 +1348,61 @@ int main()
             older.fromTree (old, [] (int) { return -1; });
             CHECK (older.drumWork.lanes[1 + DrumSynth::closedHat].steps[3].on && older.drumWorkFrom.load() == older.current.load()
                    && ! older.drumWork.drumKit, "an older set's working pattern starts from the drums of the pattern that was open");
+        }
+
+        std::cout << "Working pattern with the Grid\n";
+        {
+            SliceLabProcessor p;
+            p.setPlayConfigDetails (0, 2, SR, 512);
+            p.prepareToPlay (SR, 512);
+            auto& sq = p.getSequencerUnlocked();
+            p.editSequencer ([] (seq::Sequencer& s)
+            {
+                // a 4-bar Grid loop: a chop pattern, and an old drum pattern on the Drums row
+                seq::Lane chop;
+                chop.kind = seq::LaneKind::chop;
+                chop.steps[0].on = true;
+                s.patterns[0].lanes.push_back (chop);
+                s.patterns[1].lanes[1 + DrumSynth::snare].steps[0].on = true;
+            }, false);
+            p.editSequencer ([] (seq::Sequencer& s)
+            {
+                for (auto& row : s.song.rows)
+                {
+                    if (row.kind == seq::RowKind::chops) row.blocks.push_back ({ 0, 0, 4 });
+                    if (row.kind == seq::RowKind::drums) row.blocks.push_back ({ 1, 0, 4 });
+                }
+                s.song.loop = true;
+                s.song.loopStart = 0;
+                s.song.loopEnd = 3;
+                // a 1-bar working beat: kick on 1 and 9
+                s.drumWork.lanes[1].steps[0].on = true;
+                s.drumWork.lanes[1].steps[8].on = true;
+            }, false);
+            p.setDrumWorkMode (true);
+            CHECK (sq.drumWork.length == 64 && sq.drumWork.lanes[1].steps[48].on && sq.drumWork.lanes[1].steps[56].on
+                   && ! sq.drumWork.lanes[1].steps[4].on,
+                   "on the Drums page the working pattern is as long as the 4-bar Grid loop, its 1-bar beat repeated");
+
+            sq.playFromToolbar (seq::Sequencer::toolbarGrid);
+            std::array<seq::Event, 64> events {};
+            const int n = sq.process (512, SR, 120, false, 0, events.data(), 64);
+            bool kick = false, chop = false, oldSnare = false;
+
+            for (int i = 0; i < n; ++i)
+            {
+                kick = kick || (events[(size_t) i].pattern == sq.drumWorkIndex());
+                chop = chop || events[(size_t) i].pattern == 0;
+                oldSnare = oldSnare || events[(size_t) i].pattern == 1;
+            }
+            CHECK (kick && chop && ! oldSnare,
+                   "with the Grid playing, the working pattern plays along in place of the Grid's Drums row");
+            CHECK (sq.getStep() >= 0, "the working pattern's playhead moves with the Grid");
+            p.setDrumWorkMode (false);
+            const int m = sq.process (512, SR, 120, false, 0, events.data(), 64);
+            bool workAfter = false;
+            for (int i = 0; i < m; ++i) workAfter = workAfter || events[(size_t) i].pattern == sq.drumWorkIndex();
+            CHECK (sq.isRunning() && ! workAfter, "leaving the Drums page puts the Grid's own Drums row back");
         }
 
         std::cout << "Saved drum pattern settings\n";
@@ -3900,6 +3956,39 @@ int main()
             ed.reset (sp.createEditor());
             ed->setSize (1100, 880);
             snap ("_grid");
+            for (auto* c : ed->getChildren())
+                if (auto* b = dynamic_cast<juce::TextButton*> (c); b != nullptr && b->getButtonText() == "Export" && b->onClick)
+                    b->onClick();
+            snap ("_export_grid");
+            ed->setSize (1000, 800);
+            snap ("_export_grid_small");
+            for (auto* c : ed->getChildren())
+                if (auto* panel = dynamic_cast<ExportPanel*> (c))
+                {
+                    CHECK (panel->getView() == ExportPanel::gridView, "Export opens on the Grid tracks");
+                    std::vector<juce::ToggleButton*> ticks;
+                    juce::TextButton* goButton = nullptr;
+                    const auto find = [&] (auto&& self, juce::Component& comp) -> void
+                    {
+                        for (auto* ch : comp.getChildren())
+                        {
+                            if (auto* t = dynamic_cast<juce::ToggleButton*> (ch); t && t->getTooltip() == "Export this track as one WAV file") ticks.push_back (t);
+                            if (auto* b = dynamic_cast<juce::TextButton*> (ch); b && b->getButtonText().startsWith ("Export ")) goButton = b;
+                            self (self, *ch);
+                        }
+                    };
+                    find (find, *panel);
+                    CHECK (ticks.size() == 3 && goButton != nullptr && goButton->getButtonText() == "Export 3 tracks",
+                           "it lists the Grid's three tracks, all ticked (" + std::to_string (ticks.size()) + ")");
+                    if (ticks.size() == 3 && goButton != nullptr)
+                    {
+                        ticks[2]->setToggleState (false, juce::dontSendNotification);
+                        ticks[2]->onClick();
+                        CHECK (goButton->getButtonText() == "Export 2 tracks", "unticking a track updates the Export button");
+                    }
+                    panel->setVisible (false);
+                }
+            ed->setSize (1100, 880);
         }
 
         // the Grid page's song: each row plays only its own instrument's lanes of a pattern
@@ -4504,7 +4593,7 @@ int main()
             ss.folder = tmp;
             auto songCopy = sp.createRenderCopy();
             const auto rs = stems::renderPattern (*songCopy, ss, nm);
-            CHECK (rs.error.isEmpty() && rs.files.size() == 3 && rs.folder.getFileName() == "Song - 4 bars - 120 BPM",
+            CHECK (rs.error.isEmpty() && rs.files.size() == 3 && rs.folder.getFileName() == "Grid - 4 bars - 120 BPM",
                    "renders the song: drums, chops and the mix (" + std::to_string (rs.files.size()) + " files in "
                      + rs.folder.getFileName().toStdString() + ") " + rs.error.toStdString());
             if (! byName (rs.files, "Drums").existsAsFile() || ! byName (rs.files, "Keys").existsAsFile()) { CHECK (false, "song files missing"); }
@@ -4521,6 +4610,61 @@ int main()
                    "the drums are quiet in bar 3 and play again in bar 4");
             }
             CHECK (! sp.getSequencer().song.loop && sp.getSequencer().playsSong(), "rendering doesn't change the set");
+
+            // Grid tracks: only the ticked rows (even a muted one), a range of bars, and how the files end
+            sp.editSequencer ([] (seq::Sequencer& s)
+            {
+                for (auto& r : s.song.rows) if (r.kind == seq::RowKind::chops) r.mute = true;
+            });
+            int chopsRow = -1, drumsRow = -1;
+            for (int i = 0; i < (int) sp.getSequencer().song.rows.size(); ++i)
+            {
+                if (sp.getSequencer().song.rows[(size_t) i].kind == seq::RowKind::chops) chopsRow = i;
+                if (sp.getSequencer().song.rows[(size_t) i].kind == seq::RowKind::drums) drumsRow = i;
+            }
+            auto gridSettings = [&] (std::vector<int> chosen, int start, int barsN, int endsMode)
+            {
+                stems::Settings g;
+                g.song = true;
+                g.bpm = 120.0;
+                g.sampleRate = 48000.0;
+                g.drumsPerVoice = false;
+                g.folder = tmp;
+                g.songRows = chosen;
+                g.songStartBar = start;
+                g.songBars = barsN;
+                g.songEnds = endsMode;
+                g.skip.fill (true);
+                for (int row : chosen) for (int k : stems::rowStems (sp, row, false)) g.skip[(size_t) k] = false;
+                return g;
+            };
+            {
+                auto c = sp.createRenderCopy();
+                const auto res = stems::renderPattern (*c, gridSettings ({ chopsRow }, 0, 0, stems::Settings::endsRingOut), nm);
+                CHECK (res.files.size() == 1 && byName (res.files, "Keys").existsAsFile(),
+                       "a ticked track renders even when it's muted on the Grid, and only the ticked ones ("
+                         + std::to_string (res.files.size()) + " files) " + res.error.toStdString());
+            }
+            {
+                auto c = sp.createRenderCopy();
+                const auto res = stems::renderPattern (*c, gridSettings ({ drumsRow, chopsRow }, 1, 3, stems::Settings::endsCut), nm);
+                const int barS = 96000;
+                const auto d = res.files.size() == 2 ? readWav (byName (res.files, "Drums")) : juce::AudioBuffer<float>();
+                const auto k = res.files.size() == 2 ? readWav (byName (res.files, "Keys")) : juce::AudioBuffer<float>();
+                CHECK (res.files.size() == 2 && d.getNumSamples() == 3 * barS && k.getNumSamples() == 3 * barS
+                       && res.folder.getFileName() == "Grid bars 2-4 - 120 BPM",
+                       "bars 2-4, cut at the end: every file is exactly 3 bars (" + std::to_string (d.getNumSamples()) + ", "
+                         + res.folder.getFileName().toStdString() + ")");
+                if (k.getNumSamples() > 0)
+                    CHECK (std::abs (firstAbove (k, 1.0e-3f) - 12000) < 30, "the files start at the first exported bar (the chops in bar 2)");
+            }
+            {
+                auto c = sp.createRenderCopy();
+                const auto res = stems::renderPattern (*c, gridSettings ({ drumsRow }, 3, 1, stems::Settings::endsLoopReady), nm);
+                const auto d = res.files.size() == 1 ? readWav (res.files[0]) : juce::AudioBuffer<float>();
+                CHECK (d.getNumSamples() == 96000 && d.getMagnitude (0, 0, 2000) > 0.01f,
+                       "loop-ready: exactly the bars, starting on the beat (" + std::to_string (d.getNumSamples()) + ")");
+            }
         }
         tmp.deleteRecursively();
     }

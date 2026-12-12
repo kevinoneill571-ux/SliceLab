@@ -181,7 +181,7 @@ GridView::GridView (SliceLabProcessor& p) : proc (p), comboLook (std::make_uniqu
 
 GridView::~GridView() { hscroll.removeListener (this); }
 
-GridView::RowInfo GridView::infoFor (int row) const
+GridView::RowInfo GridView::infoFor (const SliceLabProcessor& proc, int row)
 {
     RowInfo i;
     i.colour = rowColours[(size_t) (juce::jmax (0, row) % (int) std::size (rowColours))];

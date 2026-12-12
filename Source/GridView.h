@@ -27,9 +27,12 @@ public:
     // for tests
     int numRows() const noexcept { return (int) rows.size(); }
 
-private:
     struct RowInfo { juce::String name, source; juce::Colour colour; };
-    RowInfo infoFor (int row) const;
+    /** A Grid row's name, source and colour, as the Grid shows them (the Export panel uses them too). */
+    static RowInfo infoFor (const SliceLabProcessor&, int row);
+
+private:
+    RowInfo infoFor (int row) const { return infoFor (proc, row); }
     /** Patterns with steps for this row's instrument. */
     std::vector<int> patternsFor (int row) const;
 
