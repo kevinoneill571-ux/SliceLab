@@ -26,6 +26,34 @@ juce_add_plugin(SliceLab
     MICROPHONE_PERMISSION_TEXT "SliceLab records from your audio interface's inputs on the Sampler page."
     PRODUCT_NAME "SliceLab")
 
+# Dig: Crate-Digger's web page (external/crate-digger, a pinned git submodule) and
+# SliceLab's own additions to it, built into the plugin. See Source/DigPage.h.
+set(CRATE_DIGGER_DIR ${CMAKE_CURRENT_SOURCE_DIR}/external/crate-digger)
+if(NOT EXISTS ${CRATE_DIGGER_DIR}/index.html)
+    message(FATAL_ERROR "Crate-Digger is missing. Run: git submodule update --init --recursive")
+endif()
+juce_add_binary_data(SliceLabDigAssets
+    HEADER_NAME DigAssets.h
+    NAMESPACE DigAssets
+    SOURCES
+        ${CRATE_DIGGER_DIR}/index.html
+        ${CRATE_DIGGER_DIR}/style.css
+        ${CRATE_DIGGER_DIR}/img/logo.svg
+        ${CRATE_DIGGER_DIR}/js/citizen-dj-index.js
+        ${CRATE_DIGGER_DIR}/js/packs-index.js
+        ${CRATE_DIGGER_DIR}/js/sources.js
+        ${CRATE_DIGGER_DIR}/js/zip.js
+        ${CRATE_DIGGER_DIR}/js/waveform.js
+        ${CRATE_DIGGER_DIR}/js/analysis.js
+        ${CRATE_DIGGER_DIR}/js/export.js
+        ${CRATE_DIGGER_DIR}/js/stems.js
+        ${CRATE_DIGGER_DIR}/js/local.js
+        ${CRATE_DIGGER_DIR}/js/folders.js
+        ${CRATE_DIGGER_DIR}/js/community.js
+        ${CRATE_DIGGER_DIR}/js/app.js
+        Source/Dig/slicelab-pre.js
+        Source/Dig/slicelab-post.js)
+
 set(SLICELAB_CORE_SOURCES
     Source/SampleModel.cpp
     Source/Chopper.cpp
@@ -63,10 +91,12 @@ target_compile_definitions(SliceLab PUBLIC
     JUCE_WEB_BROWSER=1
     JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0
-    JUCE_DISPLAY_SPLASH_SCREEN=0)
+    JUCE_DISPLAY_SPLASH_SCREEN=0
+    SLICELAB_VERSION="${PROJECT_VERSION}")
 
 target_link_libraries(SliceLab
     PRIVATE
+        SliceLabDigAssets
         juce::juce_audio_utils
         juce::juce_dsp
     PUBLIC
@@ -77,15 +107,15 @@ target_link_libraries(SliceLab
 # Headless tests for the chop / process engine and the processor
 juce_add_console_app(SliceLabTests PRODUCT_NAME "SliceLabTests")
 target_sources(SliceLabTests PRIVATE ${SLICELAB_ALL_SOURCES} Source/Calibration.cpp Tests/CoreTests.cpp)
-target_compile_definitions(SliceLabTests PRIVATE JUCE_WEB_BROWSER=1 JUCE_USE_CURL=0 JucePlugin_Name="SliceLab")
+target_compile_definitions(SliceLabTests PRIVATE JUCE_WEB_BROWSER=1 JUCE_USE_CURL=0 JucePlugin_Name="SliceLab" SLICELAB_VERSION="${PROJECT_VERSION}")
 target_link_libraries(SliceLabTests
-    PRIVATE juce::juce_audio_utils juce::juce_dsp
+    PRIVATE SliceLabDigAssets juce::juce_audio_utils juce::juce_dsp
     PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 
 # Checks the Analog drums against recordings of real hardware (see Source/Calibration.h)
 juce_add_console_app(SliceLabCalibrate PRODUCT_NAME "SliceLabCalibrate")
 target_sources(SliceLabCalibrate PRIVATE ${SLICELAB_ALL_SOURCES} Source/Calibration.cpp Tools/CalibrateMain.cpp)
-target_compile_definitions(SliceLabCalibrate PRIVATE JUCE_WEB_BROWSER=1 JUCE_USE_CURL=0 JucePlugin_Name="SliceLab")
+target_compile_definitions(SliceLabCalibrate PRIVATE JUCE_WEB_BROWSER=1 JUCE_USE_CURL=0 JucePlugin_Name="SliceLab" SLICELAB_VERSION="${PROJECT_VERSION}")
 target_link_libraries(SliceLabCalibrate
-    PRIVATE juce::juce_audio_utils juce::juce_dsp
+    PRIVATE SliceLabDigAssets juce::juce_audio_utils juce::juce_dsp
     PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)

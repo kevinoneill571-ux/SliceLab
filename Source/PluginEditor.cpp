@@ -14,7 +14,7 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
     viewSwitch.onChange = [this] (int b) { setViewMode (pageOfButton[juce::jlimit (0, numPageButtons - 1, b)]); };
     addAndMakeVisible (viewSwitch);
     addChildComponent (digPage);
-    digPage.onSample = [this] (const juce::File& folder) { loadDigSample (folder); };
+    digPage.onSample = [this] (const juce::File& folder) { return loadDigSample (folder); };
 
     sampleBox.onClick = [this] { if (tracksMode()) showTrackMenu(); else openFileChooser(); };
     addAndMakeVisible (sampleBox);
@@ -1266,20 +1266,21 @@ void SliceLabEditor::chopToPads()
     refreshAll();
 }
 
-void SliceLabEditor::loadDigSample (const juce::File& folder)
+juce::String SliceLabEditor::loadDigSample (const juce::File& folder)
 {
     const SliceLabProcessor::HistoryEdit history (proc);
     juce::String error;
     if (! proc.importCrateSample (folder, error))
     {
         setStatus (error, true);
-        return;
+        return error;
     }
 
     setViewMode (0);
     programChanged();
     chopToPads();
     setStatus ("Added to Library");
+    return {};
 }
 
 void SliceLabEditor::receiveCrateSample (bool armIfEmpty)

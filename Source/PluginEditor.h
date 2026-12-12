@@ -57,7 +57,7 @@ private:
     void openFileChooser();
     void showCrateDiggerMenu();
     void receiveCrateSample (bool armIfEmpty);
-    void loadDigSample (const juce::File&);
+    juce::String loadDigSample (const juce::File&);
     void chopToPads();
     void showTab (Tab);
     void setStatus (const juce::String&, bool isError = false);

@@ -18,6 +18,7 @@
 #include "../Source/StemExport.h"
 #include "../Source/ExportPanel.h"
 #include "../Source/DrumView.h"
+#include "../Source/DigPage.h"
 #include <cmath>
 #include <algorithm>
 #include <iostream>
@@ -131,6 +132,58 @@ int main()
 
         const auto fewer = detectTransients (loop, SR, 50.0f, 300.0f);
         CHECK (fewer.size() < found.size(), "longer min-slice gives fewer slices (" + std::to_string (fewer.size()) + ")");
+    }
+
+    std::cout << "Dig page\n";
+    {
+        const auto index = DigPage::resource ("/");
+        const auto html = index ? juce::String::fromUTF8 ((const char*) index->data.data(), (int) index->data.size()) : juce::String();
+        CHECK (index && index->mimeType == "text/html" && html.contains ("Crate-Digger"), "the Dig page is built in");
+        const auto pre = html.indexOf ("slicelab-pre.js"), sources = html.indexOf ("js/sources.js"),
+                   post = html.indexOf ("slicelab-post.js"), app = html.indexOf ("js/app.js");
+        CHECK (pre >= 0 && pre < sources && sources < post && post < app,
+               "SliceLab's scripts load first and just before the app");
+        CHECK (DigPage::resource ("/js/app.js").has_value() && DigPage::resource ("/js/app.js")->mimeType == "text/javascript"
+               && DigPage::resource ("/style.css").has_value() && DigPage::resource ("/img/logo.svg").has_value()
+               && DigPage::resource ("/slicelab-post.js").has_value(), "every page file is served");
+        CHECK (! DigPage::resource ("/plugin/plugin-helper.js").has_value() && ! DigPage::resource ("/../CMakeLists.txt").has_value(),
+               "nothing else is served");
+        CHECK (DigPage::userAgent().startsWith ("SliceLab/"), "Dig says it is SliceLab");
+
+        DigPage dig;
+        juce::File received;
+        juce::String receivedJson;
+        juce::int64 receivedBytes = 0;
+        dig.onSample = [&] (const juce::File& folder)
+        {
+            received = folder;
+            receivedJson = folder.getChildFile ("sample.json").loadFileAsString();
+            receivedBytes = folder.getChildFile ("sample.wav").getSize();
+            return juce::String();
+        };
+        juce::MemoryBlock wav;
+        {
+            juce::AudioBuffer<float> tone (2, 4800);
+            for (int i = 0; i < tone.getNumSamples(); ++i)
+                tone.setSample (0, i, 0.5f * std::sin (0.05f * (float) i)), tone.setSample (1, i, tone.getSample (0, i));
+            auto out = std::unique_ptr<juce::OutputStream> (new juce::MemoryOutputStream (wav, true));
+            auto writer = juce::WavAudioFormat().createWriterFor (out, juce::AudioFormatWriterOptions{}
+                .withSampleRate (48000).withNumChannels (2).withBitsPerSample (24));
+            writer->writeFromAudioSampleBuffer (tone, 0, tone.getNumSamples());
+        }
+        const auto b64 = juce::Base64::toBase64 (wav.getData(), wav.getSize());
+        const auto ok = dig.receiveSample (R"({"version":1,"title":"Tone","credit":"Credit: Courtesy NASA.","bpm":0,"key":""})", b64);
+        CHECK ((bool) ok.getProperty ("ok", false) && receivedBytes == (juce::int64) wav.getSize()
+               && receivedJson.contains ("Courtesy NASA"), "Send to Edit hands SliceLab the WAV and its details");
+        CHECK (! received.exists(), "the transfer folder is removed afterwards");
+        const auto notWav = dig.receiveSample (R"({"version":1,"title":"x"})", juce::Base64::toBase64 ("hello", 5));
+        CHECK (! (bool) notWav.getProperty ("ok", true) && notWav.getProperty ("says", {}).toString().isNotEmpty(),
+               "anything that isn't a WAV is refused with a reason");
+        const auto badJson = dig.receiveSample ("{", b64);
+        CHECK (! (bool) badJson.getProperty ("ok", true), "broken details are refused");
+        dig.onSample = [] (const juce::File&) { return juce::String ("The program library is full."); };
+        const auto full = dig.receiveSample (R"({"version":1,"title":"Tone"})", b64);
+        CHECK (full.getProperty ("says", {}).toString() == "The program library is full.", "SliceLab's reason reaches the page");
     }
 
     std::cout << "Crate-Digger import\n";
@@ -573,7 +626,7 @@ int main()
                        && undoBounds.getY() == redoBounds.getY(), "edit history sits directly below the top navigation");
                 if (navigation != nullptr)
                 {
-                    // Dig uses the same layout but opens an external helper, so keep the layout test local.
+                    // Dig (page 1) opens a web view, which needs a display, so it is left out here.
                     for (const int page : { 0, 3, 4, 5, 6, 7, 8, 2 })
                     {
                         navigation->setSelected (page, true);
