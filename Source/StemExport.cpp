@@ -284,7 +284,7 @@ namespace
                 if (pk > 0.0f && writers[(size_t) k] == nullptr)
                 {
                     // first sound: open its file and catch it up with silence from bar 1
-                    const auto tmp = r.folder.getChildFile ("~stem" + juce::String (k) + ".wav");
+                    const auto tmp = r.folder.getChildFile ("stem" + juce::String (k) + ".part.wav");
                     writers[(size_t) k] = createWavWriter (tmp, sr, s.bitDepth, r.error);
                     if (writers[(size_t) k] == nullptr) return fail (r.error);
                     for (int64_t done = 0; done < pos; done += block)
@@ -310,7 +310,7 @@ namespace
         {
             if (writers[(size_t) k] == nullptr) continue;
             writers[(size_t) k].reset();   // closes the file
-            const auto tmp = r.folder.getChildFile ("~stem" + juce::String (k) + ".wav");
+            const auto tmp = r.folder.getChildFile ("stem" + juce::String (k) + ".part.wav");
             if (peaks[(size_t) k] < silent) { tmp.deleteFile(); continue; }
             if (s.bitDepth == 24 && peaks[(size_t) k] > 1.0f) r.clipped = true;
             const auto file = r.folder.getChildFile (fileNameFor (k == mixIndex ? 0 : ++order, names[(size_t) k]));

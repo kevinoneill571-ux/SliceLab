@@ -4592,7 +4592,11 @@ int main()
             ss.mix = true;
             ss.folder = tmp;
             auto songCopy = sp.createRenderCopy();
+            // Live runs plug-ins from "/", where nothing can be written: temp files must go in the export folder
+            const auto startDir = juce::File::getCurrentWorkingDirectory();
+            juce::File ("/").setAsCurrentWorkingDirectory();
             const auto rs = stems::renderPattern (*songCopy, ss, nm);
+            startDir.setAsCurrentWorkingDirectory();
             CHECK (rs.error.isEmpty() && rs.files.size() == 3 && rs.folder.getFileName() == "Grid - 4 bars - 120 BPM",
                    "renders the song: drums, chops and the mix (" + std::to_string (rs.files.size()) + " files in "
                      + rs.folder.getFileName().toStdString() + ") " + rs.error.toStdString());
