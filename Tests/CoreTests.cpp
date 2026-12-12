@@ -1005,32 +1005,37 @@ int main()
                     const auto playBounds = playButton->getBounds(), stopBounds = stopButton->getBounds();
                     CHECK (playBounds.getY() == undoButton->getY() && stopBounds.getY() == undoButton->getY(),
                            "Play and Stop sit beside Undo in the banner");
+                    // the master Play plays the Grid arrangement from any page, never the selected track
                     playButton->onClick();
                     tp.processBlock (out, midi);
-                    CHECK (tp.getTriggerCount (0, 0) == 0 && tp.getTriggerCount (1, 0) == 1,
-                           "Tracks Play triggers only the selected track");
+                    CHECK (tp.getSequencer().getSongBeat() >= 0.0 && tp.getTriggerCount (0, 0) == 1 && tp.getTriggerCount (1, 0) == 0,
+                           "Play on Tracks plays the Grid arrangement, not the selected track");
                     for (int page : { 4, 5 })
                     {
                         pages->setSelected (page, true);
                         CHECK (playButton->getBounds() == playBounds && stopButton->getBounds() == stopBounds
-                               && stopButton->isEnabled() && tp.getSequencer().toolbarTarget() == second,
-                               "the selected track keeps playing across Bass and Drums");
+                               && stopButton->isEnabled() && tp.getSequencer().toolbarTarget() == seq::Sequencer::toolbarGrid,
+                               "the Grid keeps playing across Bass and Drums");
                     }
                     stopButton->onClick();
                     tp.processBlock (out, midi);
                     CHECK (! tp.getSequencer().isRunning() && out.getMagnitude (300, 212) < 1.0e-6f,
-                           "banner Stop cuts the track's sequenced audio");
+                           "banner Stop cuts the sequenced audio");
+                    pages->setSelected (5, true);
                     playButton->onClick();
                     tp.processBlock (out, midi);
-                    CHECK (tp.getTriggerCount (1, 0) == 2, "Play on Drums still starts the selected track");
+                    CHECK (tp.getSequencer().getSongBeat() >= 0.0 && tp.getTriggerCount (0, 0) == 2 && tp.getTriggerCount (1, 0) == 0,
+                           "Play on Drums plays the Grid arrangement too");
+                    stopButton->onClick();
+                    tp.processBlock (out, midi);
 
                     pages->setSelected (8, true);
                     CHECK (playButton->getBounds() == playBounds && stopButton->getBounds() == stopBounds,
                            "Grid uses the same banner buttons");
                     playButton->onClick();
                     tp.processBlock (out, midi);
-                    CHECK (tp.getSequencer().getSongBeat() >= 0.0 && tp.getTriggerCount (0, 0) == 1
-                           && tp.getTriggerCount (1, 0) == 2,
+                    CHECK (tp.getSequencer().getSongBeat() >= 0.0 && tp.getTriggerCount (0, 0) == 3
+                           && tp.getTriggerCount (1, 0) == 0,
                            "Grid Play emits the arranged pattern without adding the selected track's hits");
                     stopButton->onClick();
                     tp.processBlock (out, midi);
@@ -1120,15 +1125,12 @@ int main()
                         return parts.size() == 1 && parts[0].kind == kind && parts[0].trackUid == uid;
                     };
 
-                    playButton->onClick();
                     juce::MidiBuffer empty;
-                    p.processBlock (io, empty);
-                    const auto before = p.getTriggerCount (1, 0);
+                    CHECK (! playButton->isEnabled(), "with nothing on the Grid, the master Play is off");
                     pages->setSelected (4, true);
                     CHECK (rec->isEnabled(), "Bass has access to banner Rec");
                     rec->onClick();
-                    CHECK (advance (seq::TakeState::recording) && p.getTriggerCount (1, 0) > before,
-                           "the previous track keeps playing during the Bass count-in");
+                    CHECK (advance (seq::TakeState::recording), "the Bass take counts in and records");
                     sendMixedHits();
                     CHECK (onlyPart (seq::RowKind::bass, 0), "the Bass take excludes drums and track input");
                     CHECK (! sq.recordCutoff (80), "a Bass take cannot capture drum cutoff automation");
@@ -1166,9 +1168,10 @@ int main()
             p.setPlayConfigDetails (0, 2, SR, 512);
             p.prepareToPlay (SR, 512);
             p.viewMode = SliceLabProcessor::kDrumPage;
+            p.setDrumWorkMode (true);   // as the editor does on the Drums page
             p.editSequencer ([] (seq::Sequencer& s)
             {
-                auto& source = s.pattern();
+                auto& source = s.pattern();   // the working pattern
                 source.length = 24;
                 source.stepSize = seq::sixteenthTriplet;
                 source.lanes[0].steps[0].on = true;
@@ -1190,14 +1193,15 @@ int main()
                 seq::SongRow row;
                 row.blocks.push_back ({ 2, 0, 1 });
                 s.song.rows.push_back (row);
-                s.lastTake = 3;  // A cleared live take formerly used the free slot.
+                s.lastTake = 0;  // A cleared live take formerly used the free slot.
             }, false);
             auto& sq = p.getSequencerUnlocked();
             auto patternTree = [&sq] (int index)
             {
                 return sq.toTree ([] (int) { return -1; }).getChild (index);
             };
-            const auto sourceBefore = patternTree (0);
+            auto workTree = [&sq] { return sq.toTree ([] (int) { return -1; }).getChildWithName ("DRUM_WORK").getChildWithName ("PATTERN"); };
+            const auto sourceBefore = workTree();
             sq.setInternalPlay (true);
             juce::AudioBuffer<float> output (2, 512);
             juce::MidiBuffer midi;
@@ -1212,41 +1216,137 @@ int main()
             if (rec)
             {
                 rec->onClick();
-                CHECK (sq.current.load() == 0 && sq.isInternalPlay() && sq.isRunning()
-                       && sq.getTakeState() == seq::TakeState::idle && patternTree (0).isEquivalentTo (sourceBefore),
-                       "Drums Rec keeps the source selected, preserves its steps, and lets playback continue");
-                const auto& saved = sq.patterns[3];
+                CHECK (sq.drumWorkMode.load() && sq.isInternalPlay() && sq.isRunning()
+                       && sq.getTakeState() == seq::TakeState::idle && workTree().isEquivalentTo (sourceBefore),
+                       "Drums Rec keeps the working pattern as it was, and it keeps playing");
+                const auto& saved = sq.patterns[0];
                 const auto parts = seq::partsOf (saved);
                 CHECK (parts.size() == 1 && parts.front().kind == seq::RowKind::drums
                        && saved.length == 24 && saved.stepSize == seq::sixteenthTriplet
                        && saved.lanes[0].steps[0].on && saved.cutoff[5] == 140
                        && saved.lanes[1].length == 12 && saved.lanes[1].steps[0] == sq.pattern().lanes[1].steps[0]
                        && saved.lanes[1].hitsAt (0).size() == 1 && sq.patterns[1].lanes[2].steps[31].on
-                       && sq.patternInSong (2),
-                       "the copy keeps drum timing and step edits, skipping occupied and Grid-referenced slots");
+                       && sq.patternInSong (2) && saved.drumKit.has_value() && sq.drumWorkFrom.load() == 0,
+                       "the copy keeps drum timing, step edits and the knobs, in the first free slot");
+                CHECK (! sq.pattern().drumKit.has_value(), "the working pattern keeps playing the knobs as they are");
                 CHECK (sq.lastTake.load() == -1, "a drum copy does not inherit the previous Delete Take target");
-                const auto savedBeforeUndo = patternTree (3);
+                const auto savedBeforeUndo = patternTree (0);
                 p.undo();
-                CHECK (seq::partsOf (sq.patterns[3]).empty() && patternTree (0).isEquivalentTo (sourceBefore),
-                       "Undo removes the drum copy while preserving the source");
+                CHECK (seq::partsOf (sq.patterns[0]).empty() && workTree().isEquivalentTo (sourceBefore),
+                       "Undo removes the drum copy while preserving the working pattern");
                 p.redo();
-                CHECK (patternTree (3).isEquivalentTo (savedBeforeUndo), "Redo restores the drum copy");
+                CHECK (patternTree (0).isEquivalentTo (savedBeforeUndo), "Redo restores the drum copy");
+
+                // Rec again saves the next version as another pattern; the first stays as it was
+                p.editSequencer ([] (seq::Sequencer& s) { s.pattern().lanes[2].steps[8].on = true; }, false);
+                rec->onClick();
+                CHECK (sq.patterns[3].lanes[2].steps[8].on && ! sq.patterns[0].lanes[2].steps[8].on && sq.drumWorkFrom.load() == 3,
+                       "Rec again saves the changed working pattern as a new pattern, leaving the first alone");
             }
 
             juce::String error;
-            p.editSequencer ([] (seq::Sequencer& s)
-            {
-                s.current = 4;
-                s.pattern().lanes[1].steps[0].on = false;
-            }, false);
+            p.clearDrumWork();
             CHECK (p.captureDrumPattern (error) < 0 && error.isNotEmpty(), "capture reports when there are no drum steps");
             p.editSequencer ([] (seq::Sequencer& s)
             {
+                s.drumWork.lanes[1].steps[0].on = true;
                 for (auto& pattern : s.patterns) pattern.lanes[1].steps[0].on = true;
             }, false);
-            const auto fullBefore = patternTree (4);
-            CHECK (p.captureDrumPattern (error) < 0 && patternTree (4).isEquivalentTo (fullBefore),
-                   "a full pattern bank leaves the current beat intact");
+            const auto fullBefore = workTree();
+            CHECK (p.captureDrumPattern (error) < 0 && workTree().isEquivalentTo (fullBefore),
+                   "a full pattern bank leaves the working pattern intact");
+
+            // Load copies a saved pattern into the working pattern and puts the knobs back
+            {
+                auto* level = p.apvts.getParameter ("drum_bd_level");
+                const float keep = level->getValue();
+                p.editSequencer ([] (seq::Sequencer& s)
+                {
+                    s.patterns[5] = seq::Pattern{};
+                    s.patterns[5].lanes = seq::Sequencer::defaultLanes();
+                    s.patterns[5].lanes[3].steps[2].on = true;
+                    s.patterns[5].drumKit = DrumSynth::Kit{};
+                    s.patterns[5].drumKit->voices[DrumSynth::kick].level = 20.0f;
+                }, false);
+                CHECK (p.loadDrumWork (5) && sq.drumWork.lanes[3].steps[2].on && ! sq.drumWork.lanes[1].steps[0].on
+                       && ! sq.drumWork.drumKit && sq.drumWorkFrom.load() == 5
+                       && std::abs (level->convertFrom0to1 (level->getValue()) - 20.0f) < 0.5f,
+                       "Load copies a saved pattern into the working pattern and sets the knobs it was saved with");
+                level->setValueNotifyingHost (keep);
+            }
+        }
+
+        std::cout << "Drums working pattern\n";
+        {
+            SliceLabProcessor p;
+            p.setPlayConfigDetails (0, 2, SR, 512);
+            p.prepareToPlay (SR, 512);
+            auto setKnob = [&p] (const juce::String& id, float value)
+            {
+                if (auto* q = p.apvts.getParameter (id)) q->setValueNotifyingHost (q->convertTo0to1 (value));
+            };
+            setKnob ("drum_hybrid", 0.0f);
+            setKnob ("drum_ch_level", 100.0f);
+            p.setDrumWorkMode (true);
+            p.editSequencer ([] (seq::Sequencer& s)
+            {
+                for (int i = 0; i < 16; ++i) s.pattern().lanes[1 + DrumSynth::closedHat].steps[(size_t) i].on = true;
+            }, false);
+            juce::String error;
+            const int saved = p.captureDrumPattern (error);
+            auto& sq = p.getSequencerUnlocked();
+            CHECK (saved == 0 && ! sq.isRunning() && ! sq.isInternalPlay(), "Rec from a stop saves without starting playback");
+
+            // play the working pattern: the closed hat's Level knob changes what you hear, after Rec too
+            auto loudness = [&]
+            {
+                sq.setInternalPlay (true);
+                double e = 0.0;
+                for (int b = 0; b < 40; ++b)
+                {
+                    juce::AudioBuffer<float> out (2, 512);
+                    juce::MidiBuffer midi;
+                    p.processBlock (out, midi);
+                    e += out.getRMSLevel (0, 0, 512);
+                }
+                sq.setInternalPlay (false);
+                for (int b = 0; b < 40; ++b) { juce::AudioBuffer<float> out (2, 512); juce::MidiBuffer midi; p.processBlock (out, midi); }
+                return e;
+            };
+            const double full = loudness();
+            setKnob ("drum_ch_level", 0.0f);
+            const double off = loudness();
+            setKnob ("drum_ch_level", 50.0f);
+            const double half = loudness();
+            CHECK (full > 0.01 && off < 0.001 * full && half > 0.2 * full && half < 0.8 * full,
+                   "after Rec, the working pattern plays the closed hat's Level as it is now ("
+                   + std::to_string (full) + " / " + std::to_string (half) + " / " + std::to_string (off) + ")");
+            CHECK (sq.patterns[0].drumKit && std::abs (sq.patterns[0].drumKit->voices[DrumSynth::closedHat].level - 100.0f) < 0.01f,
+                   "the saved pattern keeps the Level it was saved with");
+
+            // leaving the Drums page stops the working pattern: nothing plays unless you start it (or the Grid)
+            sq.setInternalPlay (true);
+            p.setDrumWorkMode (false);
+            CHECK (! sq.isInternalPlay() && &sq.pattern() == &sq.patterns[(size_t) sq.current.load()],
+                   "leaving the Drums page stops the working pattern");
+
+            // the working pattern is saved with the set
+            juce::MemoryBlock state;
+            p.getStateInformation (state);
+            SliceLabProcessor reopened;
+            reopened.setStateInformation (state.getData(), (int) state.getSize());
+            const auto& rs = reopened.getSequencer();
+            CHECK (rs.drumWork.lanes[1 + DrumSynth::closedHat].steps[15].on && rs.drumWorkFrom.load() == 0
+                   && ! rs.drumWork.drumKit && seq::partsOf (rs.patterns[0]).size() == 1,
+                   "the working pattern and what it was saved as come back with the set");
+
+            // a set from before the working pattern starts it from the open pattern's drums
+            auto old = sq.toTree ([] (int) { return -1; });
+            old.removeChild (old.getChildWithName ("DRUM_WORK"), nullptr);
+            seq::Sequencer older;
+            older.fromTree (old, [] (int) { return -1; });
+            CHECK (older.drumWork.lanes[1 + DrumSynth::closedHat].steps[3].on && older.drumWorkFrom.load() == older.current.load()
+                   && ! older.drumWork.drumKit, "an older set's working pattern starts from the drums of the pattern that was open");
         }
 
         std::cout << "Saved drum pattern settings\n";
@@ -1266,13 +1366,15 @@ int main()
             setKnob (p, prefix + "decay_amount", 35.0f);
             const juce::String closedDecay = hybrid ? "drumh_ch_decay_amount" : "drum_ch_decay_amount";
             setKnob (p, closedDecay, 63.0f);
+            p.setDrumWorkMode (true);
             p.editSequencer ([] (seq::Sequencer& s) { s.pattern().lanes[1 + DrumSynth::openHat].steps[0].on = true; }, false);
+            p.setDrumWorkMode (false);
             juce::String error;
             const int captured = p.captureDrumPattern (error);
             const std::string name = hybrid ? "Hybrid" : "Analog";
-            CHECK (captured == 1 && p.getSequencer().patterns[1].drumKit.has_value(), name + " capture saves the kit");
-            if (captured != 1 || ! p.getSequencer().patterns[1].drumKit) continue;
-            const auto& savedKit = *p.getSequencer().patterns[1].drumKit;
+            CHECK (captured == 0 && p.getSequencer().patterns[0].drumKit.has_value(), name + " capture saves the kit");
+            if (captured != 0 || ! p.getSequencer().patterns[0].drumKit) continue;
+            const auto& savedKit = *p.getSequencer().patterns[0].drumKit;
             const auto& hat = savedKit.voices[DrumSynth::openHat];
             CHECK (savedKit.hybrid == hybrid && std::abs (hat.level - 71.0f) < .001f
                    && std::abs (hat.tune - 67.0f) < .001f && std::abs (hat.hatDecay - 35.0f) < .001f
@@ -1280,6 +1382,8 @@ int main()
 
             p.editSequencer ([captured] (seq::Sequencer& s)
             {
+                // pattern 2: the same beat with no saved settings (it plays the live knobs)
+                s.patterns[1].lanes[1 + DrumSynth::openHat].steps[0].on = true;
                 for (auto& row : s.song.rows)
                     if (row.kind == seq::RowKind::drums) row.blocks.push_back ({ captured, 0, 1 });
             }, false);
@@ -1307,8 +1411,8 @@ int main()
                 return block;
             };
             const auto originalSound = render (false, false, captured);
-            const auto recalled = render (true, true, 0); // Grid plays pattern 2 while pattern 1 is selected.
-            const auto oldPattern = render (true, false, 0);
+            const auto recalled = render (true, true, 1); // Grid plays pattern 1 while pattern 2 is selected.
+            const auto oldPattern = render (true, false, 1);
             const auto* originalStart = originalSound.getReadPointer (0);
             CHECK (originalSound.getMagnitude (0, 512) > .01f
                    && std::equal (originalStart, originalStart + 512, recalled.getReadPointer (0)),
@@ -1345,11 +1449,13 @@ int main()
                 };
                 collectOpen (collectOpen, *editor);
                 CHECK (openButtons.size() == 2, "Patterns exposes Open for each drum pattern");
-                if (openButtons.size() == 2) openButtons[1]->onClick();
+                const int fromBefore = reopened.getSequencer().drumWorkFrom.load();
+                if (openButtons.size() == 2) openButtons[(size_t) captured]->onClick();
 
                 CHECK (reopened.viewMode == SliceLabProcessor::kDrumPage
-                       && reopened.getSequencer().current.load() == captured
-                       && reopened.isDrumHybrid() == hybrid, name + " Open selects the pattern and its drum machine");
+                       && reopened.getSequencer().drumWorkFrom.load() == captured
+                       && reopened.getSequencer().drumWork.lanes[1 + DrumSynth::openHat].steps[0].on
+                       && reopened.isDrumHybrid() == hybrid, name + " Open loads the pattern into the working pattern, with its drum machine");
                 CHECK (std::abs (value (prefix + "level") - 71.0f) < .001f
                        && std::abs (value (prefix + "tune") - 67.0f) < .001f
                        && std::abs (value (prefix + "decay_amount") - 35.0f) < .001f
@@ -1358,12 +1464,12 @@ int main()
                        name + " Open recalls both decay knobs and the other saved voice settings");
 
                 reopened.undo();
-                CHECK (reopened.getSequencer().current.load() == 0 && value ("drum_hybrid") == otherMachine
+                CHECK (reopened.getSequencer().drumWorkFrom.load() == fromBefore && value ("drum_hybrid") == otherMachine
                        && std::abs (value (closedDecay) - 20.0f) < .001f,
                        "Undo restores the prior pattern and working drum settings");
                 reopened.redo();
                 setKnob (reopened, closedDecay, 90.0f);
-                reopened.openPattern (0);
+                reopened.openPattern (1);
                 CHECK (std::abs (value (closedDecay) - 90.0f) < .001f, "Opening an older pattern retains the working kit");
                 reopened.openPattern (captured);
                 CHECK (std::abs (value (closedDecay) - 63.0f) < .001f, "Reopening a saved pattern restores its original snapshot");
@@ -2255,7 +2361,7 @@ int main()
             }
         }
 
-        // Drum page edits allocate a separate pattern and keep the selected sample audible.
+        // Drums page edits go to its working pattern, which plays on its own; Rec saves it as a new pattern.
         {
             SliceLabProcessor p;
             p.viewMode = SliceLabProcessor::kDrumPage;
@@ -2291,20 +2397,22 @@ int main()
                 drums->selectColumn (1 + DrumSynth::closedHat);
                 clickFirstStep();
                 auto& s = p.getSequencerUnlocked();
-                const int drum = s.current.load();
                 const auto sampleParts = seq::partsOf (s.patterns[0]);
-                const auto drumParts = seq::partsOf (s.pattern());
-                CHECK (drum != 0 && sampleParts.size() == 1 && sampleParts.front().kind == seq::RowKind::chops
+                const auto drumParts = seq::partsOf (s.drumWork);
+                CHECK (s.drumWorkMode.load() && sampleParts.size() == 1 && sampleParts.front().kind == seq::RowKind::chops
                        && drumParts.size() == 1 && drumParts.front().kind == seq::RowKind::drums && drumParts.front().hits == 2,
-                       "kick and hat edits share a drum pattern and leave the sample pattern intact");
+                       "kick and hat edits go to the working pattern and leave the sample pattern intact");
                 s.setInternalPlay (true);
                 seq::Event events[32];
                 const int count = s.process (512, SR, 120, false, 0, events, 32);
-                CHECK (count == 3 && s.isLayered (0), "audition plays the sample against both drum hits");
+                bool live = count == 2;
+                for (int i = 0; i < count; ++i) live = live && events[i].pattern == s.drumWorkIndex();
+                CHECK (live && ! s.isLayered (0), "the working pattern plays on its own, with the live knobs");
 
                 juce::String error;
-                CHECK (p.captureDrumPattern (error) == drum && s.pattern().drumKit.has_value(),
-                       "Rec saves the new drum pattern in its slot with the current kit");
+                const int drum = p.captureDrumPattern (error);
+                CHECK (drum == 1 && s.patterns[1].drumKit.has_value() && seq::partsOf (s.patterns[1]).front().hits == 2,
+                       "Rec saves the working pattern in the first free slot with the current kit");
                 p.editSequencer ([drum] (seq::Sequencer& sq)
                 {
                     for (auto& row : sq.song.rows)
