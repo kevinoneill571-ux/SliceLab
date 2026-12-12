@@ -78,6 +78,9 @@ such as Reverse, Fade in/out, Silence, and Discard.
 Slice points follow every edit. **Undo** and **Redo** share one history across SliceLab pages,
 including sample and pad edits, programs, tracks, patterns, Grid edits, and sound controls.
 On every page, they sit at the right end of the banner directly below the navigation.
+Next to them are the master transport buttons: green **Play** plays the Grid arrangement as arranged (an empty Grid
+plays nothing), **Stop** stops whatever is playing, and red **Rec** records a new pattern for the page that's open.
+A short note beside them says what Play and Rec will do on this page.
 A drag is one edit. Use the buttons or Cmd+Z and Cmd+Shift+Z (up to 16 edits per instance).
 Preview, navigation, and writes to files do not create history entries.
 
@@ -273,10 +276,16 @@ A step sequencer runs across the whole plugin: it plays the drums, and also **ch
 - **Bass lane**: **+ ADD LANE → Bass** gives the pattern its own bass notes, played by the Bass page's synth.
   Each on-step shows its note (C1 ...) and length (L2 = two steps). Drag a step up or down (or use the mouse
   wheel) to change its note; a click without dragging switches it off. In **Repeat** mode a click lengthens the note.
-- On **Drums**, adding steps while a sample or Bass pattern is selected opens a new drum pattern. Use the
-  page's **Play** button to hear both together. **Rec** saves the current drum model and voice knob positions,
-  including hi-hat Decay, Tune, Tone where available, and Level. The first save of a drum pattern made this way
-  keeps its slot. Saving another kit variation creates a separate copy.
+- On **Drums** you build a **working pattern**. It isn't in the bank, the Patterns page or the Grid. The strip above
+  the voices shows what it is based on ("Working pattern · based on Pattern 3", or "not saved yet"). The strip's own
+  **Play** loops it on its own, always with the knobs as they are now, so every step and knob change is heard
+  straight away. Click the strip to **load** a saved drum pattern into it (this also sets the knobs it was saved
+  with) or to clear all steps. Leaving the Drums page stops it, and the top Play (the Grid) and the working pattern
+  never play at once.
+- The top **Rec** on Drums saves the working pattern as a **new pattern** in the next free slot, with the drum model
+  and every voice knob (hi-hat Decay, Tune, Tone where available, and Level). Nothing starts or stops, and the working
+  pattern stays as it is. Keep changing it and press Rec again to save the next version as another pattern.
+  Saved patterns play with the knobs they were saved with; to change one, load it, adjust, and save again.
 - For live **takes**, **Rec** records the Bass synth on Bass and the selected track on the other pages.
   On Drums, choose **Record live drum hits** in the menu beside Rec. The source is fixed when you arm
   the take. A live drum take saves its knob positions when armed. Other instruments can sound in the
@@ -327,8 +336,8 @@ up as soon as a pattern has steps for that instrument.
 - Keys along the bottom: **Loop** (loop the marked bars), **Mute / Solo** (shows an M and S button on each row), **Copy** and
   **Paste** (copy a block, then click free bars on the same row to drop copies; click Paste again or press Esc to
   stop), **Delete** (or the Delete key) and **Zoom − / +**. ⌘C and ⌘V work too.
-- Outside Grid, the banner's **Play** and **Stop** control the selected track's part of the current pattern.
-  The Drums and Sequencer pages also have their own pattern audition in the recording controls.
+- The banner's **Play** and **Stop** run the Grid arrangement from every page. The Drums page has its own Play for
+  the working pattern, and the Sequencer page its own pattern audition.
 - To mix in Live, **EXPORT → Pattern: Song** renders the whole song with one stem per instrument (see below).
 
 ## Export stems (audio files for Live)
@@ -391,8 +400,8 @@ The plugin switches to the **TRACKS** view (use the EDIT / TRACKS switch at the 
 - The sample editor's own slices also play on any other channel that no track uses.
 - **Paging**: ◀ ▶ next to the track name, PREV TRACK / NEXT TRACK, the left/right arrow keys,
   or click the track name for a list.
-- **Play / Stop** in the top banner audition the selected track's pad hits in the current pattern.
-  The track selection follows you to other pages. On Grid, the same buttons control the arrangement.
+- **Play / Stop** in the top banner play the Grid arrangement, as on every page.
+  The track selection follows you to other pages, and the top **Rec** records it.
 - **Pads**: click a pad to select it (even an empty one). Its settings show below the waveform:
   **CHOP** (which chop it plays, or None), Tune, Fine, Level, Pan, Attack, Decay, Reverse,
   One shot / Note on, and Mute group. Or click a chop on the waveform to put it on the selected pad.

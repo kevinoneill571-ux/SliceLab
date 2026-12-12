@@ -31,12 +31,18 @@ public:
 
 private:
     void showPatternMenu();
+    void showWorkMenu();
+    /** On the Drums page the strip shows the working pattern (and its Load menu) instead of the pattern arrows. */
+    bool workMode() const noexcept;
+    void layout();
+    bool laidOutWork = false;
     SliceLabProcessor& proc;
     juce::TextButton prev { juce::String::fromUTF8 ("\xe2\x97\x80") }, next { juce::String::fromUTF8 ("\xe2\x96\xb6") },
                      patternBox, quantize, division, play { "Play" };
     bool lastRunning = false, lastHost = false, lastQuantize = true;
     int lastRoute = 0;
-    int lastCurrent = -1, lastDivision = 16;
+    int lastCurrent = -1, lastDivision = 16, lastWorkFrom = -2;
+    bool lastWork = false;
 };
 
 /** Swing, probability, flam, step size and pattern length. */

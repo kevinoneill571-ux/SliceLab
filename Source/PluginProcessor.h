@@ -182,7 +182,15 @@ public:
         chosen length and starts the count-in. Returns the pattern, or -1 with `error` if none is empty. */
     int startRecordingTake (juce::String& error, std::optional<seq::RecordingSource> source = std::nullopt);
     /** Saves the current pattern's drum part in a free slot. The source stays selected and playing. */
+    /** Drums page Rec: saves the working pattern, with the knobs as they are, as the next empty pattern
+        (returns it, or -1 with `error`). Nothing starts or stops playing. */
     int captureDrumPattern (juce::String& error);
+    /** Copies a saved pattern's drums into the working pattern and sets the knobs to its saved positions. */
+    bool loadDrumWork (int index);
+    /** Clears the working pattern's steps (keeps its length and step size). */
+    void clearDrumWork();
+    /** The editor: on while the Drums page is open. */
+    void setDrumWorkMode (bool on);
     /** Delete take: ends a take in progress and clears the pattern of the last take (and its Grid
         blocks), staying on it so the next Rec reuses the slot. Returns the pattern, or -1 if none. */
     int deleteLastTake();

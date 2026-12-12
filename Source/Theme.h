@@ -26,6 +26,8 @@ namespace theme
     const juce::Colour waveSel    { 0xff3f95ab };   // selected slice
     const juce::Colour wave       { 0xffc4f1fb };
     const juce::Colour marker     { 0xff63e463 };   // slice lines and tags
+    const juce::Colour green      { 0xff3fbf5a };   // the master Play button
+    const juce::Colour greenText  { 0xff0f2a14 };
     const juce::Colour markerText { 0xff10300f };
     const juce::Colour endTab     { 0xffe8336d };
 
@@ -77,6 +79,17 @@ namespace theme
                 return;
             }
 
+            // the master transport: Play always green, Rec always red (dimmed while unavailable)
+            if (b.getProperties().contains ("masterGreen") || b.getProperties().contains ("masterRed"))
+            {
+                auto c = b.getProperties().contains ("masterGreen") ? green : red;
+                if (on) c = c.brighter (0.25f);
+                if (! b.isEnabled()) c = c.withMultipliedSaturation (0.45f).withMultipliedBrightness (0.45f);
+                g.setColour (down ? c.darker (0.3f) : highlighted ? c.brighter (0.12f) : c);
+                g.fillRoundedRectangle (r, 3.0f);
+                return;
+            }
+
             if (on && b.getProperties().contains ("solidRed"))
             {
                 g.setColour (down ? red.darker (0.3f) : red);
@@ -115,7 +128,9 @@ namespace theme
         {
             const bool on = b.getToggleState();
             g.setFont (getTextButtonFont (b, b.getHeight()));
-            juce::Colour c = ! b.isEnabled() ? textDim
+            juce::Colour c = b.getProperties().contains ("masterGreen") ? greenText.withAlpha (b.isEnabled() ? 1.0f : 0.6f)
+                           : b.getProperties().contains ("masterRed") ? juce::Colours::white.withAlpha (b.isEnabled() ? 1.0f : 0.6f)
+                           : ! b.isEnabled() ? textDim
                            : b.getProperties().contains ("primary") || (on && b.getProperties().contains ("solidRed")) ? juce::Colours::white
                            : on ? (b.getProperties().contains ("redToggle") ? red : paleText)
                                 : text;

@@ -24,6 +24,7 @@ juce::String stepSizeName (int s)
 
 Sequencer::Sequencer() : patterns (kNumPatterns)
 {
+    drumWork.lanes = defaultLanes();
     clearAuditionLayers();
     for (auto& p : patterns) p.lanes = defaultLanes();
 }
@@ -429,6 +430,7 @@ void Sequencer::auditionAlongside (int index, int previous) noexcept
 
 bool Sequencer::selectInstrumentPattern (Instrument source)
 {
+    if (drumWorkMode.load() && source.kind == RowKind::drums) return true;   // the Drums page edits its working pattern
     const int previous = patternIndex (current.load());
     auto owner = patternInstrument (patterns[(size_t) previous]);
     if (! owner)
@@ -924,18 +926,19 @@ int Sequencer::process (int numSamples, double sr, double bpm, bool hostPlaying,
 
         // While a new take records into an empty slot, a pattern already playing can stay audible.
         // Its sequenced hits go straight to playback and never enter the take's input queue.
-        const int monitor = getTakeState() != TakeState::idle ? takeMonitorPattern.load() : -1;
+        const bool work = drumWorkMode.load (std::memory_order_relaxed);
+        const int monitor = ! work && getTakeState() != TakeState::idle ? takeMonitorPattern.load() : -1;
         const auto& audiblePattern = monitor >= 0 ? patterns[(size_t) monitor] : pat;
         const double audibleOrigin = monitor >= 0 ? loopOrigin (audiblePattern, takeMonitorOrigin) : org;
         SongRow trackRow;
         trackRow.kind = RowKind::track;
         trackRow.trackUid = monitor >= 0 ? takeMonitorTrack.load() : route;
         const bool trackPreview = trackRow.trackUid > 0;
-        const int audibleIndex = monitor >= 0 ? monitor : current.load();
+        const int audibleIndex = work ? drumWorkIndex() : monitor >= 0 ? monitor : current.load();
         bool hasCutoff = ! trackPreview && audiblePattern.hasCutoff();
         emit (audiblePattern, audibleIndex, trackPreview ? &trackRow : nullptr,
               audibleOrigin, start, end, start, 0, bps, numSamples, bpm, out, maxEvents, count, trackPreview, hasCutoff);
-        if (route == 0)
+        if (route == 0 && ! work)   // the working pattern plays on its own
             for (const auto& layer : auditionLayers)
             {
                 const int index = layer.load (std::memory_order_relaxed);
@@ -1046,7 +1049,7 @@ juce::ValueTree Sequencer::toTree (const std::function<int (int)>& uidToIndex) c
     t.setProperty ("quantizeOn", quantizeOn.load(), nullptr);
     t.setProperty ("quantizeDivision", quantizeDivision.load(), nullptr);
     t.setProperty ("clickRec", clickWhileRecording.load(), nullptr);
-    for (const auto& p : patterns)
+    const auto patternTree = [&uidToIndex] (const Pattern& p)
     {
         juce::ValueTree pt ("PATTERN");
         pt.setProperty ("length", p.length, nullptr);
@@ -1101,7 +1104,15 @@ juce::ValueTree Sequencer::toTree (const std::function<int (int)>& uidToIndex) c
             }
             pt.appendChild (lt, nullptr);
         }
-        t.appendChild (pt, nullptr);
+        return pt;
+    };
+    for (const auto& p : patterns) t.appendChild (patternTree (p), nullptr);
+    {
+        // the Drums page's working pattern (not one of the patterns above)
+        juce::ValueTree wt ("DRUM_WORK");
+        if (drumWorkFrom.load() >= 0) wt.setProperty ("from", drumWorkFrom.load(), nullptr);
+        wt.appendChild (patternTree (drumWork), nullptr);
+        t.appendChild (wt, nullptr);
     }
 
     juce::ValueTree st ("SONG");
@@ -1150,6 +1161,9 @@ void Sequencer::fromTree (const juce::ValueTree& t, const std::function<int (int
     quantizeDivision = 16;
     held = {};
     current = 0;
+    drumWork = Pattern{};
+    drumWork.lanes = defaultLanes();
+    drumWorkFrom = -1;
     swing = 50;
     probability = 50;
     flam = 8;
@@ -1166,43 +1180,8 @@ void Sequencer::fromTree (const juce::ValueTree& t, const std::function<int (int
     quantizeOn = (bool) t.getProperty ("quantizeOn", true);
     quantizeDivision = pick ((int) t.getProperty ("quantizeDivision", 16), { 4, 8, 16, 32, 64 }, 16);
 
-    int pi = 0;
-    for (const auto& pt : t)
+    const auto readPattern = [&indexToUid] (Pattern& p, const juce::ValueTree& pt)
     {
-        if (pt.hasType ("SONG"))
-        {
-            songMode = (bool) pt.getProperty ("songMode", false);
-            song.loop = pt.getProperty ("loop", false);
-            song.loopStart = juce::jlimit (0, kMaxSongBars - 1, (int) pt.getProperty ("loopStart", 0));
-            song.loopEnd = juce::jlimit (song.loopStart, kMaxSongBars - 1, (int) pt.getProperty ("loopEnd", 3));
-            for (const auto& rt : pt)
-            {
-                SongRow r;
-                r.kind = (RowKind) juce::jlimit (0, 3, (int) rt.getProperty ("kind", 0));
-                if (r.kind == RowKind::track)
-                {
-                    r.trackUid = indexToUid ((int) rt.getProperty ("track", -1));
-                    if (r.trackUid <= 0) continue;
-                }
-                bool dup = false;
-                for (const auto& o : song.rows) dup = dup || o.sameAs (r.kind, r.trackUid);
-                if (dup) continue;
-                r.mute = rt.getProperty ("mute", false);
-                r.solo = rt.getProperty ("solo", false);
-                for (const auto& tok : juce::StringArray::fromTokens (rt.getProperty ("blocks").toString(), " ", {}))
-                {
-                    const auto parts = juce::StringArray::fromTokens (tok, ":", {});
-                    if (parts.size() != 3) continue;
-                    Block b { patternIndex (parts[0].getIntValue()),
-                              parts[1].getIntValue(), juce::jlimit (1, kMaxSongBars, parts[2].getIntValue()) };
-                    if (r.fits (b.start, b.bars)) r.blocks.push_back (b);
-                }
-                song.rows.push_back (std::move (r));
-            }
-            continue;
-        }
-        if (! pt.hasType ("PATTERN") || pi >= patternCount()) continue;
-        auto& p = patterns[(size_t) pi++];
         p.length = juce::jlimit (1, kMaxSteps, (int) pt.getProperty ("length", 16));
         p.stepSize = juce::jlimit (0, numStepSizes - 1, (int) pt.getProperty ("stepSize", (int) sixteenth));
         p.drumDraft = (bool) pt.getProperty ("drumDraft", false);
@@ -1263,6 +1242,68 @@ void Sequencer::fromTree (const juce::ValueTree& t, const std::function<int (int
                     (uint8_t) juce::jlimit (0, 127, (int) hit.getProperty ("note", 36)) });
             }
             p.lanes.push_back (std::move (l));
+        }
+    };
+
+    int pi = 0;
+    bool hadWork = false;
+    for (const auto& pt : t)
+    {
+        if (pt.hasType ("SONG"))
+        {
+            songMode = (bool) pt.getProperty ("songMode", false);
+            song.loop = pt.getProperty ("loop", false);
+            song.loopStart = juce::jlimit (0, kMaxSongBars - 1, (int) pt.getProperty ("loopStart", 0));
+            song.loopEnd = juce::jlimit (song.loopStart, kMaxSongBars - 1, (int) pt.getProperty ("loopEnd", 3));
+            for (const auto& rt : pt)
+            {
+                SongRow r;
+                r.kind = (RowKind) juce::jlimit (0, 3, (int) rt.getProperty ("kind", 0));
+                if (r.kind == RowKind::track)
+                {
+                    r.trackUid = indexToUid ((int) rt.getProperty ("track", -1));
+                    if (r.trackUid <= 0) continue;
+                }
+                bool dup = false;
+                for (const auto& o : song.rows) dup = dup || o.sameAs (r.kind, r.trackUid);
+                if (dup) continue;
+                r.mute = rt.getProperty ("mute", false);
+                r.solo = rt.getProperty ("solo", false);
+                for (const auto& tok : juce::StringArray::fromTokens (rt.getProperty ("blocks").toString(), " ", {}))
+                {
+                    const auto parts = juce::StringArray::fromTokens (tok, ":", {});
+                    if (parts.size() != 3) continue;
+                    Block b { patternIndex (parts[0].getIntValue()),
+                              parts[1].getIntValue(), juce::jlimit (1, kMaxSongBars, parts[2].getIntValue()) };
+                    if (r.fits (b.start, b.bars)) r.blocks.push_back (b);
+                }
+                song.rows.push_back (std::move (r));
+            }
+            continue;
+        }
+        if (pt.hasType ("DRUM_WORK"))
+        {
+            hadWork = true;
+            if (const auto w = pt.getChildWithName ("PATTERN"); w.isValid()) readPattern (drumWork, w);
+            drumWorkFrom = juce::jlimit (-1, patternCount() - 1, (int) pt.getProperty ("from", -1));
+            continue;
+        }
+        if (! pt.hasType ("PATTERN") || pi >= patternCount()) continue;
+        readPattern (patterns[(size_t) pi++], pt);
+    }
+
+    // a set saved before the working pattern: start it from the drums of the pattern that was open
+    if (! hadWork)
+    {
+        const int open = patternIndex (current.load());
+        const auto parts = partsOf (patterns[(size_t) open]);
+        if (std::any_of (parts.begin(), parts.end(), [] (const PatternPart& part) { return part.kind == RowKind::drums; }))
+        {
+            drumWork = patterns[(size_t) open];
+            std::erase_if (drumWork.lanes, [] (const Lane& l) { return l.kind != LaneKind::drum && l.kind != LaneKind::accent; });
+            drumWork.drumKit.reset();
+            drumWork.drumDraft = false;
+            drumWorkFrom = open;
         }
     }
 }

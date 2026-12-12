@@ -187,7 +187,7 @@ SeqTransport::SeqTransport (SliceLabProcessor& p) : proc (p)
     prev.onClick = [this] { stepPattern (-1); };
     next.onClick = [this] { stepPattern (1); };
     patternBox.setTooltip ("The pattern playing and on screen (16 of them). Click to copy or clear it.");
-    patternBox.onClick = [this] { showPatternMenu(); };
+    patternBox.onClick = [this] { if (workMode()) showWorkMenu(); else showPatternMenu(); };
     play.setTooltip ("Runs the sequencer when Live is stopped, at Live's tempo.\n"
                      "When Live plays, the sequencer follows Live's song position by itself.");
     play.setColour (juce::TextButton::buttonOnColourId, theme::marker);
@@ -259,12 +259,66 @@ void SeqTransport::showPatternMenu()
     });
 }
 
+bool SeqTransport::workMode() const noexcept { return proc.getSequencer().drumWorkMode.load(); }
+
+void SeqTransport::showWorkMenu()
+{
+    const auto& s = proc.getSequencer();
+    juce::PopupMenu load;
+    for (int i = 0; i < s.patternCount(); ++i)
+    {
+        const auto parts = seq::partsOf (s.patterns[(size_t) i]);
+        for (const auto& part : parts)
+            if (part.kind == seq::RowKind::drums)
+            {
+                const double bars = part.steps * seq::stepBeats (s.patterns[(size_t) i].stepSize) / seq::kBeatsPerBar;
+                load.addItem (100 + i, "Pattern " + juce::String (i + 1) + juce::String::fromUTF8 (" \xc2\xb7 ") + seq::barsText (bars));
+                break;
+            }
+    }
+    juce::PopupMenu m;
+    m.addSubMenu ("Load a saved drum pattern", load, load.getNumItems() > 0);
+    m.addItem (1, "Clear all steps");
+    juce::Component::SafePointer<SeqTransport> safe (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (patternBox), [safe] (int r)
+    {
+        if (safe == nullptr || r <= 0) return;
+        if (r >= 100) safe->proc.loadDrumWork (r - 100);
+        else if (r == 1) safe->proc.clearDrumWork();
+        safe->refresh();
+    });
+}
+
 void SeqTransport::refresh()
 {
     const auto& s = proc.getSequencer();
-    patternBox.setButtonText ((patternBox.getWidth() < 80 ? "Pat " : "Pattern ") + juce::String (s.current.load() + 1));
-    patternBox.setTooltip (s.pattern().drumKit ? "Opening this pattern loads its saved drum settings. Knob tweaks apply to live hits and new captures."
-                                             : "The pattern playing and on screen. Click to copy or clear it.");
+    const bool work = workMode();
+    if (work != laidOutWork) layout();   // the arrows come and go
+    const int from = s.drumWorkFrom.load();
+    if (work)
+    {
+        const auto arrow = juce::String::fromUTF8 ("  \xe2\x96\xbe");
+        const auto dot = juce::String::fromUTF8 (" \xc2\xb7 ");
+        const int w = patternBox.getWidth();
+        const juce::String state = from >= 0 ? (w < 160 ? "Pat " : "based on Pattern ") + juce::String (from + 1)
+                                             : juce::String (w < 160 ? "new" : "not saved yet");
+        patternBox.setButtonText ((w >= 300 ? "Working pattern" + dot : juce::String()) + state + arrow);
+        patternBox.setTooltip ("The working pattern: build it here and hear it with Play, with the knobs as they are now.\n"
+                               "Rec (top) saves it as a new pattern for the Grid. Click to load a saved drum pattern into it, or clear it.");
+    }
+    else
+    {
+        patternBox.setButtonText ((patternBox.getWidth() < 80 ? "Pat " : "Pattern ") + juce::String (s.current.load() + 1));
+        patternBox.setTooltip (s.pattern().drumKit ? "Opening this pattern loads its saved drum settings. Knob tweaks apply to live hits and new captures."
+                                                 : "The pattern playing and on screen. Click to copy or clear it.");
+    }
+    prev.setVisible (! work);
+    next.setVisible (! work);
+    play.setTooltip (work ? "Play the working pattern on a loop, with the knobs as they are now. (The top Play plays the Grid.)"
+                          : "Runs the sequencer when Live is stopped, at Live's tempo.\n"
+                            "When Live plays, the sequencer follows Live's song position by itself.");
+    lastWork = work;
+    lastWorkFrom = from;
     prev.setEnabled (s.current.load() > 0);
     next.setEnabled (s.current.load() < s.patternCount() - 1);
     const bool patternPlayback = s.toolbarTarget() == 0;
@@ -287,7 +341,7 @@ void SeqTransport::tick()
     const auto& s = proc.getSequencer();
     if (s.toolbarTarget() != lastRoute || s.isRunning() != lastRunning
         || (s.toolbarTarget() == 0 && s.isHostDriven() && s.isRunning()) != lastHost
-        || s.current.load() != lastCurrent
+        || s.current.load() != lastCurrent || workMode() != lastWork || s.drumWorkFrom.load() != lastWorkFrom
         || s.quantizeOn.load() != lastQuantize || s.quantizeDivision.load() != lastDivision)
         refresh();
 }
@@ -296,7 +350,7 @@ void SeqTransport::paint (juce::Graphics& g)
 {
     g.setColour (theme::textDim);
     g.setFont (theme::font (12.0f, true));
-    g.drawText ("PATTERN", patternBox.getBounds().translated (0, -patternBox.getHeight()).withHeight (patternBox.getY()),
+    g.drawText (workMode() ? "WORKING PATTERN" : "PATTERN", patternBox.getBounds().translated (0, -patternBox.getHeight()).withHeight (patternBox.getY()),
                 juce::Justification::bottomLeft);
 }
 
@@ -307,6 +361,13 @@ void SeqTransport::setShowPatternPlay (bool show)
 
 void SeqTransport::resized()
 {
+    layout();
+    refresh();   // labels depend on the widths
+}
+
+void SeqTransport::layout()
+{
+    laidOutWork = workMode();
     auto r = getLocalBounds();
     const bool compact = getWidth() < 360;
     if (play.isVisible())
@@ -315,12 +376,14 @@ void SeqTransport::resized()
         r.removeFromRight (4);
     }
     r.removeFromRight (8);
-    prev.setBounds (r.removeFromLeft (compact ? 19 : 30).reduced (0, 6));
-    r.removeFromLeft (4);
-    next.setBounds (r.removeFromRight (compact ? 19 : 30).reduced (0, 6));
-    r.removeFromRight (4);
+    if (! workMode())
+    {
+        prev.setBounds (r.removeFromLeft (compact ? 19 : 30).reduced (0, 6));
+        r.removeFromLeft (4);
+        next.setBounds (r.removeFromRight (compact ? 19 : 30).reduced (0, 6));
+        r.removeFromRight (4);
+    }
     patternBox.setBounds (r.reduced (0, 6));
-    refresh();   // labels depend on the widths
 }
 
 //==============================================================================
@@ -1042,12 +1105,13 @@ void DrumView::resized()
             auto a = c == n - 1 ? inner : inner.removeFromLeft (w);
             col.area = a;
             a = a.reduced (3, 0);
-            col.name.setBounds (a.removeFromTop (26));
-            a.removeFromTop (4);
-            auto ms = a.removeFromBottom (22);
+            // mute and solo sit at the top of each channel, above the voice name
+            auto ms = a.removeFromTop (22);
             col.mute.setBounds (ms.removeFromLeft (ms.getWidth() / 2).reduced (1, 0));
             col.solo.setBounds (ms.reduced (1, 0));
-            a.removeFromBottom (4);
+            a.removeFromTop (4);
+            col.name.setBounds (a.removeFromTop (26));
+            a.removeFromTop (4);
             if (col.send != nullptr) col.send->setBounds (a.removeFromBottom (22));
             a.removeFromBottom (4);
             auto altArea = a.removeFromBottom (22);

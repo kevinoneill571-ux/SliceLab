@@ -295,8 +295,20 @@ namespace seq
         /** Writes a recorded hit into its take pattern at its played position. */
         void applyRecordedHit (const RecordedHit&);
 
-        Pattern& pattern() noexcept { return patterns[(size_t) patternIndex (current.load())]; }
-        const Pattern& pattern() const noexcept { return patterns[(size_t) patternIndex (current.load())]; }
+        /** The pattern on screen: the Drums page's working pattern while that page is open, else the current one. */
+        Pattern& pattern() noexcept { return drumWorkMode.load() ? drumWork : patterns[(size_t) patternIndex (current.load())]; }
+        const Pattern& pattern() const noexcept { return drumWorkMode.load() ? drumWork : patterns[(size_t) patternIndex (current.load())]; }
+
+        /** The Drums page's working pattern: what you build and hear there, always with the knobs as they
+            are now. It isn't one of the patterns: Rec saves a copy of it (with the knobs) as a new one.
+            drumWorkMode is on while the Drums page is open (set under the lock); then pattern() is this,
+            it plays instead of the current pattern, and nothing else plays alongside it. */
+        Pattern drumWork;
+        std::atomic<bool> drumWorkMode { false };
+        /** The pattern it was last saved as or loaded from (-1 = none), for its label. */
+        std::atomic<int> drumWorkFrom { -1 };
+        /** Events from the working pattern carry this as their pattern (it isn't in `patterns`). */
+        int drumWorkIndex() const noexcept { return patternCount(); }
 
         /** The default lanes: Accent then the 11 drum voices. */
         static std::vector<Lane> defaultLanes();

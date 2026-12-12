@@ -54,13 +54,12 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
     toolbarPlay.onClick = [this] { toolbarPlayback (true); };
     toolbarStop.onClick = [this] { toolbarPlayback (false); };
     toolbarRecord.onClick = [this] { toggleToolbarRecord(); };
-    toolbarRecord.getProperties().set ("solidRed", true);
+    toolbarRecord.getProperties().set ("masterRed", true);
+    toolbarPlay.getProperties().set ("masterGreen", true);
     toolbarRecord.setTitle ("Record pattern");
     toolbarRecordSetup.onClick = [this] { showToolbarRecordSetup(); };
     toolbarRecordSetup.setTitle ("Recording setup");
     toolbarRecordSetup.setTooltip ("Set the count-in, take length and recording click");
-    toolbarPlay.setColour (juce::TextButton::buttonOnColourId, theme::pale);
-    toolbarPlay.setColour (juce::TextButton::textColourOnId, theme::markerText);
     toolbarTarget.setFont (theme::font (13.0f));
     toolbarTarget.setColour (juce::Label::textColourId, theme::textDim);
     toolbarTarget.setJustificationType (juce::Justification::centredRight);
@@ -159,7 +158,9 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
                 break;
         }
         const SliceLabProcessor::HistoryEdit history (proc);
-        proc.openPattern (pattern, part.kind == seq::RowKind::drums);
+        // a drum pattern opens in the Drums page's working pattern (the saved one stays as it is)
+        if (part.kind == seq::RowKind::drums) proc.loadDrumWork (pattern);
+        else proc.openPattern (pattern, false);
         if (track >= 0) gotoTrack (track);
         setViewMode (pageToOpen);
     };
@@ -355,7 +356,7 @@ void SliceLabEditor::resized()
     historyControls.removeFromRight (6);
     toolbarPlay.setBounds (historyControls.removeFromRight (62));
     historyControls.removeFromRight (8);
-    toolbarTarget.setBounds (historyControls.removeFromRight (235));
+    toolbarTarget.setBounds (historyControls.removeFromRight (260));
 
     if (drumMode() || seqMode())
     {
@@ -526,6 +527,7 @@ void SliceLabEditor::setViewMode (int mode)
     // the Grid page plays the song; the Drums and Sequencer pages play the pattern you're editing
     if (wasGrid != gm) proc.getSequencerUnlocked().clearToolbarStop();
     proc.getSequencerUnlocked().songMode = gm;
+    proc.setDrumWorkMode (dm);   // the Drums page edits and plays its working pattern
     const bool full = fullPage();
     for (int b = 0; b < numPageButtons; ++b)
         if (pageOfButton[b] == page()) viewSwitch.setSelected (b);
@@ -727,48 +729,52 @@ void SliceLabEditor::refreshPadSource()
 
 void SliceLabEditor::refreshToolbarPlayback()
 {
+    // The master transport: Play always plays the Grid arrangement; Rec records a new pattern for
+    // the page you're on (on Drums it saves the working pattern).
     const auto& s = proc.getSequencer();
     const auto takeState = s.getTakeState();
     const bool taking = takeState != seq::TakeState::idle;
     const int route = s.toolbarTarget();
     const int index = proc.currentTrack.load();
     const auto* track = index >= 0 && index < proc.getNumTracks() ? &proc.getTrack (index) : nullptr;
-    const bool grid = gridMode();
-    const bool gridPlaying = route == seq::Sequencer::toolbarGrid
-                          || (route == 0 && s.isRunning() && s.getSongBeat() >= 0.0);
-    const bool patternPlaying = route == 0 && ! gridPlaying && (s.isRunning() || s.isInternalPlay());
-    const bool trackPlaying = track != nullptr && route == track->uid;
-    const bool active = grid ? gridPlaying : trackPlaying || patternPlaying;
-    const auto separator = juce::String::fromUTF8 (" · ");
-    auto label = grid ? juce::String ("Grid arrangement")
-                      : track != nullptr ? "Track " + juce::String (index + 1) + separator + track->name
-                                         : juce::String ("No track selected");
+    const bool gridPlaying = s.isRunning() && s.getSongBeat() >= 0.0;
+    const bool anyPlaying = s.isRunning() || s.isInternalPlay();
+    const auto separator = juce::String::fromUTF8 (" \xc2\xb7 ");
+
+    int blocks = 0;
+    for (const auto& row : s.song.rows) blocks += (int) row.blocks.size();
+    juce::String playLine = s.song.empty() ? juce::String ("Play: the Grid is empty")
+                          : "Play: Grid arrangement (" + juce::String (blocks) + (blocks == 1 ? " block)" : " blocks)");
+    if (gridPlaying) playLine = "Grid arrangement" + separator + "Playing";
+
+    juce::String recLine;
     if (taking)
     {
+        recLine = "Recording";
         const auto source = s.getRecordingSource();
-        if (source && source->kind == seq::LaneKind::bass) label = "Recording Bass";
-        else if (source && source->kind == seq::LaneKind::drum) label = "Recording Drums";
+        if (source && source->kind == seq::LaneKind::bass) recLine = "Recording Bass";
+        else if (source && source->kind == seq::LaneKind::drum) recLine = "Recording Drums";
         else if (source)
-        {
             for (int i = 0; i < proc.getNumTracks(); ++i)
                 if (proc.getTrack (i).uid == source->trackUid)
                 {
-                    label = "Recording Track " + juce::String (i + 1) + separator + proc.getTrack (i).name;
+                    recLine = "Recording Track " + juce::String (i + 1) + separator + proc.getTrack (i).name;
                     break;
                 }
-        }
     }
-    else if (patternPlaying && ! grid)
-        label = "Pattern " + juce::String (s.current.load() + 1) + separator + "Playing";
-    else if (active)
-        label += separator + "Playing";
-    toolbarTarget.setText (label, juce::dontSendNotification);
-    toolbarPlay.setEnabled (! taking && (grid ? ! s.song.empty() && ! gridPlaying : track != nullptr && ! trackPlaying));
-    toolbarStop.setEnabled (taking || (grid ? gridPlaying : route > 0 || patternPlaying));
-    toolbarPlay.setToggleState (active && ! taking, juce::dontSendNotification);
-    toolbarPlay.setTooltip (grid ? "Play the Grid arrangement" : "Play the selected track's part of the current pattern");
-    toolbarStop.setTooltip (taking ? "Stop recording and playback" : grid ? "Stop the Grid arrangement" : "Stop playback");
-    toolbarPlay.setTitle (grid ? "Play Grid arrangement" : "Play selected track");
+    else if (drumMode())  recLine = "Rec: saves a new Drums pattern";
+    else if (bassMode())  recLine = "Rec: records a Bass pattern";
+    else if (track != nullptr) recLine = "Rec: records Track " + juce::String (index + 1) + separator + track->name;
+    else recLine = "Rec: select a track to record";
+    toolbarTarget.setText (playLine + "\n" + recLine, juce::dontSendNotification);
+
+    toolbarPlay.setEnabled (! taking && ! s.song.empty() && ! gridPlaying);
+    toolbarPlay.setToggleState (gridPlaying, juce::dontSendNotification);
+    toolbarStop.setEnabled (taking || anyPlaying || route == seq::Sequencer::toolbarGrid);
+    toolbarPlay.setTooltip (s.song.empty() ? "Plays the Grid arrangement. Put patterns on the Grid first."
+                                           : "Play the Grid arrangement, as arranged");
+    toolbarStop.setTooltip (taking ? "Stop recording and playback" : "Stop playback");
+    toolbarPlay.setTitle ("Play Grid arrangement");
     toolbarStop.setTitle ("Stop");
 
     const bool countingIn = takeState == seq::TakeState::armed || takeState == seq::TakeState::countIn;
@@ -777,42 +783,24 @@ void SliceLabEditor::refreshToolbarPlayback()
     toolbarRecord.setEnabled (taking || bassMode() || drumMode() || track != nullptr);
     toolbarRecord.setTooltip (taking ? "Finish the take and keep the pattern playing"
                                      : bassMode() ? "Record a Bass pattern"
-                                     : drumMode() ? "Save the programmed drum steps and current drum settings as a new pattern"
+                                     : drumMode() ? "Save the working pattern (its steps and the knobs as they are) as a new pattern. Nothing starts playing."
                                                   : "Record a pattern for the selected track");
 }
 
 void SliceLabEditor::toolbarPlayback (bool play)
 {
     auto& s = proc.getSequencerUnlocked();
-    if (s.getTakeState() != seq::TakeState::idle)
+    if (play)
     {
-        if (! play) proc.setToolbarPlayback (gridMode() ? seq::Sequencer::toolbarGrid : 0, false);
-    }
-    else if (gridMode())
-    {
-        proc.setToolbarPlayback (seq::Sequencer::toolbarGrid, play);
-    }
-    else if (play)
-    {
-        const int index = proc.currentTrack.load();
-        if (index < 0 || index >= proc.getNumTracks()) return;
-        const int uid = proc.getTrack (index).uid;
-        seq::SongRow row;
-        row.kind = seq::RowKind::track;
-        row.trackUid = uid;
-        if (! seq::patternHasRow (s.pattern(), row))
-        {
-            toolbarTarget.setTooltip ("The current pattern has no hits for the selected track.");
-            setStatus ("No hits for this track in the current pattern", true);
-            return;
-        }
-        toolbarTarget.setTooltip ({});
-        proc.setToolbarPlayback (uid, true);
+        // Play: the Grid arrangement, as arranged (nothing when the Grid is empty)
+        if (s.getTakeState() == seq::TakeState::idle && ! s.song.empty())
+            proc.setToolbarPlayback (seq::Sequencer::toolbarGrid, true);
     }
     else
     {
-        const int route = s.toolbarTarget();
-        if (route >= 0) proc.setToolbarPlayback (route, false);
+        // Stop: everything (a take, the Grid, a pattern)
+        const bool grid = s.toolbarTarget() == seq::Sequencer::toolbarGrid || (s.isRunning() && s.getSongBeat() >= 0.0);
+        proc.setToolbarPlayback (grid ? seq::Sequencer::toolbarGrid : 0, false);
     }
     refreshPadSource();
     refreshToolbarPlayback();
@@ -828,7 +816,11 @@ void SliceLabEditor::toggleToolbarRecord()
         juce::String error;
         const int slot = proc.captureDrumPattern (error);
         if (slot < 0) setStatus (error, true);
-        else setStatus ("Saved drum beat to Pattern " + juce::String (slot + 1));
+        else
+        {
+            setStatus ("Saved as Pattern " + juce::String (slot + 1) + ", ready for the Grid. Keep changing the working pattern and press Rec to save the next version.");
+            transport.refresh();
+        }
     }
     else if (bassMode())
     {
