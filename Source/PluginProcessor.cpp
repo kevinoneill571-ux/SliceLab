@@ -691,8 +691,37 @@ void SliceLabProcessor::setDrumWorkMode (bool on)
     // the working pattern only plays on the Drums page: leaving it (or coming to it) stops pattern playback
     if (sequencer.toolbarTarget() == 0 && sequencer.isInternalPlay() && sequencer.getTakeState() == seq::TakeState::idle)
         sequencer.setInternalPlay (false);
+    if (on) matchDrumWorkToGridLoop();
     sequencer.drumWorkMode = on;
     ++seqVersion;
+}
+
+void SliceLabProcessor::matchDrumWorkToGridLoop()
+{
+    // With a Grid loop on, the working pattern is as long as the loop. A shorter beat is repeated
+    // to fill it, so it sounds the same; a longer one keeps its steps past the end, out of sight.
+    const auto& song = sequencer.song;
+    if (! song.loop) return;
+    auto& work = sequencer.drumWork;
+    const int bars = juce::jmax (1, song.loopEnd - song.loopStart + 1);
+    const int steps = juce::jlimit (1, seq::kMaxSteps, juce::roundToInt (bars * seq::kBeatsPerBar / seq::stepBeats (work.stepSize)));
+    const int old = juce::jlimit (1, seq::kMaxSteps, work.length);
+    if (steps == old) return;
+    if (steps > old && steps % old == 0)
+    {
+        for (auto& lane : work.lanes)
+        {
+            if (lane.length > 0) continue;   // a lane with its own length repeats by itself
+            for (int i = old; i < steps; ++i) lane.steps[(size_t) i] = lane.steps[(size_t) (i % old)];
+            std::vector<seq::StepHit> tiled;
+            for (int k = 0; k < steps / old; ++k)
+                for (auto hit : lane.hits)
+                    if (hit.step < old) { hit.step += k * old; tiled.push_back (hit); }
+            lane.hits = std::move (tiled);
+        }
+        for (int i = old; i < steps; ++i) work.cutoff[(size_t) i] = work.cutoff[(size_t) (i % old)];
+    }
+    work.length = steps;
 }
 
 void SliceLabProcessor::drainRecordedHits()

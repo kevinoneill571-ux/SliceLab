@@ -1349,6 +1349,61 @@ int main()
                    && ! older.drumWork.drumKit, "an older set's working pattern starts from the drums of the pattern that was open");
         }
 
+        std::cout << "Working pattern with the Grid\n";
+        {
+            SliceLabProcessor p;
+            p.setPlayConfigDetails (0, 2, SR, 512);
+            p.prepareToPlay (SR, 512);
+            auto& sq = p.getSequencerUnlocked();
+            p.editSequencer ([] (seq::Sequencer& s)
+            {
+                // a 4-bar Grid loop: a chop pattern, and an old drum pattern on the Drums row
+                seq::Lane chop;
+                chop.kind = seq::LaneKind::chop;
+                chop.steps[0].on = true;
+                s.patterns[0].lanes.push_back (chop);
+                s.patterns[1].lanes[1 + DrumSynth::snare].steps[0].on = true;
+            }, false);
+            p.editSequencer ([] (seq::Sequencer& s)
+            {
+                for (auto& row : s.song.rows)
+                {
+                    if (row.kind == seq::RowKind::chops) row.blocks.push_back ({ 0, 0, 4 });
+                    if (row.kind == seq::RowKind::drums) row.blocks.push_back ({ 1, 0, 4 });
+                }
+                s.song.loop = true;
+                s.song.loopStart = 0;
+                s.song.loopEnd = 3;
+                // a 1-bar working beat: kick on 1 and 9
+                s.drumWork.lanes[1].steps[0].on = true;
+                s.drumWork.lanes[1].steps[8].on = true;
+            }, false);
+            p.setDrumWorkMode (true);
+            CHECK (sq.drumWork.length == 64 && sq.drumWork.lanes[1].steps[48].on && sq.drumWork.lanes[1].steps[56].on
+                   && ! sq.drumWork.lanes[1].steps[4].on,
+                   "on the Drums page the working pattern is as long as the 4-bar Grid loop, its 1-bar beat repeated");
+
+            sq.playFromToolbar (seq::Sequencer::toolbarGrid);
+            std::array<seq::Event, 64> events {};
+            const int n = sq.process (512, SR, 120, false, 0, events.data(), 64);
+            bool kick = false, chop = false, oldSnare = false;
+
+            for (int i = 0; i < n; ++i)
+            {
+                kick = kick || (events[(size_t) i].pattern == sq.drumWorkIndex());
+                chop = chop || events[(size_t) i].pattern == 0;
+                oldSnare = oldSnare || events[(size_t) i].pattern == 1;
+            }
+            CHECK (kick && chop && ! oldSnare,
+                   "with the Grid playing, the working pattern plays along in place of the Grid's Drums row");
+            CHECK (sq.getStep() >= 0, "the working pattern's playhead moves with the Grid");
+            p.setDrumWorkMode (false);
+            const int m = sq.process (512, SR, 120, false, 0, events.data(), 64);
+            bool workAfter = false;
+            for (int i = 0; i < m; ++i) workAfter = workAfter || events[(size_t) i].pattern == sq.drumWorkIndex();
+            CHECK (sq.isRunning() && ! workAfter, "leaving the Drums page puts the Grid's own Drums row back");
+        }
+
         std::cout << "Saved drum pattern settings\n";
         for (const bool hybrid : { false, true })
         {

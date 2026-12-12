@@ -195,7 +195,10 @@ SeqTransport::SeqTransport (SliceLabProcessor& p) : proc (p)
     play.onClick = [this]
     {
         auto& s = proc.getSequencerUnlocked();
-        s.setInternalPlay (s.toolbarTarget() != 0 || ! s.isInternalPlay());
+        if (workMode() && s.toolbarTarget() == seq::Sequencer::toolbarGrid && s.isRunning())
+            s.setInternalPlay (false);   // playing along with the Grid: Stop stops it all
+        else
+            s.setInternalPlay (s.toolbarTarget() != 0 || ! s.isInternalPlay());
         refresh();
     };
     quantize.setTooltip ("Switch recorded patterns between the selected grid and their saved timing.");
@@ -321,10 +324,12 @@ void SeqTransport::refresh()
     lastWorkFrom = from;
     prev.setEnabled (s.current.load() > 0);
     next.setEnabled (s.current.load() < s.patternCount() - 1);
-    const bool patternPlayback = s.toolbarTarget() == 0;
+    const bool withGrid = work && s.toolbarTarget() == seq::Sequencer::toolbarGrid && s.isRunning();
+    const bool patternPlayback = s.toolbarTarget() == 0 || withGrid;
     const bool host = patternPlayback && s.isHostDriven() && s.isRunning();
     play.setToggleState (patternPlayback && s.isRunning(), juce::dontSendNotification);
     play.setButtonText (host ? "Live" : patternPlayback && s.isInternalPlay() ? "Stop" : "Play");
+    if (withGrid) play.setTooltip ("The working pattern is playing along with the Grid, in place of its Drums row. Click to stop.");
     lastQuantize = s.quantizeOn.load();
     lastDivision = s.quantizeDivision.load();
     quantize.setButtonText (lastQuantize ? "Quantize On" : "Quantize Off");
@@ -340,7 +345,8 @@ void SeqTransport::tick()
 {
     const auto& s = proc.getSequencer();
     if (s.toolbarTarget() != lastRoute || s.isRunning() != lastRunning
-        || (s.toolbarTarget() == 0 && s.isHostDriven() && s.isRunning()) != lastHost
+        || ((s.toolbarTarget() == 0 || (workMode() && s.toolbarTarget() == seq::Sequencer::toolbarGrid))
+            && s.isHostDriven() && s.isRunning()) != lastHost
         || s.current.load() != lastCurrent || workMode() != lastWork || s.drumWorkFrom.load() != lastWorkFrom
         || s.quantizeOn.load() != lastQuantize || s.quantizeDivision.load() != lastDivision)
         refresh();
@@ -987,6 +993,14 @@ void DrumView::refresh()
         const int li = laneForColumn (pm, c, false);
         col.mute.setToggleState (li >= 0 && pat.lanes[(size_t) li].mute, juce::dontSendNotification);
         col.solo.setToggleState (li >= 0 && pat.lanes[(size_t) li].solo, juce::dontSendNotification);
+    }
+    if (pat.length != shownLength)
+    {
+        // a new length shows all of it (up to the four pages that stack), e.g. a 4-bar Grid loop shows 1-64
+        const int numPages = (juce::jmax (1, pat.length) + 15) / 16;
+        cells.pages.clear();
+        for (int i = 0; i < (numPages > 4 ? 1 : numPages); ++i) cells.pages.push_back (i);
+        shownLength = pat.length;
     }
     clampPages (cells.pages, pat.length);
     refreshPages (pages, cells.pages, pat.length, pat.stepSize);

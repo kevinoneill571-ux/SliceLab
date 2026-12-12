@@ -280,8 +280,11 @@ A step sequencer runs across the whole plugin: it plays the drums, and also **ch
   the voices shows what it is based on ("Working pattern · based on Pattern 3", or "not saved yet"). The strip's own
   **Play** loops it on its own, always with the knobs as they are now, so every step and knob change is heard
   straight away. Click the strip to **load** a saved drum pattern into it (this also sets the knobs it was saved
-  with) or to clear all steps. Leaving the Drums page stops it, and the top Play (the Grid) and the working pattern
-  never play at once.
+  with) or to clear all steps. Leaving the Drums page stops it.
+- While the **Grid** plays (top Play), the working pattern plays along with it in place of the Grid's Drums row,
+  so you hear new steps against your arranged samples and bass, and its playhead moves. With the Grid's **Loop** on,
+  the working pattern is as long as the loop and the step pages show all of it (a 4-bar loop shows steps 1-64).
+  A shorter beat is repeated to fill the loop, so it sounds the same.
 - The top **Rec** on Drums saves the working pattern as a **new pattern** in the next free slot, with the drum model
   and every voice knob (hi-hat Decay, Tune, Tone where available, and Level). Nothing starts or stops, and the working
   pattern stays as it is. Keep changing it and press Rec again to save the next version as another pattern.

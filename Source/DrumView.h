@@ -154,6 +154,7 @@ private:
     GrooveControls groove;
     SegmentedControl editMode { { "Steps", "Accent", "Prob", "Flam", "Repeat", "Rand", "Cutoff" } };
     std::array<juce::TextButton, 4> pages;
+    int shownLength = -1;   // the pattern length the step pages were last fitted to
     StepCells cells;
     juce::TextButton clearLane { "Clear" };
 

@@ -967,15 +967,30 @@ int Sequencer::process (int numSamples, double sr, double bpm, bool hostPlaying,
         return 0;
     }
     songBeat.store (start, std::memory_order_relaxed);
-    shownStep.store (-1, std::memory_order_relaxed);
+
+    // On the Drums page the working pattern plays along with the Grid, in place of its Drums row,
+    // looping from the start of the Grid loop (or bar 1), so new steps are heard against the arrangement.
+    const bool work = drumWorkMode.load (std::memory_order_relaxed);
+    const double workOrigin = song.loop ? l0 : 0.0;
+    if (work)
+    {
+        const double stepLen = stepBeats (drumWork.stepSize);
+        const int len = juce::jlimit (1, kMaxSteps, drumWork.length);
+        const int step = (int) std::floor ((start - workOrigin) / stepLen + 1.0e-9);
+        shownStep.store (step < 0 ? -1 : step % len, std::memory_order_relaxed);
+    }
+    else shownStep.store (-1, std::memory_order_relaxed);
 
     auto playWindow = [&] (double a, double b, int sampleBase)
     {
         bool anySolo = false;
         for (const auto& r : song.rows) anySolo = anySolo || r.solo;
+        if (work)
+            emit (drumWork, drumWorkIndex(), nullptr, workOrigin, juce::jmax (a, workOrigin), b, a, sampleBase,
+                  bps, numSamples, bpm, out, maxEvents, count);
         for (const auto& r : song.rows)
         {
-            if (r.mute || (anySolo && ! r.solo)) continue;
+            if (r.mute || (anySolo && ! r.solo) || (work && r.kind == RowKind::drums)) continue;
             for (const auto& bk : r.blocks)
             {
                 const double bs = bk.start * kBeatsPerBar, be = bk.end() * kBeatsPerBar;
