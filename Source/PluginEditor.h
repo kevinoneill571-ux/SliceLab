@@ -112,6 +112,10 @@ private:
     juce::TextButton undoButton { "Undo" }, redoButton { "Redo" };
     juce::TextButton toolbarPlay { "Play" }, toolbarStop { "Stop" }, toolbarRecord { "Rec" },
                      toolbarRecordSetup { juce::String::fromUTF8 ("▾") };
+    /** The quantize grid (1/4 .. 1/64), shared with the Drums and Sequencer pages' grid and used
+        by Quantize on the Patterns page. */
+    juce::TextButton toolbarQuantize;
+    void showQuantizeMenu();
     juce::Label toolbarTarget;
     DataField master { "Master" };
     DataField tempo { "Tempo" };   // standalone app only: there's no Live to give the tempo

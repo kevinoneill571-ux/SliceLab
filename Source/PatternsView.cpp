@@ -202,8 +202,8 @@ PatternsView::Row::Row (PatternsView& o, int p) : owner (o), pattern (p)
                                          { if (safe != nullptr) safe->askDeletePattern (pat); });
     };
     addAndMakeVisible (remove);
-    quantize.setTooltip ("Snap this pattern's recorded hits to the Quantize grid (1/16 unless you changed it "
-                         "on the Drums or Sequencer page). Undo brings the played timing back.");
+    quantize.setTooltip ("Snap this pattern's recorded hits to the Quantize grid set in the top bar "
+                         "(next to Play). Undo brings the played timing back.");
     quantize.onClick = [this] { owner.quantizeNow (pattern); };
     addAndMakeVisible (quantize);
     open.setTooltip ("Open this pattern on its instrument page.");

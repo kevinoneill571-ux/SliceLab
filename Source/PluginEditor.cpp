@@ -60,6 +60,11 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
     toolbarRecordSetup.onClick = [this] { showToolbarRecordSetup(); };
     toolbarRecordSetup.setTitle ("Recording setup");
     toolbarRecordSetup.setTooltip ("Set the count-in, take length and recording click");
+    toolbarQuantize.onClick = [this] { showQuantizeMenu(); };
+    toolbarQuantize.setTitle ("Quantize grid");
+    toolbarQuantize.setTooltip ("The note value Quantize snaps to: Quantize on the Patterns page, and recorded hits "
+                                "while Quantize is on (Drums and Sequencer pages).");
+    addAndMakeVisible (toolbarQuantize);
     toolbarTarget.setFont (theme::font (13.0f));
     toolbarTarget.setColour (juce::Label::textColourId, theme::textDim);
     toolbarTarget.setJustificationType (juce::Justification::centredRight);
@@ -361,6 +366,8 @@ void SliceLabEditor::resized()
     toolbarStop.setBounds (historyControls.removeFromRight (62));
     historyControls.removeFromRight (6);
     toolbarPlay.setBounds (historyControls.removeFromRight (62));
+    historyControls.removeFromRight (14);
+    toolbarQuantize.setBounds (historyControls.removeFromRight (124));
     historyControls.removeFromRight (8);
     toolbarTarget.setBounds (historyControls.removeFromRight (260));
 
@@ -808,6 +815,7 @@ void SliceLabEditor::refreshToolbarPlayback()
                                            : "Play the Grid arrangement, as arranged");
     toolbarStop.setTooltip (taking ? "Stop recording and playback" : "Stop playback");
     toolbarPlay.setTitle ("Play Grid arrangement");
+    toolbarQuantize.setButtonText ("Quantize 1/" + juce::String (s.quantizeDivision.load()) + juce::String::fromUTF8 (" \xe2\x96\xbe"));
     toolbarStop.setTitle ("Stop");
 
     const bool countingIn = takeState == seq::TakeState::armed || takeState == seq::TakeState::countIn;
@@ -874,6 +882,28 @@ void SliceLabEditor::startToolbarTake (seq::RecordingSource source)
     juce::String error;
     if (proc.startRecordingTake (error, source) < 0)
         juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Record pattern", error);
+}
+
+void SliceLabEditor::showQuantizeMenu()
+{
+    juce::PopupMenu menu;
+    menu.addSectionHeader ("Quantize to");
+    const int current = proc.getSequencer().quantizeDivision.load();
+    const std::pair<int, const char*> notes[] = { { 4, "1/4 note" }, { 8, "1/8 note" }, { 16, "1/16 note" },
+                                                  { 32, "1/32 note" }, { 64, "1/64 note" } };
+    for (const auto& [value, name] : notes)
+        menu.addItem (value, name, true, value == current);
+    juce::Component::SafePointer<SliceLabEditor> safe (this);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (toolbarQuantize), [safe] (int value)
+    {
+        if (safe == nullptr || value == 0) return;
+        {
+            const SliceLabProcessor::HistoryEdit history (safe->proc);
+            safe->proc.getSequencerUnlocked().quantizeDivision = value;
+        }
+        safe->setStatus ("Quantize grid: 1/" + juce::String (value) + " note");
+        safe->refreshToolbarPlayback();
+    });
 }
 
 void SliceLabEditor::showToolbarRecordSetup()
