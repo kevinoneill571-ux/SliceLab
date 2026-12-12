@@ -7,6 +7,7 @@
     pattern's length, whether the Grid's song uses it, its parts (drums, chops, bass, each track)
     with their lengths in bars and a strip of its steps. The x on a part deletes just that part;
     Delete clears the whole pattern; Quantize snaps its recorded hits to the Quantize grid for good.
+    Dragging a lit step in the strip moves the notes on it to another step.
     In each row's bottom right
     corner, play / pause and stop audition that pattern on its own (while Live isn't playing). Deleting a pattern the
     song uses asks first, then removes its blocks from the song. */
@@ -29,6 +30,7 @@ public:
     void deletePatternNow (int pattern);
     void deletePartNow (int pattern, seq::RowKind, int trackUid);
     void quantizeNow (int pattern);
+    void moveStepNow (int pattern, int from, int to);
 
 private:
     struct PartInfo
@@ -38,7 +40,7 @@ private:
         juce::Rectangle<int> chip, cross;
     };
 
-    class Row : public juce::Component
+    class Row : public juce::Component, public juce::SettableTooltipClient
     {
     public:
         Row (PatternsView&, int pattern);
@@ -47,7 +49,15 @@ private:
         void mouseDown (const juce::MouseEvent&) override;
         void mouseMove (const juce::MouseEvent&) override;
         void mouseExit (const juce::MouseEvent&) override;
+        void mouseDrag (const juce::MouseEvent&) override;
+        void mouseUp (const juce::MouseEvent&) override;
 
+        /** Where the step strip is: its first cell, size, and steps per cell (1, or 4 for long patterns). */
+        struct Strip { int x0 = 0, top = 0, cell = 0, group = 1, cells = 0; bool shown = false; };
+        Strip strip() const;
+        /** The step under x in the strip (clamped to the pattern), or -1 when it isn't over it. */
+        int stepAt (juce::Point<int>, bool clamp) const;
+        int dragFrom = -1, dragTo = -1;
         PatternsView& owner;
         int pattern;
         std::vector<PartInfo> parts;

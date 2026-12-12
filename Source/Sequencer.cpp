@@ -710,6 +710,37 @@ int Sequencer::quantizePattern (int index, int division)
     return moved;
 }
 
+bool Sequencer::moveStep (int index, int from, int to)
+{
+    if (index < 0 || index >= patternCount() || from == to) return false;
+    auto& pat = patterns[(size_t) index];
+    const int patLen = juce::jlimit (1, kMaxSteps, pat.length);
+    bool moved = false;
+    for (auto& lane : pat.lanes)
+    {
+        if (! lane.isSound()) continue;
+        const int len = juce::jlimit (1, kMaxSteps, lane.lengthIn (patLen));
+        if (from < 0 || to < 0 || from >= len || to >= len || ! lane.steps[(size_t) from].on) continue;
+        const Step source = lane.steps[(size_t) from];
+        std::vector<StepHit> movedHits;
+        std::vector<StepHit> kept;
+        for (const auto& h : lane.hits)
+            (h.step == from ? movedHits : kept).push_back (h);
+        lane.hits = std::move (kept);
+        lane.steps[(size_t) from] = Step{};
+        auto& target = lane.steps[(size_t) to];
+        if (! target.on) target = source;
+        for (auto h : movedHits)
+        {
+            h.step = to;
+            h.phase = 0.0;
+            lane.addHit (h);
+        }
+        moved = true;
+    }
+    return moved;
+}
+
 void Sequencer::applyRecordedHit (const RecordedHit& h)
 {
     auto& pat = patterns[(size_t) patternIndex (h.pattern)];

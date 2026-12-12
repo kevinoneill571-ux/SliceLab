@@ -176,6 +176,16 @@ void PatternsView::quantizeNow (int pattern)
     refresh();
 }
 
+void PatternsView::moveStepNow (int pattern, int from, int to)
+{
+    bool moved = false;
+    proc.editSequencer ([&] (seq::Sequencer& s) { moved = s.moveStep (pattern, from, to); });
+    if (moved && onStatus)
+        onStatus ("Pattern " + juce::String (pattern + 1) + ": moved the notes on step " + juce::String (from + 1)
+                      + " to step " + juce::String (to + 1), false);
+    refresh();
+}
+
 void PatternsView::askDeletePattern (int pattern)
 {
     if (! proc.getSequencer().patternInSong (pattern)) { deletePatternNow (pattern); return; }
@@ -344,32 +354,88 @@ void PatternsView::Row::paint (juce::Graphics& g)
     }
 
     // the step strip, under the parts
-    if (! parts.empty())
+    if (const auto st = strip(); st.shown)
     {
-        const int top = parts.back().chip.getBottom() + 8;
-        const int x0 = parts.front().chip.getX();
-        // long patterns: one cell per 4 steps (a beat at 1/16), lit if any of them has a hit
-        const int group = length > 64 ? 4 : 1;
-        const int n = (length + group - 1) / group;
+        const int group = st.group, n = st.cells, cell = st.cell, x0 = st.x0, top = st.top;
         // the playhead: the step playing, or where it paused
         int head = -1;
         if (state == Playing::playing && current && s.getStep() >= 0) head = (s.getStep() % length) / group;
         else if (state == Playing::paused && s.getPausedStep() >= 0) head = (s.getPausedStep() % length) / group;
-        const int cell = juce::jlimit (3, 10, (open.getX() - 24 - x0) / juce::jmax (1, n) - 2);
-        if (top + cell <= getHeight())
-            for (int c = 0; c < n; ++c)
+        for (int c = 0; c < n; ++c)
+        {
+            bool on = false;
+            for (int i = c * group; i < juce::jmin (length, (c + 1) * group) && i < (int) steps.size(); ++i) on = on || steps[(size_t) i];
+            // dragging: the step being moved shows where it will land
+            if (dragFrom >= 0 && c == dragFrom) on = dragTo == dragFrom;
+            if (dragFrom >= 0 && c == dragTo) on = true;
+            const juce::Rectangle<int> box (x0 + c * (cell + 2), top, cell, cell);
+            g.setColour (on ? theme::wave : theme::control);
+            g.fillRect (box);
+            if (dragFrom >= 0 && c == dragTo)
             {
-                bool on = false;
-                for (int i = c * group; i < juce::jmin (length, (c + 1) * group) && i < (int) steps.size(); ++i) on = on || steps[(size_t) i];
-                g.setColour (on ? theme::wave : theme::control);
-                g.fillRect (x0 + c * (cell + 2), top, cell, cell);
-                if (c == head)
-                {
-                    g.setColour (theme::marker);
-                    g.drawRect (juce::Rectangle<int> (x0 + c * (cell + 2), top, cell, cell).expanded (1), 1);
-                }
+                g.setColour (theme::text);
+                g.drawRect (box.expanded (1), 1);
             }
+            else if (c == head)
+            {
+                g.setColour (theme::marker);
+                g.drawRect (box.expanded (1), 1);
+            }
+        }
+        // the beat numbers under the strip (bar.beat at 1/16), to see where a note sits
+        if (group == 1 && cell >= 8 && top + cell + 12 <= getHeight())
+        {
+            g.setColour (theme::textDim);
+            g.setFont (theme::font (10.0f));
+            const int perBeat = juce::jmax (1, (int) std::lround (1.0 / seq::stepBeats (stepSize)));
+            for (int c = 0; c < n; c += perBeat)
+                g.drawText (juce::String (c / perBeat + 1), x0 + c * (cell + 2), top + cell + 1, cell * 2, 11,
+                            juce::Justification::centredLeft);
+        }
     }
+}
+
+PatternsView::Row::Strip PatternsView::Row::strip() const
+{
+    Strip st;
+    if (parts.empty()) return st;
+    st.top = parts.back().chip.getBottom() + 8;
+    st.x0 = parts.front().chip.getX();
+    // long patterns: one cell per 4 steps (a beat at 1/16), lit if any of them has a hit
+    st.group = length > 64 ? 4 : 1;
+    st.cells = (length + st.group - 1) / st.group;
+    st.cell = juce::jlimit (3, 16, (open.getX() - 24 - st.x0) / juce::jmax (1, st.cells) - 2);
+    st.cell = juce::jmin (st.cell, getHeight() - st.top - 14);
+    st.shown = st.cell >= 3;
+    return st;
+}
+
+int PatternsView::Row::stepAt (juce::Point<int> p, bool clamp) const
+{
+    const auto st = strip();
+    if (! st.shown) return -1;
+    if (! clamp && (p.y < st.top - 3 || p.y > st.top + st.cell + 3)) return -1;
+    const int c = (p.x - st.x0 + 1) / (st.cell + 2);
+    if (! clamp && (p.x < st.x0 || c >= st.cells)) return -1;
+    return juce::jlimit (0, st.cells - 1, c);
+}
+
+void PatternsView::Row::mouseDrag (const juce::MouseEvent& e)
+{
+    if (dragFrom < 0) return;
+    const int to = stepAt (e.getPosition(), true);
+    if (to != dragTo) { dragTo = to; repaint(); }
+}
+
+void PatternsView::Row::mouseUp (const juce::MouseEvent&)
+{
+    if (dragFrom < 0) return;
+    const int from = dragFrom, to = dragTo, pat = pattern;
+    dragFrom = dragTo = -1;
+    repaint();
+    if (to < 0 || to == from) return;
+    juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<PatternsView> (&owner), pat, from, to]
+                                     { if (safe != nullptr) safe->moveStepNow (pat, from, to); });
 }
 
 void PatternsView::Row::mouseMove (const juce::MouseEvent& e)
@@ -377,7 +443,11 @@ void PatternsView::Row::mouseMove (const juce::MouseEvent& e)
     int h = -1;
     for (int i = 0; i < (int) parts.size(); ++i) if (parts[(size_t) i].cross.contains (e.getPosition())) h = i;
     if (h != hoverCross) { hoverCross = h; repaint(); }
-    setMouseCursor (h >= 0 ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+    const int step = strip().group == 1 ? stepAt (e.getPosition(), false) : -1;
+    const bool onNote = step >= 0 && step < (int) steps.size() && steps[(size_t) step];
+    setMouseCursor (h >= 0 ? juce::MouseCursor::PointingHandCursor
+                           : onNote ? juce::MouseCursor::DraggingHandCursor : juce::MouseCursor::NormalCursor);
+    setTooltip (onNote ? "Drag to move the notes on this step" : juce::String());
 }
 
 void PatternsView::Row::mouseExit (const juce::MouseEvent&)
@@ -395,5 +465,12 @@ void PatternsView::Row::mouseDown (const juce::MouseEvent& e)
             juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<PatternsView> (&owner), pat, part]
                                              { if (safe != nullptr) safe->deletePartNow (pat, part.kind, part.trackUid); });
             return;
+        }
+    // a lit step in the strip: drag it to move its notes (long patterns show 4 steps a cell: open them to move notes)
+    if (strip().group == 1)
+        if (const int step = stepAt (e.getPosition(), false); step >= 0 && step < (int) steps.size() && steps[(size_t) step])
+        {
+            dragFrom = dragTo = step;
+            repaint();
         }
 }

@@ -1700,6 +1700,20 @@ int main()
                     CHECK (l.steps[0].on && l.steps[4].on && ! l.steps[3].on && ! l.steps[15].on && l.steps[9].on,
                            "the steps follow their hits; a clicked-in step stays");
                     CHECK (sq.quantizePattern (take, 16) == 0, "quantizing again changes nothing");
+                    // drag a step on the Patterns page: its notes move, on the grid
+                    {
+                        auto& lane = sq.patterns[(size_t) take].lanes.front();
+                        lane.hits[1].phase = 0.4;   // a note left off the grid
+                        lane.steps[4].ties = 1;
+                        CHECK (sq.moveStep (take, 4, 6) && ! lane.steps[4].on && lane.steps[6].on
+                                   && lane.hitsAt (6).size() == 1 && lane.hitsAt (6)[0].phase == 0.0 && lane.hitsAt (6)[0].velocity == 0.9f
+                                   && lane.hitsAt (4).empty(),
+                               "moving a step takes its note to the new step, on the grid, keeping its velocity");
+                        CHECK (sq.moveStep (take, 6, 0) && lane.hitsAt (0).size() == 2 && lane.steps[0].on,
+                               "moved onto a step that already has a note, both stay");
+                        CHECK (sq.moveStep (take, 9, 10) && lane.steps[10].on && ! lane.steps[9].on, "a clicked-in step moves too");
+                        CHECK (! sq.moveStep (take, 3, 5), "an empty step moves nothing");
+                    }
                     sq.patterns[(size_t) take].lanes.front().addHit ({ 6, 0.3, 0.0, 1.0f, 36 });
                     sq.quantizePattern (take, 8);
                     CHECK (sq.patterns[(size_t) take].lanes.front().hits.back().step == 6 || sq.patterns[(size_t) take].lanes.front().hits.back().step == 8,

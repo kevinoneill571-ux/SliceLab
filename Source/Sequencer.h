@@ -299,6 +299,11 @@ namespace seq
             moved. */
         int quantizePattern (int index, int division);
 
+        /** Patterns page: moves every note on step `from` of pattern `index` to step `to`, on the
+            grid (played timing dropped), on each instrument lane long enough for both. A note
+            already on `to` stays, and the moved ones join it. Returns true if anything moved. */
+        bool moveStep (int index, int from, int to);
+
         /** Writes a recorded hit into its take pattern at its played position. */
         void applyRecordedHit (const RecordedHit&);
 
