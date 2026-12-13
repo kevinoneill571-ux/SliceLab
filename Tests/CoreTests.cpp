@@ -1458,6 +1458,59 @@ int main()
             CHECK (sq.isRunning() && ! workAfter, "leaving the Drums page puts the Grid's own Drums row back");
         }
 
+        std::cout << "Grid loop\n";
+        {
+            // a 1-bar drum pattern in bar 1 of the Grid, a 2-bar loop over bars 1-2: the kick comes every 2 bars
+            SliceLabProcessor p;
+            p.setPlayConfigDetails (0, 2, SR, 512);
+            p.prepareToPlay (SR, 512);
+            auto& sq = p.getSequencerUnlocked();
+            p.editSequencer ([] (seq::Sequencer& s)
+            {
+                for (auto& ln : s.patterns[1].lanes) ln.clear();
+                s.patterns[1].lanes[1].steps[0].on = true;
+                s.syncRows ([] (int) { return true; }, {});
+                for (auto& row : s.song.rows)
+                    if (row.kind == seq::RowKind::drums) row.blocks = { { 1, 0, 1 } };
+                s.song.loop = true;
+                s.song.loopStart = 0;
+                s.song.loopEnd = 1;
+                s.songMode = true;
+            }, false);
+            const int barSamples = (int) (SR * 2.0);   // 120 bpm
+            auto kicks = [&] (bool live)
+            {
+                std::array<seq::Event, 64> events {};
+                int hits = 0;
+                double ppq = 0.0;
+                for (int done = 0; done < barSamples * 6 - 1024; done += 512)
+                {
+                    const int n = sq.process (512, SR, 120, live, ppq, events.data(), 64);
+                    hits += n;
+                    ppq += 512.0 / SR * 2.0;
+                }
+                return hits;
+            };
+            sq.playFromToolbar (seq::Sequencer::toolbarGrid);
+            const int own = kicks (false);
+            sq.stop();
+            CHECK (own == 3, "playing by itself, the Grid loop repeats bars 1-2 (" + std::to_string (own) + " kicks in 6 bars)");
+            const int withLive = kicks (true);
+            CHECK (withLive == 3, "while Live plays, the Grid loop repeats too (" + std::to_string (withLive) + " kicks in 6 bars)");
+            p.editSequencer ([] (seq::Sequencer& s)
+            {
+                for (auto& row : s.song.rows)
+                    if (row.kind == seq::RowKind::drums) row.blocks = { { 1, 2, 1 } };
+                s.song.loopStart = 2;
+                s.song.loopEnd = 3;
+            }, false);
+            const int later = kicks (true);
+            CHECK (later == 2, "Live starting before a later loop plays up to it, then round it (" + std::to_string (later) + ")");
+            p.editSequencer ([] (seq::Sequencer& s) { s.song.loop = false; }, false);
+            const int straight = kicks (true);
+            CHECK (straight == 1, "with Loop off, Live plays the Grid straight through (" + std::to_string (straight) + ")");
+        }
+
         std::cout << "Saved drum pattern settings\n";
         for (const bool hybrid : { false, true })
         {
