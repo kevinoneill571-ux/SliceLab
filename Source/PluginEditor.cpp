@@ -559,7 +559,11 @@ void SliceLabEditor::setViewMode (int mode)
     const bool ed = editMode(), tr = tracksMode(), sm = samplerMode(), bm = bassMode(), dm = drumMode(), qm = seqMode(), gm = gridMode();
     // the Grid page plays the song; the Drums and Sequencer pages play the pattern you're editing
     if (wasGrid != gm) proc.getSequencerUnlocked().clearToolbarStop();
-    proc.getSequencerUnlocked().songMode = gm;
+    {
+        // once the Grid plays it keeps playing on every page, until playback stops
+        auto& sq = proc.getSequencerUnlocked();
+        sq.songMode = gm || (sq.songMode.load() && sq.isRunning() && sq.playsSong());
+    }
     proc.setDrumWorkMode (dm);   // the Drums page edits and plays its working pattern
     const bool full = fullPage();
     for (int b = 0; b < numPageButtons; ++b)
@@ -1121,6 +1125,11 @@ void SliceLabEditor::timerCallback()
         receiveCrateSample (false);
     }
     refreshTempoField();
+    {
+        // the Grid kept playing on another page: when it stops, that page plays its own pattern again
+        auto& sq = proc.getSequencerUnlocked();
+        if (sq.songMode.load() && ! gridMode() && ! sq.isRunning()) sq.songMode = false;
+    }
     {
         // the Export button turns red while stems are being recorded from Live
         const bool rec = proc.stemRecording != nullptr;

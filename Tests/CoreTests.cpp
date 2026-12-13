@@ -1886,6 +1886,94 @@ int main()
             }
         }
 
+        std::cout << "The Grid keeps playing on every page\n";
+        {
+            struct FakeLive : juce::AudioPlayHead
+            {
+                double bpm = 120.0; bool playing = false; double ppq = 0.0;
+                juce::Optional<PositionInfo> getPosition() const override
+                {
+                    PositionInfo info;
+                    info.setBpm (bpm);
+                    info.setIsPlaying (playing);
+                    info.setPpqPosition (ppq);
+                    return info;
+                }
+            } live;
+            for (const bool withLive : { false, true })
+            {
+                SliceLabProcessor p;
+                p.setPlayConfigDetails (0, 2, SR, 512);
+                p.prepareToPlay (SR, 512);
+                if (withLive) p.setPlayHead (&live);
+                live.playing = false; live.ppq = 0.0;
+                // a bass pattern with a note on every beat, on the Grid for 2 bars, looped
+                p.editSequencer ([] (seq::Sequencer& s)
+                {
+                    auto& pat = s.patterns[0];
+                    pat = seq::Pattern{};
+                    seq::Lane bass;
+                    bass.kind = seq::LaneKind::bass;
+                    for (int i = 0; i < 16; i += 4) { bass.steps[(size_t) i].on = true; bass.steps[(size_t) i].note = 48; bass.steps[(size_t) i].ties = 2; }
+                    pat.lanes.push_back (bass);
+                    s.syncRows ([] (int) { return true; }, {});
+                    for (auto& r : s.song.rows)
+                        if (r.kind == seq::RowKind::bass) r.blocks.push_back ({ 0, 0, 2 });
+                    s.song.loop = true;
+                    s.song.loopStart = 0;
+                    s.song.loopEnd = 1;
+                    s.current = 1;   // the pattern on screen elsewhere is an empty one
+                });
+                p.viewMode = SliceLabProcessor::kGridPage;
+                std::unique_ptr<juce::AudioProcessorEditor> editor (p.createEditor());
+                editor->setSize (1100, 880);
+                SegmentedControl* pages = nullptr;
+                for (auto* child : editor->getChildren())
+                    if (auto* control = dynamic_cast<SegmentedControl*> (child); control && control->getSelected() == 8) pages = control;
+                CHECK (pages != nullptr, "found the page selector on the Grid page");
+                if (pages == nullptr) continue;
+                juce::AudioBuffer<float> io (2, 512);
+                auto loudness = [&] (int blocks)
+                {
+                    float peak = 0.0f;
+                    for (int i = 0; i < blocks; ++i)
+                    {
+                        juce::MidiBuffer none;
+                        p.processBlock (io, none);
+                        peak = juce::jmax (peak, io.getMagnitude (0, 512));
+                        if (live.playing) live.ppq += 512.0 / SR * live.bpm / 60.0;
+                    }
+                    return peak;
+                };
+                if (withLive) live.playing = true;
+                else p.setToolbarPlayback (seq::Sequencer::toolbarGrid, true);
+                const std::string how = withLive ? "with Live playing" : "from SliceLab's Play";
+                CHECK (loudness (100) > 0.01f, "the Grid plays " + how);
+                const char* names[] = { "Sampler", "Dig", "Edit", "Tracks", "Bass", "Drums", "Sequencer", "Patterns", "Grid" };
+                for (const int page : { 5, 0, 2, 3, 4, 6, 7, 1, 8, 5 })
+                {
+                    pages->setSelected (page, true);
+                    CHECK (loudness (100) > 0.01f, std::string ("the Grid keeps playing on the ") + names[page] + " page " + how);
+                }
+                // stopped, the other pages go back to playing their own pattern with Live
+                if (withLive)
+                {
+                    live.playing = false;
+                    loudness (4);
+                    pages->setSelected (6, true);
+                    loudness (4);
+                    CHECK (! p.getSequencer().playsSong(), "once Live stops, the Sequencer page plays its pattern again");
+                }
+                else
+                {
+                    p.setToolbarPlayback (seq::Sequencer::toolbarGrid, false);
+                    loudness (200);
+                    CHECK (loudness (20) < 0.001f, "Stop stops the Grid from another page");
+                }
+                p.setPlayHead (nullptr);
+            }
+        }
+
         std::cout << "Bank-aware typing shortcuts\n";
         {
             SliceLabProcessor p;
