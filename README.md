@@ -290,6 +290,10 @@ A step sequencer runs across the whole plugin: it plays the drums, and also **ch
   **Play** loops it on its own, always with the knobs as they are now, so every step and knob change is heard
   straight away. Click the strip to **load** a saved drum pattern into it (this also sets the knobs it was saved
   with) or to clear all steps. Leaving the Drums page stops it.
+- **Each machine has its own working pattern**, like two tracks sharing one page. Picking Hybrid brings up
+  Hybrid's beat (empty the first time) and Analog's waits, steps intact, until you pick Analog again. A beat
+  always plays on its own machine, so switching never changes how another beat sounds. Loading a saved
+  pattern puts it on the machine it was saved with.
 - While the **Grid** plays (top Play), the working pattern plays along with it in place of the Grid's Drums row
   for the machine selected (Analog or Hybrid). The other machine's row keeps playing, so you can try out a
   Hybrid beat over the Analog one you already arranged, or the other way round. You hear new steps against

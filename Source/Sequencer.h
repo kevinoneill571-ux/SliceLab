@@ -206,7 +206,7 @@ namespace seq
         int lengthSamples = 0;       // for chops, pads and bass notes: when to let go
         int note = 0;                // bass
         float playedVelocity = -1.0f; // negative for a programmed step
-        int machine = -1;            // drums: the Grid row's machine (0 Analog, 1 Hybrid), -1 = the pattern's own
+        int machine = -1;            // drums: the Grid row's or working pattern's machine (0 Analog, 1 Hybrid), -1 = the pattern's own
     };
 
     /** The patterns and the engine that plays them. */
@@ -322,11 +322,18 @@ namespace seq
             it plays instead of the current pattern, and nothing else plays alongside it. */
         Pattern drumWork;
         std::atomic<bool> drumWorkMode { false };
-        /** The machine the Drums page has selected (0 Analog, 1 Hybrid). While the working
-            pattern plays along with the Grid it replaces only that machine's Drums row. */
+        /** The machine the working pattern belongs to (0 Analog, 1 Hybrid). Each machine has its own
+            working pattern, like two tracks on one page: `drumWork` is the one for this machine, and
+            the other machine's waits in `drumWorkOther`. It always plays on its own machine, and while
+            it plays along with the Grid it replaces only that machine's Drums row. */
         std::atomic<int> drumWorkMachine { 0 };
         /** The pattern it was last saved as or loaded from (-1 = none), for its label. */
         std::atomic<int> drumWorkFrom { -1 };
+        /** The other machine's working pattern, and what it was saved as or loaded from. */
+        Pattern drumWorkOther;
+        int drumWorkOtherFrom = -1;
+        /** Brings `machine`'s working pattern forward (call under the lock). Returns true if it changed. */
+        bool selectDrumWork (int machine);
         /** Events from the working pattern carry this as their pattern (it isn't in `patterns`). */
         int drumWorkIndex() const noexcept { return patternCount(); }
 

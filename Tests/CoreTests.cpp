@@ -1408,7 +1408,7 @@ int main()
 
             // a set from before the working pattern starts it from the open pattern's drums
             auto old = sq.toTree ([] (int) { return -1; });
-            old.removeChild (old.getChildWithName ("DRUM_WORK"), nullptr);
+            while (old.getChildWithName ("DRUM_WORK").isValid()) old.removeChild (old.getChildWithName ("DRUM_WORK"), nullptr);
             seq::Sequencer older;
             older.fromTree (old, [] (int) { return -1; });
             CHECK (older.drumWork.lanes[1 + DrumSynth::closedHat].steps[3].on && older.drumWorkFrom.load() == older.current.load()
@@ -1515,7 +1515,7 @@ int main()
                 s.song.loopStart = 0;
                 s.song.loopEnd = 3;
                 for (auto& l : s.drumWork.lanes) l.clear();
-                s.drumWork.lanes[1 + DrumSynth::closedHat].steps[0].on = true;   // the beat being tried out
+                s.drumWork.lanes[1 + DrumSynth::kick].steps[0].on = true;   // the Analog machine's working beat
             }, false);
             CHECK (seq::patternHasRow (sq.patterns[2], *rowOf (1)) && ! seq::patternHasRow (sq.patterns[2], *rowOf (0)),
                    "a Drums row's pattern list only offers patterns saved on its machine");
@@ -1523,6 +1523,16 @@ int main()
             // the bug this fixes: Grid playing, Drums page open, Hybrid selected to try a new beat
             p.apvts.getParameter ("drum_hybrid")->setValueNotifyingHost (1.0f);
             p.setDrumWorkMode (true);
+            {
+                bool any = false;
+                for (const auto& l : sq.drumWork.lanes) for (int i = 0; i < seq::kMaxSteps; ++i) any = any || l.steps[(size_t) i].on;
+                CHECK (sq.drumWorkMachine.load() == 1 && ! any && sq.drumWorkOther.lanes[1 + DrumSynth::kick].steps[0].on,
+                       "picking Hybrid brings up Hybrid's own (empty) working pattern; the Analog beat waits on Analog");
+            }
+            p.editSequencer ([&] (seq::Sequencer& s)
+            {
+                s.drumWork.lanes[1 + DrumSynth::closedHat].steps[0].on = true;   // a new Hybrid beat being tried out
+            }, false);
             sq.playFromToolbar (seq::Sequencer::toolbarGrid);
             p.setStemTap (true, 512);
             juce::AudioBuffer<float> out (2, 512);
@@ -1550,13 +1560,29 @@ int main()
                 const auto& e = events[(size_t) i];
                 analogRow = analogRow || (e.pattern == 1 && e.machine == 0);
                 hybridRow = hybridRow || e.pattern == 2;
-                work = work || (e.pattern == sq.drumWorkIndex() && e.machine == -1);
+                work = work || (e.pattern == sq.drumWorkIndex() && e.machine == 1);
             }
             CHECK (analogRow && work && ! hybridRow,
                    "the working pattern replaces only the Hybrid row; the Analog row plays on its own machine");
             p.setStemTap (false);
-            p.setDrumWorkMode (false);
+
+            // back to Analog: its beat is there as it was, and the Hybrid one waits for next time
             p.apvts.getParameter ("drum_hybrid")->setValueNotifyingHost (0.0f);
+            p.syncDrumWorkMachine();
+            CHECK (sq.drumWorkMachine.load() == 0 && sq.drumWork.lanes[1 + DrumSynth::kick].steps[0].on
+                     && ! sq.drumWork.lanes[1 + DrumSynth::closedHat].steps[0].on
+                     && sq.drumWorkOther.lanes[1 + DrumSynth::closedHat].steps[0].on,
+                   "each machine keeps its own working pattern, like two tracks on one page");
+            p.setDrumWorkMode (false);
+            {
+                juce::MemoryBlock saved;
+                p.getStateInformation (saved);
+                SliceLabProcessor r;
+                r.setStateInformation (saved.getData(), (int) saved.getSize());
+                const auto& rs = r.getSequencerUnlocked();
+                CHECK (rs.drumWork.lanes[1 + DrumSynth::kick].steps[0].on && rs.drumWorkOther.lanes[1 + DrumSynth::closedHat].steps[0].on,
+                       "a saved set keeps both machines' working patterns");
+            }
 
             // saved and reloaded: each row keeps its machine
             juce::MemoryBlock state;
