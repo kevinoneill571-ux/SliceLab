@@ -143,6 +143,7 @@ void SliceLabProcessor::prepareToPlay (double sampleRate, int)
     for (auto& v : voices) v.active = false;
     bass.prepare (sampleRate);
     for (auto& ch : bassMap) ch.fill (0);
+    bassKeysDown.fill (0);
     drums.prepare (sampleRate);
     for (auto& o : pendingOffs) o.used = false;
 }
@@ -200,7 +201,7 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         for (auto& off : pendingOffs)
             if (off.used)
             {
-                if (off.source == kBassSource) bass.noteOff (off.note);
+                if (off.source == kBassSource) releaseSequencedBass (off.note);
                 off.used = false;
             }
         clickLeft = 0;
@@ -367,7 +368,7 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             else
             {
                 auto& o = pendingOffs[(size_t) x.off];
-                if (o.source == kBassSource) bass.noteOff (o.note);
+                if (o.source == kBassSource) releaseSequencedBass (o.note);
                 else releaseVoices (o.source, o.note, kSeqChannel);
                 o.used = false;
             }
@@ -461,8 +462,13 @@ void SliceLabProcessor::handleMidi (const juce::MidiMessage& m)
         if (m.isNoteOn() && (ownChannel || pageRoute))
         {
             const int played = ownChannel ? note : juce::jlimit (0, 127, note + 16 * padBank.load (std::memory_order_relaxed));
-            if (const int old = bassMap[(size_t) ch][(size_t) note]; old > 0) bass.noteOff (old - 1);
+            if (const int old = bassMap[(size_t) ch][(size_t) note]; old > 0)
+            {
+                bass.noteOff (old - 1);
+                if (bassKeysDown[(size_t) (old - 1)] > 0) --bassKeysDown[(size_t) (old - 1)];
+            }
             bassMap[(size_t) ch][(size_t) note] = (uint8_t) (played + 1);
+            ++bassKeysDown[(size_t) played];
             bass.noteOn (played, m.getFloatVelocity());
             recordHit (seq::LaneKind::bass, 0, 0, played, false, m.getFloatVelocity());
             return;
@@ -472,6 +478,7 @@ void SliceLabProcessor::handleMidi (const juce::MidiMessage& m)
             if (const int old = bassMap[(size_t) ch][(size_t) note]; old > 0)
             {
                 bassMap[(size_t) ch][(size_t) note] = 0;
+                if (bassKeysDown[(size_t) (old - 1)] > 0) --bassKeysDown[(size_t) (old - 1)];
                 bass.noteOff (old - 1);
                 recordHit (seq::LaneKind::bass, 0, 0, old - 1, true);
                 if (ownChannel || pageRoute) return;
@@ -560,6 +567,7 @@ void SliceLabProcessor::handleMidi (const juce::MidiMessage& m)
         for (auto& v : voices) if (v.active) v.choking = true;
         bass.allNotesOff();
         for (auto& c : bassMap) c.fill (0);
+        bassKeysDown.fill (0);
     }
 }
 
@@ -801,6 +809,14 @@ void SliceLabProcessor::drainRecordedHits()
                 break;
             }
     }
+}
+
+void SliceLabProcessor::releaseSequencedBass (int note)
+{
+    // A key you are holding keeps its note sounding: a sequenced note of the same pitch ending
+    // (or the note you are recording, played back) doesn't cut it short.
+    if (note >= 0 && note < 128 && bassKeysDown[(size_t) note] > 0) return;
+    bass.noteOff (note);
 }
 
 void SliceLabProcessor::fireSequencerEvent (const seq::Event& e)

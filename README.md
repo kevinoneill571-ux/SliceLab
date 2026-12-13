@@ -308,6 +308,8 @@ A step sequencer runs across the whole plugin: it plays the drums, and also **ch
   On Drums, choose **Record live drum hits** in the menu beside Rec. The source is fixed when you arm
   the take. A live drum take saves its knob positions when armed. Other instruments can sound in the
   background without adding notes to it.
+  A bass key sounds for exactly as long as you hold it, while recording or not: the note being recorded
+  isn't played back over your key, and a sequenced note of the same pitch ending doesn't cut it short.
   Takes save the played timing and velocity. During playback, **Quantize On** snaps recorded hit starts
   to the selected grid (1/64, 1/32, 1/16, 1/8 or 1/4, default 1/16). Toggle **Quantize Off** to hear
   the saved timing again. Bass notes keep their pitch and duration in both modes.
