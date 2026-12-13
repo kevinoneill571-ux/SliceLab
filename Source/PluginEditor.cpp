@@ -50,6 +50,7 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
     redoButton.onClick = [this] { applyHistoryEdit (true); };
     addAndMakeVisible (undoButton);
     addAndMakeVisible (redoButton);
+    addAndMakeVisible (skinPicker);
 
     toolbarPlay.onClick = [this] { toolbarPlayback (true); };
     toolbarStop.onClick = [this] { toolbarPlayback (false); };
@@ -270,8 +271,9 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
     addChildComponent (exportPanel);   // last, so it covers everything
     exportPanel.onClose = [this] { grabKeyboardFocus(); };
     setResizable (true, true);
-    setResizeLimits (1000, 800, 2200, 1500);
-    setSize (1100, 880);
+    // wide enough for the sample screen (as before) with the pads at its right
+    setResizeLimits (1340, 800, 2400, 1500);
+    setSize (1440, 880);
     setWantsKeyboardFocus (true);
 
     lastAudioRevision = proc.getAudioRevision();
@@ -303,7 +305,7 @@ void SliceLabEditor::paint (juce::Graphics& g)
     g.fillAll (theme::chassis);
 
     g.setColour (theme::screen);
-    g.fillRoundedRectangle (screenArea.toFloat(), 6.0f);
+    g.fillRoundedRectangle (screenArea.toFloat(), theme::corner (6.0f));
 
     g.saveState();
     g.reduceClipRegion (screenArea);
@@ -331,28 +333,21 @@ void SliceLabEditor::paint (juce::Graphics& g)
     if (editMode())
     {
     g.setColour (theme::control);
-    g.fillRoundedRectangle (zoomArea.toFloat(), 3.0f);
+    g.fillRoundedRectangle (zoomArea.toFloat(), theme::corner (3.0f));
     g.setColour (theme::outline);
-    g.drawRoundedRectangle (zoomArea.toFloat().reduced (0.5f), 3.0f, 1.0f);
+    g.drawRoundedRectangle (zoomArea.toFloat().reduced (0.5f), theme::corner (3.0f), 1.0f);
     g.setColour (theme::text);
     g.setFont (theme::font (13.0f, true));
     g.drawText ("ZOOM", zoomArea, juce::Justification::centred);
     }
 
     g.setColour (theme::padPanel);
-    g.fillRoundedRectangle (padArea.toFloat(), 6.0f);
+    g.fillRoundedRectangle (padArea.toFloat(), theme::corner (6.0f));
 }
 
 void SliceLabEditor::resized()
 {
     auto r = getLocalBounds().reduced (10);
-    const int padH = juce::jlimit (280, 480, (int) (getHeight() * 0.42));
-    if (fullPage()) padArea = {};   // the Bass, Drums and Sequencer pages have the whole window
-    else
-    {
-        padArea = r.removeFromBottom (padH);
-        r.removeFromBottom (10);
-    }
     screenArea = r;
 
     auto s = screenArea;
@@ -374,6 +369,7 @@ void SliceLabEditor::resized()
     toolbarQuantize.setBounds (historyControls.removeFromRight (124));
     historyControls.removeFromRight (8);
     toolbarTarget.setBounds (historyControls.removeFromRight (260));
+    skinPicker.setBounds (historyControls.removeFromLeft (juce::jmin (230, juce::jmax (0, historyControls.getWidth() - 10))));
 
     if (drumMode() || seqMode())
     {
@@ -387,6 +383,13 @@ void SliceLabEditor::resized()
     gridView.setBounds (s);
     patternsView.setBounds (s);
     barArea = s.removeFromBottom (46);
+    // the pads in a column at the right (the Bass, Drums, Sequencer ... pages have the whole window)
+    if (fullPage()) padArea = {};
+    else
+    {
+        padArea = s.removeFromRight (juce::jlimit (340, 440, (int) (getWidth() * 0.3))).reduced (0, 8).withTrimmedRight (8);
+        s.removeFromRight (2);
+    }
     panelArea = s.removeFromBottom (132);
     trackWave.setBounds (s);
     samplerScreen.setBounds (s);
@@ -1514,7 +1517,7 @@ void SliceLabEditor::paintOverChildren (juce::Graphics& g)
     g.setColour (theme::red);
     g.drawRect (area, 3.0f);
     g.setFont (theme::font (26.0f, true));
-    g.setColour (juce::Colours::white);
+    g.setColour (theme::bright);
     g.drawText (toLibrary ? "DROP TO ADD TO THE LIBRARY" : "DROP TO LOAD", area, juce::Justification::centred);
 }
 

@@ -88,7 +88,7 @@ void ParamKnob::paint (juce::Graphics& g)
         g.setColour (isMouseOverOrDragging() && on ? theme::textDim : theme::outline);
         g.drawEllipse (c.x - rKnob, c.y - rKnob, rKnob * 2, rKnob * 2, 1.0f);
         const float pr = rKnob - 3.0f;
-        g.setColour (on ? juce::Colours::white : theme::textDim);
+        g.setColour (on ? theme::bright : theme::textDim);
         g.drawLine (c.x, c.y, c.x + pr * std::sin (angle), c.y - pr * std::cos (angle), 2.5f);
         return;
     }
@@ -111,9 +111,9 @@ void ParamKnob::paint (juce::Graphics& g)
         g.drawText (rightName.toUpperCase(), bar.removeFromRight (40.0f), juce::Justification::centredRight);
     }
     g.setColour (theme::control);
-    g.fillRoundedRectangle (bar, 3.0f);
+    g.fillRoundedRectangle (bar, theme::corner (3.0f));
     g.setColour (theme::outline);
-    g.drawRoundedRectangle (bar.reduced (0.5f), 3.0f, 1.0f);
+    g.drawRoundedRectangle (bar.reduced (0.5f), theme::corner (3.0f), 1.0f);
     const float x0 = bar.getX() + bar.getWidth() * centreNorm, x1 = bar.getX() + bar.getWidth() * norm;
     g.setColour (on ? arcColour : theme::textDim);
     g.fillRect (juce::Rectangle<float>::leftTopRightBottom (juce::jmin (x0, x1), bar.getY() + 3, juce::jmax (x0, x1), bar.getBottom() - 3));
@@ -132,8 +132,8 @@ void ParamKnob::paint (juce::Graphics& g)
         const float xm = bar.getX() + bar.getWidth() * juce::jlimit (0.0f, 1.0f, norm + modOffset);
         g.fillEllipse (xm - 3.0f, y - 2.0f, 6.0f, 6.0f);
     }
-    g.setColour (juce::Colours::white);
-    g.fillRoundedRectangle (juce::Rectangle<float> (x1 - 3.0f, bar.getY() - 2.0f, 6.0f, bar.getHeight() + 4.0f), 2.0f);
+    g.setColour (theme::bright);
+    g.fillRoundedRectangle (juce::Rectangle<float> (x1 - 3.0f, bar.getY() - 2.0f, 6.0f, bar.getHeight() + 4.0f), theme::corner (2.0f));
 }
 
 void ParamKnob::setModulation (float swing, float offset, juce::Colour colour)
@@ -236,25 +236,25 @@ void MorphBar::paint (juce::Graphics& g)
 {
     const auto r = getLocalBounds().toFloat();
     g.setColour (theme::control);
-    g.fillRoundedRectangle (r, 3.0f);
+    g.fillRoundedRectangle (r, theme::corner (3.0f));
     g.setColour (theme::outline);
-    g.drawRoundedRectangle (r.reduced (0.5f), 3.0f, 1.0f);
+    g.drawRoundedRectangle (r.reduced (0.5f), theme::corner (3.0f), 1.0f);
 
     static const char* names[] { "Saw octave", "Saw", "Square", "Sine" };
     const float seg = r.getWidth() / 4.0f;
     const float x = seg * 0.5f + value * seg;
     // highlight from the nearest name to the position
     g.setColour (theme::red.withAlpha (0.35f));
-    g.fillRoundedRectangle (juce::Rectangle<float> (x - seg * 0.5f, r.getY() + 2.0f, seg, r.getHeight() - 4.0f), 3.0f);
+    g.fillRoundedRectangle (juce::Rectangle<float> (x - seg * 0.5f, r.getY() + 2.0f, seg, r.getHeight() - 4.0f), theme::corner (3.0f));
     for (int i = 0; i < 4; ++i)
     {
         const float near = 1.0f - juce::jlimit (0.0f, 1.0f, std::abs (value - (float) i));
-        g.setColour (theme::textDim.interpolatedWith (juce::Colours::white, near));
+        g.setColour (theme::textDim.interpolatedWith (theme::bright, near));
         g.setFont (theme::font (15.0f, near > 0.5f));
         g.drawText (juce::String (names[i]).toUpperCase(), juce::Rectangle<float> (seg * (float) i, r.getY(), seg, r.getHeight()),
                     juce::Justification::centred);
     }
-    g.setColour (juce::Colours::white);
+    g.setColour (theme::bright);
     g.fillRect (juce::Rectangle<float> (x - 1.0f, r.getY() + 2.0f, 2.0f, r.getHeight() - 4.0f));
     if (modSwing > 0.0f)
     {
@@ -325,9 +325,9 @@ void OscDisplay::paint (juce::Graphics& g)
 {
     const auto r = getLocalBounds().toFloat();
     g.setColour (theme::screen);
-    g.fillRoundedRectangle (r, 4.0f);
+    g.fillRoundedRectangle (r, theme::corner (4.0f));
     g.setColour (theme::divider);
-    g.drawRoundedRectangle (r.reduced (0.5f), 4.0f, 1.0f);
+    g.drawRoundedRectangle (r.reduced (0.5f), theme::corner (4.0f), 1.0f);
     g.drawHorizontalLine ((int) r.getCentreY(), r.getX() + 8, r.getRight() - 8);
 
     auto& s = proc.apvts;
@@ -774,7 +774,7 @@ void BassView::updateModulation()
     {
         if (! m.comp->isVisible()) continue;
         const int t = BassSynth::lfoTargetIndex (m.paramId) - 1;
-        const auto colour = by[(size_t) t] == 2 ? lfoColour (1) : by[(size_t) t] == 3 ? juce::Colours::white : lfoColour (0);
+        const auto colour = by[(size_t) t] == 2 ? lfoColour (1) : by[(size_t) t] == 3 ? theme::bright : lfoColour (0);
         if (auto* k = dynamic_cast<ParamKnob*> (m.comp)) k->setModulation (swing[(size_t) t], offset[(size_t) t], colour);
         else if (m.comp == &morph) morph.setModulation (swing[(size_t) t], offset[(size_t) t], colour);
     }
@@ -970,16 +970,16 @@ void BassView::paint (juce::Graphics& g)
     for (const auto& sec : sections)
     {
         g.setColour (theme::header);
-        g.fillRoundedRectangle (sec.area.toFloat(), 5.0f);
+        g.fillRoundedRectangle (sec.area.toFloat(), theme::corner (5.0f));
         g.setColour (theme::divider);
-        g.drawRoundedRectangle (sec.area.toFloat().reduced (0.5f), 5.0f, 1.0f);
+        g.drawRoundedRectangle (sec.area.toFloat().reduced (0.5f), theme::corner (5.0f), 1.0f);
         g.setColour (theme::textSoft);
         g.setFont (theme::font (14.0f, true));
         g.drawText (sec.title.toUpperCase(), sec.area.reduced (10, 0).withHeight (26), juce::Justification::centredLeft);
     }
 
     g.setColour (theme::bar);
-    g.fillRoundedRectangle (bottomArea.toFloat(), 5.0f);
+    g.fillRoundedRectangle (bottomArea.toFloat(), theme::corner (5.0f));
 
     g.setColour (theme::textDim);
     g.setFont (theme::font (13.0f, true));
@@ -1017,9 +1017,9 @@ void LfoDisplay::paint (juce::Graphics& g)
 {
     const auto r = getLocalBounds().toFloat();
     g.setColour (theme::screen);
-    g.fillRoundedRectangle (r, 4.0f);
+    g.fillRoundedRectangle (r, theme::corner (4.0f));
     g.setColour (theme::divider);
-    g.drawRoundedRectangle (r.reduced (0.5f), 4.0f, 1.0f);
+    g.drawRoundedRectangle (r.reduced (0.5f), theme::corner (4.0f), 1.0f);
     const auto area = r.reduced (8.0f, 6.0f);
     g.drawHorizontalLine ((int) area.getCentreY(), area.getX(), area.getRight());
 
@@ -1039,7 +1039,7 @@ void LfoDisplay::paint (juce::Graphics& g)
     // now: the dot sits at the phase, at the level actually sent (after depth and fade in)
     const float x = area.getX() + juce::jlimit (0.0f, 1.0f, lastPhase) * area.getWidth();
     const float y = area.getCentreY() - lastOut * area.getHeight() * 0.45f;
-    g.setColour (juce::Colours::white);
+    g.setColour (theme::bright);
     g.fillEllipse (x - 4.0f, y - 4.0f, 8.0f, 8.0f);
 
     g.setColour (theme::textSoft);
@@ -1193,9 +1193,9 @@ void LfoPanel::paint (juce::Graphics& g)
     const auto area = getLocalBounds().toFloat();
     const bool mapping = mapButton.getToggleState();
     g.setColour (theme::header);
-    g.fillRoundedRectangle (area, 5.0f);
+    g.fillRoundedRectangle (area, theme::corner (5.0f));
     g.setColour (mapping ? lfoColour (lfo) : theme::divider);
-    g.drawRoundedRectangle (area.reduced (0.5f), 5.0f, mapping ? 1.5f : 1.0f);
+    g.drawRoundedRectangle (area.reduced (0.5f), theme::corner (5.0f), mapping ? 1.5f : 1.0f);
     g.setColour (lfoColour (lfo));
     g.fillEllipse (titleArea.getX() + 0.0f, titleArea.getCentreY() - 4.0f, 8.0f, 8.0f);
     g.setColour (theme::textSoft);
@@ -1258,17 +1258,17 @@ void LfoMapOverlay::paint (juce::Graphics& g)
         if ((int) i == hover)
         {
             g.setColour (colour.withAlpha (0.18f));
-            g.fillRoundedRectangle (a, 4.0f);
+            g.fillRoundedRectangle (a, theme::corner (4.0f));
         }
         g.setColour (colour.withAlpha (sp.lfos.isNotEmpty() || (int) i == hover ? 1.0f : 0.6f));
-        g.drawRoundedRectangle (a, 4.0f, (int) i == hover ? 2.0f : 1.2f);
+        g.drawRoundedRectangle (a, theme::corner (4.0f), (int) i == hover ? 2.0f : 1.2f);
         if (sp.lfos.isNotEmpty())
         {
             // which LFOs already move it
             const float w = sp.lfos.length() > 1 ? 30.0f : 16.0f;
             const auto badge = juce::Rectangle<float> (a.getRight() - w + 7.0f, a.getY() - 7.0f, w, 16.0f);
-            g.setColour (sp.lfos == "2" ? lfoColour (1) : sp.lfos == "1" ? lfoColour (0) : juce::Colours::white);
-            g.fillRoundedRectangle (badge, 8.0f);
+            g.setColour (sp.lfos == "2" ? lfoColour (1) : sp.lfos == "1" ? lfoColour (0) : theme::bright);
+            g.fillRoundedRectangle (badge, theme::corner (8.0f));
             g.setColour (theme::paleText);
             g.setFont (theme::font (11.0f, true));
             g.drawText (sp.lfos, badge, juce::Justification::centred);

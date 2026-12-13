@@ -388,9 +388,9 @@ void WaveformView::paint (juce::Graphics& g)
     if (! cropMode && hasRange())
     {
         const float x0 = sampleToX (rangeStart), x1 = sampleToX (rangeEnd);
-        g.setColour (juce::Colours::white.withAlpha (0.2f));
+        g.setColour (theme::bright.withAlpha (0.2f));
         g.fillRect (juce::Rectangle<float> (x0, (float) waveArea.getY(), x1 - x0, (float) waveArea.getHeight()));
-        g.setColour (juce::Colours::white.withAlpha (0.8f));
+        g.setColour (theme::bright.withAlpha (0.8f));
         g.drawVerticalLine ((int) x0, (float) waveArea.getY(), (float) waveArea.getBottom());
         g.drawVerticalLine ((int) x1, (float) waveArea.getY(), (float) waveArea.getBottom());
     }
@@ -403,9 +403,9 @@ void WaveformView::paint (juce::Graphics& g)
     g.restoreState();
 
     // overview strip
-    g.setColour (juce::Colour (0xff16181b));
+    g.setColour (theme::chassis);
     g.fillRect (overviewArea);
-    drawWave (g, overviewArea.reduced (0, 1), 0.0, d.numSamples(), theme::waveBg.brighter (0.4f));
+    drawWave (g, overviewArea.reduced (0, 1), 0.0, d.numSamples(), theme::light ? theme::wave : theme::waveBg.brighter (0.4f));
     const double n = d.numSamples();
     const float vx0 = overviewArea.getX() + (float) (viewStart / n) * overviewArea.getWidth();
     const float vw = juce::jmax (4.0f, (float) (viewLen / n) * overviewArea.getWidth());
@@ -426,7 +426,7 @@ void WaveformView::drawSliceMarkers (juce::Graphics& g, int selected)
 
         if (xs >= waveArea.getX() - 30 && xs <= waveArea.getRight() + 1)
         {
-            g.setColour (isSel ? juce::Colours::white : theme::marker);
+            g.setColour (isSel ? theme::bright : theme::marker);
             g.fillRect (xs - (isSel ? 1.0f : 0.5f), (float) waveArea.getY(), isSel ? 2.0f : 1.2f, (float) waveArea.getHeight());
 
             const juce::String label (i + 1);
@@ -434,7 +434,7 @@ void WaveformView::drawSliceMarkers (juce::Graphics& g, int selected)
             const auto tag = startTag (xs, i);
             if (tag.getX() > lastTagRight + 2.0f || isSel)
             {
-                g.setColour (isSel ? juce::Colours::white : theme::marker);
+                g.setColour (isSel ? theme::bright : theme::marker);
                 g.fillRect (tag);
                 g.setColour (theme::markerText);
                 g.drawText (label, tag, juce::Justification::centred);
@@ -459,7 +459,7 @@ void WaveformView::drawSliceMarkers (juce::Graphics& g, int selected)
         const auto tab = endTag (xe);
         g.setColour (theme::endTab);
         g.fillRect (tab);
-        g.setColour (juce::Colours::white);
+        g.setColour (theme::bright);
         g.setFont (theme::font (13.0f, true));
         g.drawText ("E", tab, juce::Justification::centred);
     }
@@ -469,7 +469,7 @@ void WaveformView::drawSliceMarkers (juce::Graphics& g, int selected)
         const float xc = sampleToX (cue);
         if (xc >= waveArea.getX() && xc <= waveArea.getRight())
         {
-            g.setColour (juce::Colours::white.withAlpha (0.85f));
+            g.setColour (theme::bright.withAlpha (0.85f));
             const float dashes[] = { 3.0f, 3.0f };
             g.drawDashedLine (juce::Line<float> (xc, (float) waveArea.getY(), xc, (float) waveArea.getBottom()), dashes, 2, 1.0f);
             juce::Path tri;
@@ -480,7 +480,7 @@ void WaveformView::drawSliceMarkers (juce::Graphics& g, int selected)
     }
 
     // playheads
-    g.setColour (juce::Colours::white);
+    g.setColour (theme::bright);
     for (size_t v = 0; v < proc.voicePlayheads.size(); ++v)
     {
         if (proc.voiceSources[v].load (std::memory_order_relaxed) != SliceLabProcessor::kEditorSource) continue;
@@ -520,7 +520,7 @@ void WaveformView::drawSliceMarkers (juce::Graphics& g, int selected)
 
     if (manualMode && ! trimMode)
     {
-        g.setColour (juce::Colours::white.withAlpha (0.85f));
+        g.setColour (theme::bright.withAlpha (0.85f));
         g.setFont (theme::font (14.0f, true));
         g.drawText ("MANUAL  -  CLICK TO ADD A SLICE", waveArea.reduced (8, 28).removeFromTop (18),
                     juce::Justification::topRight);

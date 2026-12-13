@@ -1,61 +1,135 @@
 #pragma once
 
 #include <juce_gui_basics/juce_gui_basics.h>
+#include <map>
+#include <vector>
 
-/** Colours, fonts and LookAndFeel for the MPC-style sample editor look. */
+/** Colours, fonts and LookAndFeel for the MPC-style sample editor look.
+
+    The look comes in skins (Studio Dark, Ivory Hardware, Phosphor ...). The colours, font and
+    corner rounding below are the current skin's: theme::reskin() switches them all, in every open
+    SliceLab window, and remembers the choice for next time. Code reads them when it paints, so it
+    always draws with the current skin. */
 namespace theme
 {
-    const juce::Colour chassis    { 0xff121315 };
-    const juce::Colour screen     { 0xff1c1e22 };
-    const juce::Colour header     { 0xff24272c };
-    const juce::Colour bar        { 0xff191b1f };
-    const juce::Colour padPanel   { 0xff18191c };
-    const juce::Colour control    { 0xff2b2f36 };
-    const juce::Colour outline    { 0xff444a53 };
-    const juce::Colour divider    { 0xff33373e };
-    const juce::Colour text       { 0xffe6eaee };
-    const juce::Colour textSoft   { 0xffc9ced6 };
-    const juce::Colour textDim    { 0xff8e959e };
-    const juce::Colour red        { 0xffe5203a };
-    const juce::Colour orange     { 0xfff0a020 };   // focused data field
-    const juce::Colour pale       { 0xffd3ebf1 };   // active pill / segment
-    const juce::Colour paleText   { 0xff1d3a44 };
+    // Every skin colour, in the order clashes are resolved (see applySkin), with Studio Dark's value.
+    #define SLICELAB_THEME_COLOURS(X) \
+        X (text,       0xffe6eaee)   \
+        X (textSoft,   0xffc9ced6)   \
+        X (textDim,    0xff8e959e)   \
+        X (bright,     0xffffffff)   /* the strongest text: values, selected things */ \
+        X (red,        0xffe5203a)   /* Rec, primary buttons, knob arcs */ \
+        X (redText,    0xffffffff)   /* text on red */ \
+        X (orange,     0xfff0a020)   /* focused data field */ \
+        X (pale,       0xffd3ebf1)   /* active pill / segment */ \
+        X (paleText,   0xff1d3a44)   \
+        X (marker,     0xff63e463)   /* slice lines and tags */ \
+        X (markerText, 0xff10300f)   \
+        X (green,      0xff3fbf5a)   /* the master Play button */ \
+        X (greenText,  0xff0f2a14)   \
+        X (lfo,        0xff38d6e0)   /* the Bass LFO 1 and what it moves */ \
+        X (lfo2,       0xffb48cff)   /* the Bass LFO 2 */ \
+        X (endTab,     0xffe8336d)   \
+        X (chassis,    0xff121315)   \
+        X (screen,     0xff1c1e22)   \
+        X (header,     0xff24272c)   \
+        X (bar,        0xff191b1f)   \
+        X (padPanel,   0xff18191c)   \
+        X (control,    0xff2b2f36)   \
+        X (outline,    0xff444a53)   \
+        X (divider,    0xff33373e)   \
+        X (waveOut,    0xff1f4f5c)   /* waveform area outside any slice */ \
+        X (waveBg,     0xff2b6c7d)   \
+        X (waveSel,    0xff3f95ab)   /* selected slice */ \
+        X (wave,       0xffc4f1fb)   \
+        X (padBody,    0xff0c0c0e)   \
+        X (ledEmpty,   0xffe5203a)   /* no sample assigned */ \
+        X (ledHas,     0xfff5c400)   \
+        X (ledSel,     0xff63e463)   \
+        X (ledHit,     0xffffffff)   /* just hit */ \
+        X (bankShow,   0xff63e463)   /* bank being displayed */ \
+        X (bankHit,    0xff2f8cff)   /* a key played a pad in a hidden bank */
 
-    const juce::Colour waveOut    { 0xff1f4f5c };   // waveform area outside any slice
-    const juce::Colour waveBg     { 0xff2b6c7d };
-    const juce::Colour waveSel    { 0xff3f95ab };   // selected slice
-    const juce::Colour wave       { 0xffc4f1fb };
-    const juce::Colour marker     { 0xff63e463 };   // slice lines and tags
-    const juce::Colour lfo        { 0xff38d6e0 };   // the Bass LFO 1 and what it moves
-    const juce::Colour lfo2       { 0xffb48cff };   // the Bass LFO 2
-    const juce::Colour green      { 0xff3fbf5a };   // the master Play button
-    const juce::Colour greenText  { 0xff0f2a14 };
-    const juce::Colour markerText { 0xff10300f };
-    const juce::Colour endTab     { 0xffe8336d };
+    #define SLICELAB_THEME_DECLARE(name, argb) inline juce::Colour name { (juce::uint32) argb };
+    SLICELAB_THEME_COLOURS (SLICELAB_THEME_DECLARE)
+    #undef SLICELAB_THEME_DECLARE
 
-    const juce::Colour padBody    { 0xff0c0c0e };
-    const juce::Colour ledEmpty   { 0xffe5203a };   // no sample assigned
-    const juce::Colour ledHas     { 0xfff5c400 };
-    const juce::Colour ledSel     { 0xff63e463 };
-    const juce::Colour ledHit     { 0xffffffff };   // just hit
-    const juce::Colour bankShow   { 0xff63e463 };   // bank being displayed
-    const juce::Colour bankHit    { 0xff2f8cff };   // a key played a pad in a hidden bank
+    /** One skin's colours. Unset ones keep Studio Dark's. */
+    struct Palette
+    {
+        #define SLICELAB_THEME_FIELD(name, argb) juce::Colour name { (juce::uint32) argb };
+        SLICELAB_THEME_COLOURS (SLICELAB_THEME_FIELD)
+        #undef SLICELAB_THEME_FIELD
+    };
+
+    struct Skin
+    {
+        juce::String name, blurb;
+        Palette c;
+        juce::String fontName { "Avenir Next Condensed" }, fontStyle { "Medium" }, boldStyle { "Demi Bold" };
+        float fontHeight = 1.0f;   // scales every font size
+        float fontWidth = 1.0f;    // horizontal squeeze, so wider typefaces fit the layout
+        float corners = 1.0f;      // scales every corner radius (0 = square)
+        bool light = false;        // light background, dark text
+    };
+
+    // the current skin's type and shape
+    inline juce::String fontName { "Avenir Next Condensed" }, fontStyle { "Medium" }, boldStyle { "Demi Bold" };
+    inline float fontHeight = 1.0f, fontWidth = 1.0f, corners = 1.0f;
+    inline bool light = false;
+
+    /** All the skins, Studio Dark first. */
+    const std::vector<Skin>& skins();
+    int currentSkin();
+
+    /** Sets the theme to skin `index` (colours, font, corners), without touching any window. */
+    void applySkin (int index);
+
+    /** Switches to skin `index` in every open SliceLab window, and saves it as the skin to start with. */
+    void reskin (int index);
+
+    /** The skin saved by the last reskin() (Studio Dark at first). */
+    int savedSkin();
+
+    /** Put one first in a window's members: it sets the saved skin before the other members
+        pick up their colours. */
+    struct StartWithSavedSkin
+    {
+        StartWithSavedSkin() { if (savedSkin() != currentSkin()) applySkin (savedSkin()); }
+    };
+
+    /** While reskin() runs: the new skin's version of a colour copied from the old skin, so
+        components can update colours they keep (call it from lookAndFeelChanged()). Otherwise
+        returns the colour unchanged. */
+    juce::Colour remap (juce::Colour);
+
+    inline float corner (float radius) { return radius * corners; }
 
     inline juce::Font font (float height, bool bold = false)
     {
-        return juce::Font (juce::FontOptions ("Avenir Next Condensed", bold ? "Demi Bold" : "Medium", height));
+        return juce::Font (juce::FontOptions (fontName, bold ? boldStyle : fontStyle, height * fontHeight)
+                               .withHorizontalScale (fontWidth));
+    }
+
+    /** A control's colour while hovered or pressed: lighter on dark skins, darker on light ones. */
+    inline juce::Colour hover (juce::Colour c, bool down)
+    {
+        return light ? c.darker (down ? 0.16f : 0.07f) : c.brighter (down ? 0.22f : 0.12f);
     }
 
     class LookAndFeel : public juce::LookAndFeel_V4
     {
     public:
-        LookAndFeel()
+        LookAndFeel() { refreshColours(); }
+
+        /** Takes up the current skin's colours (reskin() calls it). */
+        void refreshColours()
         {
-            setColourScheme ({ screen, header, header, outline, text, red, juce::Colours::white, control, text });
+            setColourScheme ({ screen, header, header, outline, text, red, bright, control, text });
             setColour (juce::TextEditor::backgroundColourId, header);
             setColour (juce::TextEditor::outlineColourId, orange);
             setColour (juce::TextEditor::focusedOutlineColourId, orange);
-            setColour (juce::TextEditor::textColourId, juce::Colours::white);
+            setColour (juce::TextEditor::textColourId, bright);
             setColour (juce::TextEditor::highlightColourId, waveSel);
             setColour (juce::CaretComponent::caretColourId, orange);
             setColour (juce::PopupMenu::backgroundColourId, header);
@@ -65,19 +139,20 @@ namespace theme
             setColour (juce::TooltipWindow::backgroundColourId, header);
         }
 
-        /** Buttons: flat dark, or pale when toggled on (like LINK SLICES). Buttons with the
+        /** Buttons: flat, or pale when toggled on (like LINK SLICES). Buttons with the
             "redToggle" property show a red outline when on (pad bank buttons); "solidRed" ones turn
             solid red (Rec). */
         void drawButtonBackground (juce::Graphics& g, juce::Button& b, const juce::Colour&,
                                    bool highlighted, bool down) override
         {
             const auto r = b.getLocalBounds().toFloat().reduced (0.5f);
+            const float rad = corner (3.0f);
             const bool on = b.getToggleState();
 
             if (b.getProperties().contains ("primary"))
             {
                 g.setColour (down ? red.darker (0.3f) : highlighted ? red.brighter (0.15f) : red);
-                g.fillRoundedRectangle (r, 3.0f);
+                g.fillRoundedRectangle (r, rad);
                 return;
             }
 
@@ -86,39 +161,39 @@ namespace theme
             {
                 auto c = b.getProperties().contains ("masterGreen") ? green : red;
                 if (on) c = c.brighter (0.25f);
-                if (! b.isEnabled()) c = c.withMultipliedSaturation (0.45f).withMultipliedBrightness (0.45f);
+                if (! b.isEnabled()) c = c.withMultipliedSaturation (0.45f).withMultipliedBrightness (light ? 0.9f : 0.45f).withMultipliedAlpha (light ? 0.5f : 1.0f);
                 g.setColour (down ? c.darker (0.3f) : highlighted ? c.brighter (0.12f) : c);
-                g.fillRoundedRectangle (r, 3.0f);
+                g.fillRoundedRectangle (r, rad);
                 return;
             }
 
             if (on && b.getProperties().contains ("solidRed"))
             {
                 g.setColour (down ? red.darker (0.3f) : red);
-                g.fillRoundedRectangle (r, 3.0f);
+                g.fillRoundedRectangle (r, rad);
                 return;
             }
 
             if (on && b.getProperties().contains ("redToggle"))
             {
                 g.setColour (red.withAlpha (0.12f));
-                g.fillRoundedRectangle (r, 3.0f);
+                g.fillRoundedRectangle (r, rad);
                 g.setColour (red);
-                g.drawRoundedRectangle (r, 3.0f, 1.2f);
+                g.drawRoundedRectangle (r, rad, 1.2f);
                 return;
             }
 
             if (on)
             {
                 g.setColour (down ? pale.darker (0.15f) : pale);
-                g.fillRoundedRectangle (r, 3.0f);
+                g.fillRoundedRectangle (r, rad);
                 return;
             }
 
-            g.setColour (down ? juce::Colour (0xff3a3f47) : highlighted ? juce::Colour (0xff33373e) : control);
-            g.fillRoundedRectangle (r, 3.0f);
+            g.setColour (down || highlighted ? hover (control, down) : control);
+            g.fillRoundedRectangle (r, rad);
             g.setColour (outline);
-            g.drawRoundedRectangle (r, 3.0f, 1.0f);
+            g.drawRoundedRectangle (r, rad, 1.0f);
         }
 
         juce::Font getTextButtonFont (juce::TextButton&, int h) override
@@ -131,9 +206,9 @@ namespace theme
             const bool on = b.getToggleState();
             g.setFont (getTextButtonFont (b, b.getHeight()));
             juce::Colour c = b.getProperties().contains ("masterGreen") ? greenText.withAlpha (b.isEnabled() ? 1.0f : 0.6f)
-                           : b.getProperties().contains ("masterRed") ? juce::Colours::white.withAlpha (b.isEnabled() ? 1.0f : 0.6f)
+                           : b.getProperties().contains ("masterRed") ? redText.withAlpha (b.isEnabled() ? 1.0f : 0.6f)
                            : ! b.isEnabled() ? textDim
-                           : b.getProperties().contains ("primary") || (on && b.getProperties().contains ("solidRed")) ? juce::Colours::white
+                           : b.getProperties().contains ("primary") || (on && b.getProperties().contains ("solidRed")) ? redText
                            : on ? (b.getProperties().contains ("redToggle") ? red : paleText)
                                 : text;
             g.setColour (c);
@@ -143,5 +218,22 @@ namespace theme
 
         juce::Font getPopupMenuFont() override { return font (16.0f); }
         juce::Font getLabelFont (juce::Label& l) override { return l.getFont(); }
+    };
+
+    /** The skin switcher: < Skin name >. The arrows step through the skins, the name opens a list.
+        Every SliceLab window takes up the new skin at once. */
+    class SkinPicker : public juce::Component,
+                       public juce::SettableTooltipClient
+    {
+    public:
+        SkinPicker();
+        void paint (juce::Graphics&) override;
+        void mouseDown (const juce::MouseEvent&) override;
+        void mouseMove (const juce::MouseEvent&) override;
+        void mouseExit (const juce::MouseEvent&) override;
+
+    private:
+        int partAt (int x) const;   // -1 left arrow, 0 name, 1 right arrow
+        int hot = 2;
     };
 }

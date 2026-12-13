@@ -15,7 +15,16 @@ into up to 128 slices across 8 pad banks, and play the slices from MIDI: slice 1
    - **BPM**: a beat grid. **Detect** guesses the tempo, assuming the sample is whole bars of 4/4.
 4. Play pads with MIDI (pad A01 = C1, A02 = C#1 ...) or click them (higher on a pad = louder).
 
+### Skins
+The **SKIN** box at the left of the toolbar changes the look of the whole plugin: the arrows step
+through the skins, and clicking the name shows the list. There are seven: Studio Dark (the original
+look), Ivory Hardware, Phosphor, Neon Night, Walnut & Amber, Graph Paper and Arctic. Every open
+SliceLab window changes at once, and the choice is remembered for next time (in
+`~/Library/Application Support/SliceLab/SliceLab.settings`), not saved with the Live set.
+
 ### The screen
+- **Layout**: the pads are in a column at the right, with the sample screen to their left and its
+  controls under the waveform. The Bass, Drums, Sequencer, Patterns and Grid pages use the whole window.
 - **Number fields** (START, END, CUE, TUNE ...): click to select, drag up or down or scroll to change,
   hold Shift for fine steps, double-click to type a value. Fields with a down arrow open a list.
 - **Waveform**: click to set the CUE point and play that slice. Drag a green slice line to move it

@@ -139,7 +139,7 @@ void TuneStrip::paint (juce::Graphics& g)
         g.setColour (theme::textDim);
         g.drawText (label, a.removeFromTop (15), just);
         g.setFont (theme::font (21.0f));
-        g.setColour (enabled ? juce::Colours::white : theme::textDim);
+        g.setColour (enabled ? theme::bright : theme::textDim);
         g.drawFittedText (value, a.removeFromTop (24), just, 1, 0.8f);
         g.setFont (theme::font (12.0f));
         g.setColour (theme::textDim);
@@ -161,13 +161,13 @@ void TuneStrip::paint (juce::Graphics& g)
     g.setColour (theme::textDim);
     g.drawText ("PLAYS IN", now.removeFromTop (14), juce::Justification::centredRight);
     g.setFont (theme::font (19.0f));
-    g.setColour (hasAudio ? juce::Colours::white : theme::textDim);
+    g.setColour (hasAudio ? theme::bright : theme::textDim);
     g.drawText (hasAudio ? keyName (proc.getCurrentKey()) : juce::String ("-"), now.removeFromTop (20), juce::Justification::centredRight);
     now.removeFromTop (2);
     g.setFont (theme::font (12.5f));
     g.setColour (proc.isRenderPending() ? theme::orange : theme::textDim);
     g.drawText (proc.isRenderPending() ? "NEW BPM  (UPDATING)" : "NEW BPM", now.removeFromTop (14), juce::Justification::centredRight);
     g.setFont (theme::font (19.0f));
-    g.setColour (hasAudio ? juce::Colours::white : theme::textDim);
+    g.setColour (hasAudio ? theme::bright : theme::textDim);
     g.drawText (hasAudio && hasBpm ? bpmText (t.targetBpm) : juce::String ("-"), now.removeFromTop (20), juce::Justification::centredRight);
 }

@@ -5,7 +5,10 @@ namespace
     const juce::Colour rowColours[] { juce::Colour (0xfff0997b), juce::Colour (0xff5dcaa5), juce::Colour (0xffafa9ec),
                                       juce::Colour (0xffed93b1), juce::Colour (0xff85b7eb), juce::Colour (0xff97c459),
                                       juce::Colour (0xfffac775), juce::Colour (0xfff09595) };
-    const juce::Colour loopColour = theme::pale, playhead = theme::red, selected = theme::orange;
+    // references, so they follow the skin
+    const juce::Colour& loopColour = theme::pale;
+    const juce::Colour& playhead = theme::red;
+    const juce::Colour& selected = theme::orange;
 
     /** The row drop-downs use the small 11-12px type of the track column. */
     struct SmallCombo : theme::LookAndFeel
@@ -51,7 +54,7 @@ GridView::TrackRow::TrackRow (GridView& o, int r) : owner (o), row (r)
     for (auto* b : { &mute, &solo })
     {
         b->setClickingTogglesState (false);
-        b->setColour (juce::TextButton::textColourOnId, juce::Colours::white);
+        b->setColour (juce::TextButton::textColourOnId, theme::bright);
         addChildComponent (b);
     }
     mute.setColour (juce::TextButton::buttonOnColourId, theme::red);
@@ -476,7 +479,7 @@ void GridView::Canvas::paint (juce::Graphics& g)
     g.fillRect (0.0f, 0.0f, w, (float) rulerHeight);
     for (int r = 0; r < nRows; ++r)
     {
-        g.setColour (r % 2 ? juce::Colour (0xff1f2125) : juce::Colour (0xff1a1c20));
+        g.setColour (r % 2 ? theme::screen.contrasting (0.025f) : theme::screen);
         g.fillRect (0.0f, o.rowY (r), w, (float) rowHeight);
         if (o.pasting && r == o.clip.row)
         {
@@ -501,7 +504,7 @@ void GridView::Canvas::paint (juce::Graphics& g)
         const bool bar = i % 16 == 0, beat = i % 4 == 0;
         if (! bar && ! (beat && showBeats) && ! show16) continue;
         const float x = std::round (o.barX ((double) i * sixteenth)) + 0.5f;
-        g.setColour (bar ? juce::Colour (0xff6b737d) : beat ? juce::Colour (0xff353a41) : juce::Colour (0xff25282d));
+        g.setColour (bar ? theme::outline.contrasting (0.15f) : beat ? theme::divider : theme::screen.contrasting (0.05f));
         g.drawVerticalLine ((int) x, (float) rulerHeight, gridBottom);
     }
     g.setColour (theme::chassis);
@@ -511,7 +514,7 @@ void GridView::Canvas::paint (juce::Graphics& g)
     {
         const float lx0 = o.barX (loopA), lx1 = o.barX (loopB + 1);
         const auto lr = juce::Rectangle<float>::leftTopRightBottom (lx0 + 1.0f, 3.0f, lx1 - 1.0f, rulerHeight - 3.0f);
-        g.setColour ((song.loop ? loopColour : juce::Colour (0xff5f6670)).withAlpha (song.loop ? 0.28f : 0.35f));
+        g.setColour ((song.loop ? loopColour : theme::textDim).withAlpha (song.loop ? 0.28f : 0.35f));
         g.fillRect (lr);
         g.setColour (song.loop ? loopColour : theme::textDim);
         g.drawRect (lr, 2.0f);

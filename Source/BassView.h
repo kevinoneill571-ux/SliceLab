@@ -32,6 +32,8 @@ public:
     juce::String leftName, rightName;
     /** The value arc's colour. */
     juce::Colour arcColour { theme::red };
+    /** A new skin: take up its version of the colours this knob keeps. */
+    void lookAndFeelChanged() override { arcColour = theme::remap (arcColour); modColour = theme::remap (modColour); }
 
     const juce::String& getParamId() const noexcept { return param.paramID; }
     void setLabel (const juce::String& l) { label = l; repaint(); }
@@ -89,6 +91,7 @@ public:
     /** As ParamKnob::setModulation. */
     void setModulation (float swing, float offset, juce::Colour colour = theme::lfo);
     std::function<void()> onContextMenu;
+    void lookAndFeelChanged() override { modColour = theme::remap (modColour); }
 private:
     float valueAt (int x) const;
     float modSwing = 0.0f, modOffset = 0.0f;
