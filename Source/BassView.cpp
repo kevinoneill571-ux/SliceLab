@@ -1,5 +1,6 @@
 #include "BassView.h"
 #include "BassSynth.h"
+#include "DrumView.h"   // StepCells, BassSteps
 
 namespace
 {
@@ -532,6 +533,9 @@ BassView::BassView (SliceLabProcessor& p)
       driveType (p.apvts, "bass_driveType", { "Overdrive", "Clip" })
 {
     presetBar.onStatus = [this] (const juce::String& t, bool e) { if (onStatus) onStatus (t, e); };
+    steps = std::make_unique<BassSteps> (p);
+    steps->onStatus = [this] (const juce::String& t, bool e) { if (onStatus) onStatus (t, e); };
+    addAndMakeVisible (*steps);
 
     bend.valueText = [] (float v) { return juce::String::fromUTF8 ("\xc2\xb1") + juce::String (juce::roundToInt (v)) + " st"; };
     attack.leftName = "Soft";
@@ -789,9 +793,12 @@ void BassView::showFx (bool fx)
     repaint();
 }
 
+BassView::~BassView() = default;
+
 void BassView::refresh()
 {
     presetBar.refresh();
+    steps->refresh();
     const int bank = proc.padBank.load();
     for (int i = 0; i < 8; ++i) bankButtons[(size_t) i].setToggleState (i == bank, juce::dontSendNotification);
     lastBank = bank;
@@ -802,6 +809,7 @@ void BassView::refresh()
 void BassView::tick()
 {
     if (! fxShown) display.tick();
+    steps->tick();
     for (auto* panel : lfoPanels) panel->tick();
     updateModulation();
     const bool sync = s.getRawParameterValue ("bass_delaySync")->load() > 0.5f;
@@ -864,6 +872,10 @@ void BassView::resized()
         for (int i = 0; i < 8; ++i) bankButtons[(size_t) i].setBounds (banks.removeFromLeft (bw).reduced (2, 0));
         bankLabelArea = b.removeFromRight (90);
     }
+
+    // the step row, under both views and the LFO column
+    steps->setBounds (r.removeFromBottom (juce::jlimit (96, 132, r.getHeight() * 17 / 100)));
+    r.removeFromBottom (gap);
 
     // the LFO column (LFO 1 above LFO 2), beside both views
     lfoColumn = r.removeFromRight (juce::jlimit (250, 300, r.getWidth() / 4));

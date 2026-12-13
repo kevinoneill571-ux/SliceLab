@@ -74,6 +74,17 @@ public:
     std::function<void()> onNoPatternSlot;
     /** An edit had to start a new pattern (one instrument per pattern): from the one on screen to this one. */
     std::function<void (int from, int to)> onMovedPattern;
+    /** Set (Bass page): edits go into this instrument's pattern, starting a new one if the pattern on
+        screen belongs to another instrument. */
+    std::optional<seq::Instrument> instrument;
+    /** Bass page: a click on a note selects it (a second click removes it), a key played sets the
+        selected note's pitch, and editing a recorded note puts it on the grid. */
+    bool bassPage = false;
+    int getSelectedStep() const noexcept { return selectedStep; }
+    void clearSelection() { if (selectedStep >= 0) { selectedStep = -1; repaint(); } }
+    /** Bass page: a key was played; sets the selected note's pitch (false if no note is selected). */
+    bool keyPitch (int note);
+    std::function<void()> onSelectionChanged;
     int numCells() const noexcept { return 16 * juce::jmax (1, (int) pages.size()); }
     int stepOf (int cell) const noexcept { return pages[(size_t) juce::jlimit (0, (int) pages.size() - 1, cell / 16)] * 16 + cell % 16; }
 
@@ -89,7 +100,9 @@ private:
     void setBassNote (int step, int note);
     void setCutoffAt (const juce::MouseEvent&);
     int pitchStep = -1, pitchStart = 36;
-    bool pitchMoved = false;
+    bool pitchMoved = false, wasSelected = false;
+    int selectedStep = -1;
+    void select (int step);
     int cellAt (juce::Point<int>) const;
     juce::Rectangle<float> cellBounds (int i) const;
     void edit (int step, bool first);
@@ -99,6 +112,35 @@ private:
     SliceLabProcessor& proc;
     bool paintValue = true;
     int lastCell = -1, lastShown = -2;
+};
+
+/** The Bass page's step row: the bass part of the pattern on screen, a row of 16 per page shown.
+    A second way to write bass lines besides recording a take: click a step to add a note (it takes
+    the pitch of the note before it), drag a note up or down or scroll on it to change its pitch, or
+    select it and play a key. Length makes a note last 1, 2, 4, 8 or 16 steps; Prob makes it play by
+    chance. Notes recorded off the grid show a dot; editing one puts it on the grid. */
+class BassSteps : public juce::Component
+{
+public:
+    explicit BassSteps (SliceLabProcessor&);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void tick();
+    void refresh();
+    std::function<void (const juce::String&, bool)> onStatus;
+
+private:
+    static int bassLaneOf (seq::Pattern&, bool create);
+    SliceLabProcessor& proc;
+    SegmentedControl editMode { { "Notes", "Length", "Prob" } };
+    std::array<juce::TextButton, 4> pages;
+    juce::TextButton clear { "Clear" };
+    DataField length;   // no label: the row is tight, the value says "32 steps"
+    StepCells cells;
+    void mouseDown (const juce::MouseEvent&) override { cells.clearSelection(); repaint (hintArea); }
+    juce::Rectangle<int> titleArea, hintArea;
+    int shownLength = -1, lastVersion = -1, lastCurrent = -1;
+    uint32_t lastKeys = 0;
 };
 
 /** The Drums page: an analog-style drum machine (11 voices plus Accent), its FX bus and the

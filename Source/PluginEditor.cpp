@@ -175,7 +175,7 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
         setStatus (s, err);
         if (err && statusLabel.getWidth() < 120)   // no room for the status line next to the preset bar
             juce::AlertWindow::showAsync (juce::MessageBoxOptions().withIconType (juce::MessageBoxIconType::WarningIcon)
-                                              .withTitle ("Bass preset").withMessage (s).withButton ("OK")
+                                              .withTitle ("Bass").withMessage (s).withButton ("OK")
                                               .withAssociatedComponent (this), nullptr);
     };
     addChildComponent (trackWave);

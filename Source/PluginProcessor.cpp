@@ -346,7 +346,7 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             }
     if (const int e = bassUiEvent.exchange (0); e != 0)
     {
-        if (e > 0) { bass.noteOn (e - 1, 0.8f); recordHit (seq::LaneKind::bass, 0, 0, e - 1, false, 0.8f); }
+        if (e > 0) { bass.noteOn (e - 1, 0.8f); recordHit (seq::LaneKind::bass, 0, 0, e - 1, false, 0.8f); noteBassKey (e - 1); }
         else       { bass.noteOff (-e - 1);     recordHit (seq::LaneKind::bass, 0, 0, -e - 1, true); }
     }
     for (int i = 0; i < numSeq && numTimed < (int) timed.size(); ++i)
@@ -471,6 +471,7 @@ void SliceLabProcessor::handleMidi (const juce::MidiMessage& m)
             ++bassKeysDown[(size_t) played];
             bass.noteOn (played, m.getFloatVelocity());
             recordHit (seq::LaneKind::bass, 0, 0, played, false, m.getFloatVelocity());
+            noteBassKey (played);
             return;
         }
         if (m.isNoteOff())
