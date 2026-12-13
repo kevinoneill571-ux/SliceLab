@@ -643,6 +643,8 @@ private:
     double clickPhase = 0.0, clickInc = 0.0;
     float clickGain = 0.0f, clickDecay = 1.0f;
     std::array<std::array<uint8_t, 128>, 17> bassMap {};   // per channel and key: bass note + 1 it started (0 = none)
+    std::array<uint8_t, 128> bassKeysDown {};               // per bass note: how many keys hold it right now
+    void releaseSequencedBass (int note);                    // a sequenced note's end: lets go unless a key holds it
     std::atomic<int> bassNoteShown { -1 }, bassUiEvent { 0 };
     juce::AudioFormatManager formatManager;
 

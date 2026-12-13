@@ -989,8 +989,14 @@ void Sequencer::emit (const Pattern& pat, int patIndex, const SongRow* row, doub
                 playHit (base, st.note, holdBeats, -1.0f, accent);
             else
             {
-                for (const auto& recorded : hits)
+                for (size_t hi2 = 0; hi2 < hits.size(); ++hi2)
                 {
+                    const auto& recorded = hits[hi2];
+                    // the bass note being recorded is still held: the key plays it, until you let go
+                    // (played back now, its one-step length would cut the held key short)
+                    if (bassLane && held.note >= 0 && getTakeState() == TakeState::recording
+                        && patIndex == patternIndex (held.pattern)
+                        && (int) (n % len) == held.step && hi2 == held.hit) continue;
                     double start = origin + ((double) n + recorded.phase) * sb;
                     bool recordedAccent = accent;
                     if (quantizeGrid > 0.0)

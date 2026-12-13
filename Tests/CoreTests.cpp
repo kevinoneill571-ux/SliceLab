@@ -1415,6 +1415,93 @@ int main()
                    && ! older.drumWork.drumKit, "an older set's working pattern starts from the drums of the pattern that was open");
         }
 
+        std::cout << "Holding a bass key\n";
+        {
+            // The report: holding a bass key while recording was sometimes cut to one step. The note
+            // went into the take as a one-step note at once; quantized forward, the sequencer played
+            // it back a moment later and that copy's end let go of the key still held.
+            SliceLabProcessor p;
+            p.setPlayConfigDetails (0, 2, SR, 64);
+            p.prepareToPlay (SR, 64);
+            auto& sq = p.getSequencerUnlocked();
+            sq.takeBars = 4;
+            sq.quantizeOn = true;
+            sq.quantizeDivision = 4;   // quarter notes: a key pressed late in a beat snaps to the next one
+            juce::String error;
+            juce::AudioBuffer<float> io (2, 64);
+            juce::MidiBuffer none;
+            CHECK (p.startRecordingTake (error, seq::RecordingSource { seq::LaneKind::bass, 0 }) >= 0, "a Bass take arms");
+            for (int b = 0; b < 20000 && sq.getTakeState() != seq::TakeState::recording; ++b) p.processBlock (io, none);
+            // press late in a beat (past the middle, so it snaps forward)
+            for (int b = 0; b < 2000; ++b)
+            {
+                const double beat = sq.beatAt (0);
+                const double frac = beat - std::floor (beat);
+                if (beat > 0.5 && frac > 0.6 && frac < 0.7) break;
+                p.processBlock (io, none);
+            }
+            juce::MidiBuffer down;
+            down.addEvent (juce::MidiMessage::noteOn (16, 40, 1.0f), 0);
+            p.processBlock (io, down);
+            p.drainRecordedHits();
+            const int note = p.getBassNote();
+            bool held = note >= 0;
+            const int blocksPerBeat = (int) (SR * 0.5 / 64);   // 120 bpm
+            for (int b = 0; b < 3 * blocksPerBeat; ++b)
+            {
+                p.processBlock (io, none);
+                if (b % 8 == 0) p.drainRecordedHits();
+                held = held && p.getBassNote() == note;
+            }
+            CHECK (held, "a bass key held while recording keeps sounding past the next step, until it is let go");
+            juce::MidiBuffer up;
+            up.addEvent (juce::MidiMessage::noteOff (16, 40), 0);
+            p.processBlock (io, up);
+            p.drainRecordedHits();
+            p.processBlock (io, none);
+            CHECK (p.getBassNote() == -1, "letting go of the key ends the note");
+            const auto& lane = sq.patterns[(size_t) sq.patternIndex (sq.takePattern())].lanes;
+            double hold = 0.0;
+            for (const auto& l : lane)
+                if (l.kind == seq::LaneKind::bass)
+                    for (int i = 0; i < seq::kMaxSteps; ++i)
+                        for (const auto& h : l.hitsAt (i)) hold = juce::jmax (hold, h.holdBeats);
+            CHECK (hold > 1.4, "the take keeps the note as long as it was held (" + std::to_string (hold) + " beats)");
+            sq.stopTake();
+        }
+
+        {
+            // a key held over a sequenced note of the same pitch: the sequenced note's end doesn't cut the key
+            SliceLabProcessor p;
+            p.setPlayConfigDetails (0, 2, SR, 64);
+            p.prepareToPlay (SR, 64);
+            auto& sq = p.getSequencerUnlocked();
+            p.editSequencer ([] (seq::Sequencer& s)
+            {
+                seq::Lane bass;
+                bass.kind = seq::LaneKind::bass;
+                bass.steps[0].on = true;
+                bass.steps[0].note = 40;
+                bass.steps[0].ties = 1;
+                s.patterns[0].lanes.push_back (bass);
+                s.current = 0;
+            }, false);
+            juce::AudioBuffer<float> io (2, 64);
+            juce::MidiBuffer down, none;
+            down.addEvent (juce::MidiMessage::noteOn (16, 40, 1.0f), 0);
+            p.processBlock (io, down);
+            const int note = p.getBassNote();
+            sq.setInternalPlay (true);
+            bool held = note >= 0;
+            for (int b = 0; b < 2 * (int) (SR * 0.5 / 64); ++b)
+            {
+                p.processBlock (io, none);
+                held = held && p.getBassNote() == note;
+            }
+            CHECK (held, "a sequenced bass note ending doesn't let go of the same key held by hand");
+            sq.setInternalPlay (false);
+        }
+
         std::cout << "Working pattern with the Grid\n";
         {
             SliceLabProcessor p;
