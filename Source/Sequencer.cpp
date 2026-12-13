@@ -22,6 +22,16 @@ juce::String stepSizeName (int s)
     return n[juce::jlimit (0, numStepSizes - 1, s)];
 }
 
+double swungBeat (const Pattern& p, double beat) noexcept
+{
+    const int amount = juce::jlimit (kSwingMin, kSwingMax, p.swing);
+    if (amount == 50) return beat;
+    const double g = 4.0 / (p.swingDivision == 8 ? 8 : 16), pair = 2.0 * g;
+    const double k = std::floor (beat / pair), r = beat - k * pair;
+    const double second = pair * amount / 100.0;   // where the pair's second note lands
+    return k * pair + (r < g ? r * second / g : second + (r - g) * (pair - second) / g);
+}
+
 Sequencer::Sequencer() : patterns (kNumPatterns)
 {
     drumWork.lanes = defaultLanes();
@@ -449,6 +459,8 @@ bool Sequencer::selectInstrumentPattern (Instrument source)
         Pattern fresh;
         fresh.length = patterns[(size_t) previous].length;
         fresh.stepSize = patterns[(size_t) previous].stepSize;
+        fresh.swing = patterns[(size_t) previous].swing;
+        fresh.swingDivision = patterns[(size_t) previous].swingDivision;
         if (source.kind == RowKind::drums)
         {
             fresh.lanes = defaultLanes();
@@ -886,7 +898,9 @@ void Sequencer::emit (const Pattern& pat, int patIndex, const SongRow* row, doub
     if (hi <= lo) return;
     const double sb = stepBeats (pat.stepSize);
     const int patLen = juce::jlimit (1, kMaxSteps, pat.length);
-    const double swingOff = (2.0 * juce::jlimit (25, 75, swing.load()) / 100.0 - 1.0) * sb;
+    // swing moves a note up to half a swing note later: look back far enough to catch it
+    const int swingLookback = pat.swing != 50 ? (int) std::ceil (0.5 * 4.0 / (pat.swingDivision == 8 ? 8 : 16) / sb) : 0;
+    auto swung = [&] (double t) { return origin + swungBeat (pat, t - origin); };
     const double flamBeats = juce::jlimit (0, 24, flam.load()) * 0.002 * bpm / 60.0;
     const int chance = juce::jlimit (0, 100, probability.load());
     const double quantizeGrid = quantizeOn.load() ? 4.0 / juce::jmax (1, quantizeDivision.load()) : 0.0;
@@ -909,7 +923,7 @@ void Sequencer::emit (const Pattern& pat, int patIndex, const SongRow* row, doub
         return (! trackPreview || row->owns (l)) && (anySolo ? l.solo : ! l.mute);
     };
 
-    const int64_t firstN = juce::jmax ((int64_t) 0, (int64_t) std::floor ((lo - origin) / sb) - 2 - quantizeLookaround);
+    const int64_t firstN = juce::jmax ((int64_t) 0, (int64_t) std::floor ((lo - origin) / sb) - 2 - quantizeLookaround - swingLookback);
     const int64_t lastN = (int64_t) std::floor ((hi - origin) / sb) + 1 + quantizeLookaround + flamLookahead;
 
     for (int64_t n = firstN; n <= lastN; ++n)
@@ -921,7 +935,7 @@ void Sequencer::emit (const Pattern& pat, int patIndex, const SongRow* row, doub
             return accentLane->steps[(size_t) (step % len)].on;
         };
         const bool accent = accentAt (n);
-        const double base = origin + (double) n * sb + ((n & 1) != 0 ? swingOff : 0.0);
+        const double base = swung (origin + (double) n * sb);
 
         // filter automation (the drums' FX bus): the step's value, if it has one, from its start
         if (updateCutoff && (row == nullptr || row->kind == RowKind::drums) && base >= lo && base < hi)
@@ -1009,6 +1023,7 @@ void Sequencer::emit (const Pattern& pat, int patIndex, const SongRow* row, doub
                         start = origin + (double) (n - within) * sb + snapped;
                         recordedAccent = accentAt (n - within + (int64_t) std::floor (snapped / sb + 1.0e-9));
                     }
+                    start = swung (start);
                     playHit (start, recorded.note, recorded.holdBeats > 0.0 ? recorded.holdBeats : holdBeats,
                              recorded.velocity, recordedAccent);
                 }
@@ -1242,7 +1257,6 @@ juce::ValueTree Sequencer::toTree (const std::function<int (int)>& uidToIndex) c
 {
     juce::ValueTree t ("SEQUENCER");
     t.setProperty ("current", current.load(), nullptr);
-    t.setProperty ("swing", swing.load(), nullptr);
     t.setProperty ("prob", probability.load(), nullptr);
     t.setProperty ("flam", flam.load(), nullptr);
     t.setProperty ("countIn", countInBars.load(), nullptr);
@@ -1255,6 +1269,8 @@ juce::ValueTree Sequencer::toTree (const std::function<int (int)>& uidToIndex) c
         juce::ValueTree pt ("PATTERN");
         pt.setProperty ("length", p.length, nullptr);
         pt.setProperty ("stepSize", p.stepSize, nullptr);
+        if (p.swing != 50) pt.setProperty ("swing", p.swing, nullptr);
+        if (p.swingDivision != 16) pt.setProperty ("swingDivision", p.swingDivision, nullptr);
         if (p.drumDraft) pt.setProperty ("drumDraft", true, nullptr);
         if (p.drumKit) pt.appendChild (p.drumKit->toTree(), nullptr);
         if (p.hasCutoff())
@@ -1378,13 +1394,14 @@ void Sequencer::fromTree (const juce::ValueTree& t, const std::function<int (int
     drumWorkOther.lanes = defaultLanes();
     drumWorkOtherFrom = -1;
     drumWorkMachine = 0;
-    swing = 50;
     probability = 50;
     flam = 8;
     if (! t.hasType ("SEQUENCER")) return;
 
     current = patternIndex ((int) t.getProperty ("current", 0));
-    swing = juce::jlimit (25, 75, (int) t.getProperty ("swing", 50));
+    // older projects had one swing for the whole sequencer, on every second step: it becomes
+    // each pattern's own
+    const int legacySwing = juce::jlimit (kSwingMin, kSwingMax, (int) t.getProperty ("swing", 50));
     probability = juce::jlimit (0, 100, (int) t.getProperty ("prob", 50));
     flam = juce::jlimit (0, 24, (int) t.getProperty ("flam", 8));
     auto pick = [] (int v, std::initializer_list<int> ok, int def) { for (int o : ok) if (o == v) return v; return def; };
@@ -1394,10 +1411,12 @@ void Sequencer::fromTree (const juce::ValueTree& t, const std::function<int (int
     quantizeOn = (bool) t.getProperty ("quantizeOn", true);
     quantizeDivision = pick ((int) t.getProperty ("quantizeDivision", 16), { 4, 8, 16, 32, 64 }, 16);
 
-    const auto readPattern = [&indexToUid] (Pattern& p, const juce::ValueTree& pt)
+    const auto readPattern = [&indexToUid, legacySwing] (Pattern& p, const juce::ValueTree& pt)
     {
         p.length = juce::jlimit (1, kMaxSteps, (int) pt.getProperty ("length", 16));
         p.stepSize = juce::jlimit (0, numStepSizes - 1, (int) pt.getProperty ("stepSize", (int) sixteenth));
+        p.swing = juce::jlimit (kSwingMin, kSwingMax, (int) pt.getProperty ("swing", legacySwing));
+        p.swingDivision = (int) pt.getProperty ("swingDivision", p.stepSize == eighth ? 8 : 16) == 8 ? 8 : 16;
         p.drumDraft = (bool) pt.getProperty ("drumDraft", false);
         if (const auto kit = pt.getChildWithName ("DRUM_KIT"); kit.isValid())
             p.drumKit = DrumSynth::Kit::fromTree (kit);

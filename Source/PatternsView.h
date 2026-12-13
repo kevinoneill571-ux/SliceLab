@@ -2,11 +2,13 @@
 
 #include "PluginProcessor.h"
 #include "Theme.h"
+#include "Widgets.h"
 
 /** The Patterns page: every pattern that has something in it, one row each. A row shows the
     pattern's length, whether the Grid's song uses it, its parts (drums, chops, bass, each track)
     with their lengths in bars and a strip of its steps. The x on a part deletes just that part;
     Delete clears the whole pattern; Quantize snaps its recorded hits to the Quantize grid for good.
+    Swing (a knob, with 1/8 or 1/16) swings the pattern on playback, here, on the Grid and in stems.
     Dragging a lit step in the strip moves the notes on it to another step.
     In each row's bottom right
     corner, play / pause and stop audition that pattern on its own (while Live isn't playing). Deleting a pattern the
@@ -31,6 +33,7 @@ public:
     void deletePartNow (int pattern, seq::RowKind, int trackUid);
     void quantizeNow (int pattern);
     void moveStepNow (int pattern, int from, int to);
+    void setSwingNow (int pattern, int amount, int division);
 
 private:
     struct PartInfo
@@ -67,6 +70,11 @@ private:
         bool inSong = false;
         int hoverCross = -1;
         juce::TextButton remove { "Delete" }, quantize { "Quantize" }, open { "Open" }, playPause, stop;
+        Dial swing;
+        SegmentedControl swingDivision { { "1/8", "1/16" } };
+        juce::Rectangle<int> swingText;
+        /** The Swing knob and its 1/8 | 1/16 show the pattern's (unless being turned). */
+        void refreshSwing();
         /** Play / pause and stop show what this row's pattern is doing. */
         void refreshTransport();
         enum class Playing { no, playing, paused };

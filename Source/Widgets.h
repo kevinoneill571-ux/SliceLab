@@ -146,10 +146,16 @@ public:
     /** -1 (fully left) .. 0 (12 o'clock) .. +1 (fully right). */
     double getTurn() const noexcept;
 
+    /** A plain knob: the minimum is fully left and the arc grows from there (no 12 o'clock home
+        mark). Double-click still goes back to the home value. */
+    void setSweepFromMinimum (bool b) { sweepFromMinimum = b; repaint(); }
+    void setArcColour (juce::Colour c) { arcColour = c; repaint(); }
+
 private:
     double snap (double v) const;
 
     double minValue = -1.0, home = 0.0, maxValue = 1.0, step = 1.0, value = 0.0;
     double dragStart = 0.0, wheelAccum = 0.0;
-    bool dragging = false;
+    bool dragging = false, sweepFromMinimum = false;
+    juce::Colour arcColour { theme::red };
 };
