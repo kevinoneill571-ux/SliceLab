@@ -25,6 +25,7 @@ juce::String stepSizeName (int s)
 Sequencer::Sequencer() : patterns (kNumPatterns)
 {
     drumWork.lanes = defaultLanes();
+    drumWorkOther.lanes = defaultLanes();
     clearAuditionLayers();
     for (auto& p : patterns) p.lanes = defaultLanes();
 }
@@ -566,6 +567,18 @@ int patternBars (const Pattern& p) noexcept
     return juce::jmax (1, (int) std::ceil (beats / kBeatsPerBar - 1.0e-9));
 }
 
+bool Sequencer::selectDrumWork (int machine)
+{
+    machine = juce::jlimit (0, 1, machine);
+    if (drumWorkMachine.load() == machine) return false;
+    std::swap (drumWork, drumWorkOther);
+    const int from = drumWorkFrom.load();
+    drumWorkFrom = drumWorkOtherFrom;
+    drumWorkOtherFrom = from;
+    drumWorkMachine = machine;
+    return true;
+}
+
 int drumMachineOf (const Pattern& p) noexcept
 {
     return p.drumKit && p.drumKit->hybrid ? 1 : 0;
@@ -960,6 +973,7 @@ void Sequencer::emit (const Pattern& pat, int patIndex, const SongRow* row, doub
                 e.note = note;
                 e.playedVelocity = velocity;
                 if (row != nullptr && row->kind == RowKind::drums) e.machine = row->machine;
+                else if (patIndex == drumWorkIndex()) e.machine = drumWorkMachine.load (std::memory_order_relaxed);
                 e.accent = accented;
                 e.level = level;
                 e.lengthSamples = juce::jmax (1, (int) (gate / bps));
@@ -1290,10 +1304,18 @@ juce::ValueTree Sequencer::toTree (const std::function<int (int)>& uidToIndex) c
     for (const auto& p : patterns) t.appendChild (patternTree (p), nullptr);
     {
         // the Drums page's working pattern (not one of the patterns above)
-        juce::ValueTree wt ("DRUM_WORK");
-        if (drumWorkFrom.load() >= 0) wt.setProperty ("from", drumWorkFrom.load(), nullptr);
-        wt.appendChild (patternTree (drumWork), nullptr);
-        t.appendChild (wt, nullptr);
+        // one per machine (the selected machine's first)
+        const int machine = drumWorkMachine.load();
+        for (const int m : { machine, 1 - machine })
+        {
+            const auto& work = m == machine ? drumWork : drumWorkOther;
+            const int from = m == machine ? drumWorkFrom.load() : drumWorkOtherFrom;
+            juce::ValueTree wt ("DRUM_WORK");
+            wt.setProperty ("machine", m, nullptr);
+            if (from >= 0) wt.setProperty ("from", from, nullptr);
+            wt.appendChild (patternTree (work), nullptr);
+            t.appendChild (wt, nullptr);
+        }
     }
 
     juce::ValueTree st ("SONG");
@@ -1346,6 +1368,10 @@ void Sequencer::fromTree (const juce::ValueTree& t, const std::function<int (int
     drumWork = Pattern{};
     drumWork.lanes = defaultLanes();
     drumWorkFrom = -1;
+    drumWorkOther = Pattern{};
+    drumWorkOther.lanes = defaultLanes();
+    drumWorkOtherFrom = -1;
+    drumWorkMachine = 0;
     swing = 50;
     probability = 50;
     flam = 8;
@@ -1467,8 +1493,15 @@ void Sequencer::fromTree (const juce::ValueTree& t, const std::function<int (int
         if (pt.hasType ("DRUM_WORK"))
         {
             hadWork = true;
-            if (const auto w = pt.getChildWithName ("PATTERN"); w.isValid()) readPattern (drumWork, w);
-            drumWorkFrom = juce::jlimit (-1, patternCount() - 1, (int) pt.getProperty ("from", -1));
+            // the Analog machine's goes to drumWork, the Hybrid one's waits in drumWorkOther (the
+            // processor brings the selected machine's forward). A set from before there was one per
+            // machine has a single one: it goes to the machine of the pattern it came from.
+            const int from = juce::jlimit (-1, patternCount() - 1, (int) pt.getProperty ("from", -1));
+            const int machine = pt.hasProperty ("machine") ? juce::jlimit (0, 1, (int) pt.getProperty ("machine"))
+                              : from >= 0 ? drumMachineOf (patterns[(size_t) from]) : 0;
+            auto& work = machine == 0 ? drumWork : drumWorkOther;
+            if (const auto w = pt.getChildWithName ("PATTERN"); w.isValid()) readPattern (work, w);
+            if (machine == 0) drumWorkFrom = from; else drumWorkOtherFrom = from;
             continue;
         }
         if (! pt.hasType ("PATTERN") || pi >= patternCount()) continue;
@@ -1482,11 +1515,13 @@ void Sequencer::fromTree (const juce::ValueTree& t, const std::function<int (int
         const auto parts = partsOf (patterns[(size_t) open]);
         if (std::any_of (parts.begin(), parts.end(), [] (const PatternPart& part) { return part.kind == RowKind::drums; }))
         {
-            drumWork = patterns[(size_t) open];
-            std::erase_if (drumWork.lanes, [] (const Lane& l) { return l.kind != LaneKind::drum && l.kind != LaneKind::accent; });
-            drumWork.drumKit.reset();
-            drumWork.drumDraft = false;
-            drumWorkFrom = open;
+            const bool hybrid = drumMachineOf (patterns[(size_t) open]) == 1;
+            auto& work = hybrid ? drumWorkOther : drumWork;
+            work = patterns[(size_t) open];
+            std::erase_if (work.lanes, [] (const Lane& l) { return l.kind != LaneKind::drum && l.kind != LaneKind::accent; });
+            work.drumKit.reset();
+            work.drumDraft = false;
+            if (hybrid) drumWorkOtherFrom = open; else drumWorkFrom = open;
         }
     }
 }

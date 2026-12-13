@@ -323,7 +323,6 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     struct Timed { int offset; int event; int off; };
     std::array<Timed, 384> timed;
     int numTimed = 0;
-    sequencer.drumWorkMachine.store (drums.isHybrid() ? 1 : 0, std::memory_order_relaxed);
     const int numSeq = sequencer.process (numSamples, hostRate, playBpm, hostPlaying, hostPpq,
                                           seqEvents.data(), (int) seqEvents.size());
 
@@ -675,6 +674,7 @@ bool SliceLabProcessor::loadDrumWork (int index)
     editSequencer ([index, &kit] (seq::Sequencer& s)
     {
         const auto& saved = s.patterns[(size_t) index];
+        if (saved.drumKit) s.selectDrumWork (seq::drumMachineOf (saved));   // into its own machine's working pattern
         auto work = saved;
         std::erase_if (work.lanes, [] (const seq::Lane& lane)
         {
@@ -712,8 +712,28 @@ void SliceLabProcessor::setDrumWorkMode (bool on)
     // (the Grid, though, keeps playing: the working pattern plays along with it)
     if (sequencer.toolbarTarget() == 0 && sequencer.isInternalPlay() && sequencer.getTakeState() == seq::TakeState::idle && ! sequencer.playsSong())
         sequencer.setInternalPlay (false);
+    syncDrumWorkLocked();
     if (on) matchDrumWorkToGridLoop();
     sequencer.drumWorkMode = on;
+    ++seqVersion;
+}
+
+bool SliceLabProcessor::syncDrumWorkLocked()
+{
+    // Each machine has its own working pattern: picking the other machine brings its beat
+    // forward (a fresh one the first time), and the one you leave keeps its steps for later.
+    if (! sequencer.selectDrumWork (drums.isHybrid() ? 1 : 0)) return false;
+    if (sequencer.drumWorkMode.load()) matchDrumWorkToGridLoop();
+    return true;
+}
+
+void SliceLabProcessor::syncDrumWorkMachine()
+{
+    if ((drums.isHybrid() ? 1 : 0) == sequencer.drumWorkMachine.load()) return;
+    {
+        const juce::SpinLock::ScopedLockType lock (dataLock);
+        if (! syncDrumWorkLocked()) return;
+    }
     ++seqVersion;
 }
 
@@ -881,6 +901,7 @@ void SliceLabProcessor::editSequencer (const std::function<void (seq::Sequencer&
     if (recordHistory) history.emplace (*this);
     {
         const juce::SpinLock::ScopedLockType lock (dataLock);
+        syncDrumWorkLocked();
         fn (sequencer);
         std::vector<int> uids;
         for (const auto& t : tracks) uids.push_back (t->uid);
@@ -2464,6 +2485,7 @@ void SliceLabProcessor::timerCallback()
 {
     addLearnedRootToHistory();
     applyPendingProgramChange();
+    syncDrumWorkMachine();
     drainRecordedHits();
     if (stemRecording != nullptr && stemRecording->getState() == StemCapture::finished)
     {
@@ -3061,6 +3083,7 @@ void SliceLabProcessor::restoreStateTree (const juce::ValueTree& root, bool hist
         });
         if (! history) sq.splitLegacyPatterns();
     }, false);
+    syncDrumWorkMachine();   // the loaded set's machine's working pattern in front
     if (auto bt = root.getChildWithName ("BASS"); bt.isValid())
     {
         bassChannel = juce::jlimit (0, 16, (int) bt.getProperty ("channel", 16));

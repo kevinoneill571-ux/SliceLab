@@ -193,6 +193,9 @@ public:
     void setDrumWorkMode (bool on);
     /** Makes the working pattern as long as the Grid loop (when Loop is on). */
     void matchDrumWorkToGridLoop();
+    /** Brings the selected drum machine's working pattern forward, if it isn't already (message
+        thread; also done by the timer and by every sequencer edit). */
+    void syncDrumWorkMachine();
     /** Delete take: ends a take in progress and clears the pattern of the last take (and its Grid
         blocks), staying on it so the next Rec reuses the slot. Returns the pattern, or -1 if none. */
     int deleteLastTake();
@@ -542,6 +545,7 @@ private:
     const juce::AudioBuffer<float>* sourceAudio (int source) const noexcept;
     const juce::AudioBuffer<float>* voiceAudio (const Voice&) const noexcept;
     void timerCallback() override;
+    bool syncDrumWorkLocked();   // syncDrumWorkMachine, with dataLock held
     void switchProgram (int index);
     void clearCurrentProgram();
     juce::ValueTree programToTree (const juce::String& name, const slicelab::SampleData&, const Tune&,
