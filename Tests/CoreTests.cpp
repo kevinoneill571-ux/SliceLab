@@ -1775,6 +1775,117 @@ int main()
             }
         }
 
+        std::cout << "Record, edit on the Sequencer page, arrange on the Grid\n";
+        {
+            SliceLabProcessor p;
+            p.setPlayConfigDetails (0, 2, SR, 512);
+            p.prepareToPlay (SR, 512);
+            juce::String error;
+            if (p.loadFile (tmp, error))
+            {
+                p.applyEdit ([] (SampleData& d) { d.slices = slicesFromBoundaries ({ d.numSamples() / 4, d.numSamples() / 2 }, d.numSamples()); });
+                p.sliceToNewTrack (error);
+            }
+            if (p.getNumTracks() == 1)
+            {
+                p.currentTrack = 0;
+                p.viewMode = 1;
+                auto& sq = p.getSequencerUnlocked();
+                sq.countInBars = 1;
+                sq.takeBars = 4;
+                sq.setInternalPlay (true);
+                juce::AudioBuffer<float> io (2, 512);
+                auto run = [&] (int blocks) { for (int i = 0; i < blocks; ++i) { juce::MidiBuffer none; p.processBlock (io, none); p.drainRecordedHits(); } };
+                run (2);
+                const int take = p.startRecordingTake (error, seq::RecordingSource { seq::LaneKind::trackPad, p.getTrack (0).uid });
+                sq.recording = true;
+                for (int i = 0; i < 400 && sq.getTakeState() != seq::TakeState::recording; ++i) run (1);
+                p.uiNoteOn (0, 0, 1.0f); run (20); p.uiNoteOff (0, 0);
+                p.uiNoteOn (0, 1, 1.0f); run (20); p.uiNoteOff (0, 1);
+                for (int i = 0; i < 1400 && sq.getTakeState() != seq::TakeState::idle; ++i) run (1);
+                run (8);   // Rec finished the take; the pattern keeps playing
+
+                // the Patterns page: drag the first note from step 1 to step 5
+                {
+                    p.viewMode = 7;
+                    std::unique_ptr<juce::AudioProcessorEditor> pe (p.createEditor());
+                    pe->setSize (1100, 880);
+                    const auto& l0 = sq.patterns[(size_t) take].lanes.front();
+                    int first = -1;
+                    for (int i = 0; i < 16 && first < 0; ++i) if (l0.steps[(size_t) i].on) first = i;
+                    p.editSequencer ([take, first] (seq::Sequencer& s) { s.moveStep (take, first, 4); });
+                }
+
+                // the Sequencer page: click step 13 of its first row on
+                p.viewMode = 5;
+                std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+                ed->setSize (1100, 880);
+                std::vector<StepCells*> cells;
+                std::function<void (juce::Component&)> findCells = [&] (juce::Component& c)
+                {
+                    for (auto* ch : c.getChildren())
+                    {
+                        if (auto* sc = dynamic_cast<StepCells*> (ch); sc != nullptr && sc->isVisible() && sc->getWidth() > 0) cells.push_back (sc);
+                        findCells (*ch);
+                    }
+                };
+                for (auto* c : ed->getChildren()) if (dynamic_cast<SequencerView*> (c) != nullptr) findCells (*c);
+                const auto before = sq.patterns;
+                const int shownBefore = sq.current.load();
+                if (! cells.empty())
+                {
+                    auto* sc = cells.front();
+                    const juce::Point<float> pt { sc->getWidth() * (12.5f / 16.0f), sc->getHeight() * 0.5f };
+                    const auto time = juce::Time::getCurrentTime();
+                    const juce::MouseEvent ev (juce::Desktop::getInstance().getMainMouseSource(), pt, juce::ModifierKeys::leftButtonModifier,
+                                               {}, {}, {}, {}, {}, sc, sc, time, pt, time, 1, false);
+                    sc->mouseDown (ev);
+                    sc->mouseUp (ev);
+                }
+                run (40);
+                std::string changed;
+                for (int i = 0; i < sq.patternCount(); ++i)
+                {
+                    bool same = before[(size_t) i].lanes.size() == sq.patterns[(size_t) i].lanes.size();
+                    for (size_t l = 0; same && l < before[(size_t) i].lanes.size(); ++l)
+                        same = before[(size_t) i].lanes[l].steps == sq.patterns[(size_t) i].lanes[l].steps;
+                    if (! same) changed += " P" + std::to_string (i + 1);
+                }
+                CHECK (! cells.empty() && changed == " P" + std::to_string (take + 1), "the Sequencer page edits the take's pattern");
+
+                // the Grid: place the pattern on the track's row and play it
+                ed.reset();
+                p.viewMode = SliceLabProcessor::kGridPage;
+                ed.reset (p.createEditor());
+                ed->setSize (1100, 880);
+                int trackRow = -1;
+                for (int r = 0; r < (int) sq.song.rows.size(); ++r) if (sq.song.rows[(size_t) r].kind == seq::RowKind::track) trackRow = r;
+                if (trackRow >= 0)
+                    p.editSequencer ([trackRow, take] (seq::Sequencer& s)
+                    {
+                        s.song.rows[(size_t) trackRow].blocks.push_back ({ take, 0, seq::patternBars (s.patterns[(size_t) take]) });
+                    });
+                p.setToolbarPlayback (seq::Sequencer::toolbarGrid, true);
+                run (40);
+                sq.stop();
+                sq.playFromToolbar (seq::Sequencer::toolbarGrid);
+                std::array<seq::Event, 64> events {};
+                int laneZeroAtStart = 0, laneZeroLater = 0;
+                for (int done = 0; done < (int) (SR * 8.0); done += 512)
+                {
+                    const int n = sq.process (512, SR, 120, false, 0, events.data(), 64);
+                    for (int e = 0; e < n; ++e)
+                        if (events[(size_t) e].lane == 0)
+                            ++((done + events[(size_t) e].offset) < (int) (SR * 0.1) ? laneZeroAtStart : laneZeroLater);
+                }
+                sq.stop();
+                const auto& l0 = sq.patterns[(size_t) take].lanes.front();
+                CHECK (! l0.steps[0].on && l0.steps[4].on && l0.steps[12].on, "the moved note and the clicked-in step stay in the pattern after the Grid plays");
+                CHECK (laneZeroAtStart == 0 && laneZeroLater >= 2, "the Grid block plays the edited pattern, not the take as recorded ("
+                       + std::to_string (laneZeroAtStart) + " at the old step, " + std::to_string (laneZeroLater) + " later)");
+            }
+        }
+
         std::cout << "Bank-aware typing shortcuts\n";
         {
             SliceLabProcessor p;

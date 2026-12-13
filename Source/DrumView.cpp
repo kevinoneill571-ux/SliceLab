@@ -622,13 +622,17 @@ void StepCells::edit (int step, bool first)
         const bool on = li >= 0 && li < (int) pat.lanes.size() && pat.lanes[(size_t) li].steps[(size_t) step].on;
         paintValue = ! on;
     }
-    proc.editSequencer ([this, step, m] (seq::Sequencer& s)
+    int from = -1, to = -1;
+    proc.editSequencer ([this, step, m, &from, &to] (seq::Sequencer& s)
     {
+        from = s.current.load();
         if (! prepareEdit (s, drumEditing || m == EditMode::accent)) return;
+        to = s.current.load();
         auto& pat = s.pattern();
         const int li = m != EditMode::accent && laneOf ? laneOf (pat, true) : -1;
         applyStepEdit (pat, li, step, m, paintValue);
     });
+    if (to >= 0 && to != from && ! proc.getSequencer().drumWorkMode.load() && onMovedPattern) onMovedPattern (from, to);
     repaint();
 }
 
@@ -1192,6 +1196,7 @@ SequencerView::Row::Row (SequencerView& o, int l) : owner (o), lane (l), cells (
     solo.onClick = [this] { owner.proc.editSequencer ([this] (seq::Sequencer& s) { if (lane < (int) s.pattern().lanes.size()) { auto& l = s.pattern().lanes[(size_t) lane]; l.solo = ! l.solo; } }); };
     cells.mode = [this] { return (EditMode) owner.editMode.getSelected(); };
     cells.laneOf = [this] (seq::Pattern& p, bool) { return lane < (int) p.lanes.size() ? lane : -1; };
+    cells.onMovedPattern = [this] (int from, int to) { owner.reportMovedPattern (from, to); };
     length.setRange (0, seq::kMaxSteps, 1);
     length.textFromValue = [] (double v) { return v < 0.5 ? juce::String ("Pat") : juce::String (juce::roundToInt (v)); };
     length.setTooltip ("This lane's own length in steps (Pat = the pattern's). Shorter lanes loop on their own, for polyrhythms.");
@@ -1300,9 +1305,11 @@ void SequencerView::applySound (int lane, int id)
     else return;
 
     bool full = false;
-    proc.editSequencer ([lane, proto, &full] (seq::Sequencer& s)
+    int from = -1, to = -1;
+    proc.editSequencer ([lane, proto, &full, &from, &to] (seq::Sequencer& s)
     {
         const int previous = s.current.load();
+        from = previous;
         const auto& existing = s.pattern().lanes;
         if (lane >= (int) existing.size()) return;
         const auto instrument = seq::instrumentOf (proto.kind, proto.trackUid);
@@ -1311,6 +1318,7 @@ void SequencerView::applySound (int lane, int id)
                                  : std::optional (seq::instrumentOf (existing[(size_t) lane].kind, existing[(size_t) lane].trackUid));
         full = ! s.selectInstrumentPattern (instrument);
         if (full) return;
+        to = s.current.load();
         auto& lanes = s.pattern().lanes;
         if (previous == s.current.load() && old == instrument && lane < (int) lanes.size()
             && seq::instrumentOf (lanes[(size_t) lane].kind, lanes[(size_t) lane].trackUid) == instrument)
@@ -1322,6 +1330,16 @@ void SequencerView::applySound (int lane, int id)
         }
     });
     if (full && onStatus) onStatus ("Free a pattern slot before adding another instrument.", true);
+    else if (to >= 0 && to != from) reportMovedPattern (from, to);
+}
+
+void SequencerView::reportMovedPattern (int from, int to)
+{
+    // one instrument per pattern: say so when an edit had to start a new one, so it's clear which
+    // pattern to place on the Grid (the edit isn't in the pattern that was on screen)
+    if (onStatus)
+        onStatus ("Pattern " + juce::String (from + 1) + " holds another instrument, so this went into a new Pattern "
+                  + juce::String (to + 1) + ". Place Pattern " + juce::String (to + 1) + " on its own row in the Grid.", false);
 }
 
 void SequencerView::showLaneMenu (int lane)
