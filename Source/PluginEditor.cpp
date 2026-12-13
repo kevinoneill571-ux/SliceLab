@@ -14,7 +14,7 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
     viewSwitch.onChange = [this] (int b) { setViewMode (pageOfButton[juce::jlimit (0, numPageButtons - 1, b)]); };
     addAndMakeVisible (viewSwitch);
     addChildComponent (digPage);
-    digPage.onSample = [this] (const juce::File& folder) { loadDigSample (folder); };
+    digPage.onSample = [this] (const juce::File& folder) { return loadDigSample (folder); };
 
     sampleBox.onClick = [this] { if (tracksMode()) showTrackMenu(); else openFileChooser(); };
     addAndMakeVisible (sampleBox);
@@ -60,6 +60,11 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
     toolbarRecordSetup.onClick = [this] { showToolbarRecordSetup(); };
     toolbarRecordSetup.setTitle ("Recording setup");
     toolbarRecordSetup.setTooltip ("Set the count-in, take length and recording click");
+    toolbarQuantize.onClick = [this] { showQuantizeMenu(); };
+    toolbarQuantize.setTitle ("Quantize grid");
+    toolbarQuantize.setTooltip ("The note value Quantize snaps to: Quantize on the Patterns page, and recorded hits "
+                                "while Quantize is on (Drums and Sequencer pages).");
+    addAndMakeVisible (toolbarQuantize);
     toolbarTarget.setFont (theme::font (13.0f));
     toolbarTarget.setColour (juce::Label::textColourId, theme::textDim);
     toolbarTarget.setJustificationType (juce::Justification::centredRight);
@@ -94,11 +99,10 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
     tempo.setWheelStep (1.0);
     tempo.textFromValue = [] (double v) { return juce::String (v, 1); };
     tempo.setValue (proc.getOwnTempo());
-    tempo.onChange = [this] { const SliceLabProcessor::HistoryEdit history (proc); proc.setOwnTempo (tempo.getValue()); };
+    tempo.onChange = [this] { const SliceLabProcessor::HistoryEdit history (proc); proc.chooseOwnTempo (tempo.getValue()); };
     tempo.onGestureStart = [this] { proc.beginHistoryEdit(); };
     tempo.onGestureEnd = [this] { proc.endHistoryEdit(); };
-    tempo.setTooltip ("Tempo in BPM, for the sequencer, the Grid song and the bass");
-    if (proc.isStandaloneApp()) addAndMakeVisible (tempo);
+    addAndMakeVisible (tempo);
     exportButton.setTooltip ("Export stems: every sound as its own WAV file, for audio tracks in Live");
     exportButton.onClick = [this] { exportPanel.open(); };
     exportButton.getProperties().set ("redToggle", true);   // red while recording stems
@@ -186,7 +190,7 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
     trimTab.onClick    = [this] { showTab (Tab::trim); };
     padTab.onClick     = [this] { showTab (Tab::pad); };
     processTab.onClick = [this] { showTab (Tab::process); };
-    for (auto* t : { &chopTab, &trimTab, &padTab, &processTab }) addAndMakeVisible (t);
+    for (auto* t : { &trimTab, &processTab, &chopTab, &padTab }) addAndMakeVisible (t);
 
     zoomOut.onClick = [this] { wave.zoomBy (2.0); };
     zoomIn.onClick  = [this] { wave.zoomBy (0.5); };
@@ -227,6 +231,12 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
                              "Each track plays from its own MIDI channel.");
     sliceToTrack.onClick = [this] { doSliceToNewTrack(); };
     addAndMakeVisible (sliceToTrack);
+
+    // Trim tab only: cut the sample down to the selected slice's Start and End markers
+    trimSample.setTooltip ("Cut the sample down to this slice's Start and End markers.\n"
+                           "The trimmed sample replaces the untrimmed one (Undo brings it back).");
+    trimSample.onClick = [this] { doTrimSample(); };
+    addChildComponent (trimSample);
 
     prevTrack.onClick = [this] { gotoTrack (proc.currentTrack - 1); };
     nextTrack.onClick = [this] { gotoTrack (proc.currentTrack + 1); };
@@ -355,6 +365,8 @@ void SliceLabEditor::resized()
     toolbarStop.setBounds (historyControls.removeFromRight (62));
     historyControls.removeFromRight (6);
     toolbarPlay.setBounds (historyControls.removeFromRight (62));
+    historyControls.removeFromRight (14);
+    toolbarQuantize.setBounds (historyControls.removeFromRight (124));
     historyControls.removeFromRight (8);
     toolbarTarget.setBounds (historyControls.removeFromRight (260));
 
@@ -385,11 +397,8 @@ void SliceLabEditor::resized()
     auto placeMaster = [&]
     {
         master.setBounds (h.removeFromRight (104));
-        if (proc.isStandaloneApp())
-        {
-            h.removeFromRight (10);
-            tempo.setBounds (h.removeFromRight (84));
-        }
+        h.removeFromRight (10);
+        tempo.setBounds (h.removeFromRight (84));
     };
     viewSwitch.setBounds (h.removeFromLeft (500).reduced (0, 4));
     h.removeFromLeft (10);
@@ -430,7 +439,7 @@ void SliceLabEditor::resized()
     }
     prevArrow.setBounds (h.removeFromLeft (34).reduced (0, 6));
     h.removeFromLeft (4);
-    const int rightSide = 104 + (proc.isStandaloneApp() ? 94 : 0) + 10 + 14 + 160;
+    const int rightSide = 104 + 94 + 10 + 14 + 160;
     const int besideBox = 4 + 34 + (editMode() ? 10 + 90 : 0);
     sampleBox.setBounds (h.removeFromLeft (juce::jlimit (200, 400, h.getWidth() - rightSide - besideBox)));
     h.removeFromLeft (4);
@@ -467,7 +476,7 @@ void SliceLabEditor::resized()
     }
     else if (editMode())
     {
-        for (auto* t : { &chopTab, &trimTab, &padTab, &processTab })
+        for (auto* t : { &trimTab, &processTab, &chopTab, &padTab })
         {
             t->setBounds (b.removeFromLeft (76).withTrimmedTop (-6));
             b.removeFromLeft (4);
@@ -478,6 +487,11 @@ void SliceLabEditor::resized()
 
         sliceToTrack.setBounds (b.removeFromRight (150));
         b.removeFromRight (8);
+        if (currentTab == Tab::trim)
+        {
+            trimSample.setBounds (b.removeFromRight (110));
+            b.removeFromRight (8);
+        }
         slicePlus.setBounds (b.removeFromRight (70));
         b.removeFromRight (8);
         playButton.setBounds (b.removeFromRight (82));
@@ -489,6 +503,25 @@ void SliceLabEditor::resized()
     }
 
     pads.setBounds (padArea);
+}
+
+void SliceLabEditor::doTrimSample()
+{
+    const auto& d = proc.getData();
+    if (! d.hasAudio()) { setStatus ("Load a sample first", true); return; }
+    if (! proc.trimToSlice (proc.getSelectedSlice()))
+    {
+        setStatus ("Move the Start or End marker in first: the slice already covers the whole sample", true);
+        return;
+    }
+    wave.clearRange();
+    wave.setCue (0);
+    wave.audioChanged();
+    lastTrimSlice = proc.getSelectedSlice();
+    wave.zoomToSlice (lastTrimSlice);
+    trimPanel.refresh();
+    const auto& t = proc.getData();
+    setStatus ("Trimmed to " + juce::String (t.numSamples() / t.sampleRate, 2) + " s");
 }
 
 void SliceLabEditor::askDeleteTake()
@@ -521,7 +554,7 @@ void SliceLabEditor::setViewMode (int mode)
     digPage.setVisible (showingDig);
     exportButton.setVisible (! showingDig);
     master.setVisible (! showingDig);
-    tempo.setVisible (! showingDig && proc.isStandaloneApp());
+    tempo.setVisible (! showingDig);
     if (showingDig) digPage.open();
     const bool ed = editMode(), tr = tracksMode(), sm = samplerMode(), bm = bassMode(), dm = drumMode(), qm = seqMode(), gm = gridMode();
     // the Grid page plays the song; the Drums and Sequencer pages play the pattern you're editing
@@ -538,6 +571,7 @@ void SliceLabEditor::setViewMode (int mode)
                                 (juce::Component*) &slicePlus, (juce::Component*) &sliceToTrack,
                                 (juce::Component*) &libraryButton, (juce::Component*) &crateDigger })
         c->setVisible (ed);
+    trimSample.setVisible (ed && currentTab == Tab::trim);
     library.setVisible (ed && libraryButton.getToggleState());
     for (juce::Component* c : { (juce::Component*) &trackWave, (juce::Component*) &trackPanel,
                                 (juce::Component*) &prevTrack, (juce::Component*) &nextTrack,
@@ -684,6 +718,8 @@ void SliceLabEditor::showTab (Tab t)
     trimPanel.setVisible (t == Tab::trim);
     slicePanel.setVisible (t == Tab::pad);
     processPanel.setVisible (t == Tab::process);
+    trimSample.setVisible (editMode() && t == Tab::trim);
+    resized();
 
     // Trim works on one slice: zoom to it (and back out when leaving)
     wave.setTrimMode (t == Tab::trim);
@@ -775,6 +811,7 @@ void SliceLabEditor::refreshToolbarPlayback()
                                            : "Play the Grid arrangement, as arranged");
     toolbarStop.setTooltip (taking ? "Stop recording and playback" : "Stop playback");
     toolbarPlay.setTitle ("Play Grid arrangement");
+    toolbarQuantize.setButtonText ("Quantize 1/" + juce::String (s.quantizeDivision.load()) + juce::String::fromUTF8 (" \xe2\x96\xbe"));
     toolbarStop.setTitle ("Stop");
 
     const bool countingIn = takeState == seq::TakeState::armed || takeState == seq::TakeState::countIn;
@@ -841,6 +878,47 @@ void SliceLabEditor::startToolbarTake (seq::RecordingSource source)
     juce::String error;
     if (proc.startRecordingTake (error, source) < 0)
         juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Record pattern", error);
+}
+
+void SliceLabEditor::refreshTempoField()
+{
+    // While Live plays, its tempo is in charge: the field shows it, greyed out. Stopped, it's
+    // SliceLab's own tempo (which follows Live's until you set it).
+    const bool live = proc.isLivePlaying();
+    if (tempo.isEnabled() == live) tempo.setEnabled (! live);
+    const double shown = live ? proc.getHostBpm() : proc.getOwnTempo();
+    if (! tempo.isDragging() && std::abs (tempo.getValue() - shown) > 1e-6) tempo.setValue (shown);
+    const juce::String tip = proc.isStandaloneApp()
+        ? "Tempo in BPM, for the sequencer, the Grid, the bass and the click"
+        : live ? "Following Live's tempo while Live plays. Stop Live to set SliceLab's own tempo."
+        : proc.isOwnTempoChosen()
+            ? "SliceLab's tempo while Live is stopped: the sequencer, the Grid, the bass, the count-in and the click. "
+              "Live's tempo takes over while Live plays."
+            : "Following Live's tempo. Set a tempo here to record or play at another one while Live is stopped; "
+              "Live's tempo takes over while Live plays.";
+    if (tempo.getTooltip() != tip) tempo.setTooltip (tip);
+}
+
+void SliceLabEditor::showQuantizeMenu()
+{
+    juce::PopupMenu menu;
+    menu.addSectionHeader ("Quantize to");
+    const int current = proc.getSequencer().quantizeDivision.load();
+    const std::pair<int, const char*> notes[] = { { 4, "1/4 note" }, { 8, "1/8 note" }, { 16, "1/16 note" },
+                                                  { 32, "1/32 note" }, { 64, "1/64 note" } };
+    for (const auto& [value, name] : notes)
+        menu.addItem (value, name, true, value == current);
+    juce::Component::SafePointer<SliceLabEditor> safe (this);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (toolbarQuantize), [safe] (int value)
+    {
+        if (safe == nullptr || value == 0) return;
+        {
+            const SliceLabProcessor::HistoryEdit history (safe->proc);
+            safe->proc.getSequencerUnlocked().quantizeDivision = value;
+        }
+        safe->setStatus ("Quantize grid: 1/" + juce::String (value) + " note");
+        safe->refreshToolbarPlayback();
+    });
 }
 
 void SliceLabEditor::showToolbarRecordSetup()
@@ -1010,6 +1088,12 @@ void SliceLabEditor::refreshAll()
                                  juce::dontSendNotification);
         }
         sliceToTrack.setEnabled (d.hasAudio() && ! d.slices.empty() && numTracks < SliceLabProcessor::kMaxTracks);
+        {
+            const int sel = proc.getSelectedSlice();
+            const bool valid = d.hasAudio() && sel >= 0 && sel < (int) d.slices.size();
+            const auto& sl = valid ? d.slices[(size_t) sel] : slicelab::Slice{};
+            trimSample.setEnabled (valid && sl.length() >= 16 && (sl.start > 0 || sl.end < d.numSamples()));
+        }
     }
 
     refreshHistoryButtons();
@@ -1036,8 +1120,7 @@ void SliceLabEditor::timerCallback()
         lastCrateCheck = now;
         receiveCrateSample (false);
     }
-    if (proc.isStandaloneApp() && ! tempo.isDragging() && std::abs (tempo.getValue() - proc.getOwnTempo()) > 1e-6)
-        tempo.setValue (proc.getOwnTempo());   // a loaded set's tempo
+    refreshTempoField();
     {
         // the Export button turns red while stems are being recorded from Live
         const bool rec = proc.stemRecording != nullptr;
@@ -1266,20 +1349,21 @@ void SliceLabEditor::chopToPads()
     refreshAll();
 }
 
-void SliceLabEditor::loadDigSample (const juce::File& folder)
+juce::String SliceLabEditor::loadDigSample (const juce::File& folder)
 {
     const SliceLabProcessor::HistoryEdit history (proc);
     juce::String error;
     if (! proc.importCrateSample (folder, error))
     {
         setStatus (error, true);
-        return;
+        return error;
     }
 
     setViewMode (0);
     programChanged();
     chopToPads();
     setStatus ("Added to Library");
+    return {};
 }
 
 void SliceLabEditor::receiveCrateSample (bool armIfEmpty)

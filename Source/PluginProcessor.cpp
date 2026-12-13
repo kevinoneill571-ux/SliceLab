@@ -217,7 +217,6 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         {
             if (const auto bpm = info->getBpm())
             {
-                bass.setTempo (*bpm);
                 hostBpm = *bpm;
                 lastHostBpm.store (*bpm, std::memory_order_relaxed);
                 gotBpm = true;
@@ -235,9 +234,18 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     {
         // no tempo from a host (the standalone app): the Tempo field's
         hostBpm = ownTempo.load (std::memory_order_relaxed);
-        bass.setTempo (hostBpm);
         lastHostBpm.store (hostBpm, std::memory_order_relaxed);
     }
+    // What plays: Live's tempo while Live plays, else SliceLab's own (which follows Live's until you set it)
+    double playBpm = hostBpm;
+    if (gotBpm && ! hostPlaying)
+    {
+        if (! ownTempoChosen.load (std::memory_order_relaxed)) ownTempo.store (juce::jlimit (20.0, 300.0, hostBpm), std::memory_order_relaxed);
+        playBpm = ownTempo.load (std::memory_order_relaxed);
+    }
+    livePlaying.store (hostPlaying, std::memory_order_relaxed);
+    playingBpm.store (playBpm, std::memory_order_relaxed);
+    bass.setTempo (playBpm);
     float* outL = buffer.getWritePointer (0);
     // (the standalone app's buffer can have more channels than outputs: the extra ones are inputs)
     const int numOuts = juce::jlimit (1, buffer.getNumChannels(), getTotalNumOutputChannels());
@@ -305,7 +313,7 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     struct Timed { int offset; int event; int off; };
     std::array<Timed, 384> timed;
     int numTimed = 0;
-    const int numSeq = sequencer.process (numSamples, hostRate, hostBpm, hostPlaying, hostPpq,
+    const int numSeq = sequencer.process (numSamples, hostRate, playBpm, hostPlaying, hostPpq,
                                           seqEvents.data(), (int) seqEvents.size());
 
     // the pattern's filter automation drives the drum filter, unless Auto is off
@@ -1718,6 +1726,18 @@ int SliceLabProcessor::addProgramFromAudio (SampleData d, const juce::String& na
     return currentProgram;
 }
 
+bool SliceLabProcessor::trimToSlice (int index)
+{
+    const HistoryEdit history (*this);
+    if (! data.hasAudio() || index < 0 || index >= (int) data.slices.size()) return false;
+    const auto s = data.slices[(size_t) index];
+    if (s.length() < 16 || (s.start == 0 && s.end >= data.numSamples())) return false;
+    applyEdit ([s] (SampleData& d) { ops::crop (d, s.start, s.end); }, true);
+    selectedSlice = 0;   // the trimmed slice now starts the sample
+    ++dataVersion;
+    return true;
+}
+
 int SliceLabProcessor::extractToNewProgram (int a, int b)
 {
     const HistoryEdit history (*this);
@@ -2659,7 +2679,7 @@ ChopSettings SliceLabProcessor::chopFromTree (const juce::ValueTree& c)
 {
     ChopSettings s;
     if (! c.isValid()) return s;
-    s.mode          = (ChopMode) (int) c.getProperty ("mode", 0);
+    s.mode          = (ChopMode) (int) c.getProperty ("mode", (int) ChopMode::regions);
     s.sensitivity   = c.getProperty ("sensitivity", 50.0f);
     s.minSliceMs    = c.getProperty ("minSliceMs", 60.0f);
     s.regions       = c.getProperty ("regions", 16);
@@ -2828,6 +2848,7 @@ juce::ValueTree SliceLabProcessor::makeStateTree (bool history)
         sm.setProperty ("inFirst", sampler.inputFirst, nullptr);
         sm.setProperty ("inPair", sampler.inputPair, nullptr);
         sm.setProperty ("tempo", ownTempo.load(), nullptr);
+        sm.setProperty ("tempoChosen", ownTempoChosen.load(), nullptr);
         root.appendChild (sm, nullptr);
     }
     root.setProperty ("currentTrack", currentTrack.load(), nullptr);
@@ -3034,6 +3055,7 @@ void SliceLabProcessor::restoreStateTree (const juce::ValueTree& root, bool hist
         sampler.inputFirst = juce::jlimit (0, kMaxStandaloneInputs - 1, (int) sm.getProperty ("inFirst", 0));
         sampler.inputPair = sm.getProperty ("inPair", true);
         setOwnTempo ((double) sm.getProperty ("tempo", 120.0));
+        ownTempoChosen = standaloneApp || (bool) sm.getProperty ("tempoChosen", false);
     }
     currentTrack = juce::jlimit (0, juce::jmax (0, (int) tracks.size() - 1), (int) root.getProperty ("currentTrack", 0));
     if (! history) selectedTrackPad = 0; // a set opens with the first pad selected

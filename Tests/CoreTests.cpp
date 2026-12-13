@@ -18,6 +18,7 @@
 #include "../Source/StemExport.h"
 #include "../Source/ExportPanel.h"
 #include "../Source/DrumView.h"
+#include "../Source/DigPage.h"
 #include <cmath>
 #include <algorithm>
 #include <iostream>
@@ -131,6 +132,58 @@ int main()
 
         const auto fewer = detectTransients (loop, SR, 50.0f, 300.0f);
         CHECK (fewer.size() < found.size(), "longer min-slice gives fewer slices (" + std::to_string (fewer.size()) + ")");
+    }
+
+    std::cout << "Dig page\n";
+    {
+        const auto index = DigPage::resource ("/");
+        const auto html = index ? juce::String::fromUTF8 ((const char*) index->data.data(), (int) index->data.size()) : juce::String();
+        CHECK (index && index->mimeType == "text/html" && html.contains ("Crate-Digger"), "the Dig page is built in");
+        const auto pre = html.indexOf ("slicelab-pre.js"), sources = html.indexOf ("js/sources.js"),
+                   post = html.indexOf ("slicelab-post.js"), app = html.indexOf ("js/app.js");
+        CHECK (pre >= 0 && pre < sources && sources < post && post < app,
+               "SliceLab's scripts load first and just before the app");
+        CHECK (DigPage::resource ("/js/app.js").has_value() && DigPage::resource ("/js/app.js")->mimeType == "text/javascript"
+               && DigPage::resource ("/style.css").has_value() && DigPage::resource ("/img/logo.svg").has_value()
+               && DigPage::resource ("/slicelab-post.js").has_value(), "every page file is served");
+        CHECK (! DigPage::resource ("/plugin/plugin-helper.js").has_value() && ! DigPage::resource ("/../CMakeLists.txt").has_value(),
+               "nothing else is served");
+        CHECK (DigPage::userAgent().startsWith ("SliceLab/"), "Dig says it is SliceLab");
+
+        DigPage dig;
+        juce::File received;
+        juce::String receivedJson;
+        juce::int64 receivedBytes = 0;
+        dig.onSample = [&] (const juce::File& folder)
+        {
+            received = folder;
+            receivedJson = folder.getChildFile ("sample.json").loadFileAsString();
+            receivedBytes = folder.getChildFile ("sample.wav").getSize();
+            return juce::String();
+        };
+        juce::MemoryBlock wav;
+        {
+            juce::AudioBuffer<float> tone (2, 4800);
+            for (int i = 0; i < tone.getNumSamples(); ++i)
+                tone.setSample (0, i, 0.5f * std::sin (0.05f * (float) i)), tone.setSample (1, i, tone.getSample (0, i));
+            auto out = std::unique_ptr<juce::OutputStream> (new juce::MemoryOutputStream (wav, true));
+            auto writer = juce::WavAudioFormat().createWriterFor (out, juce::AudioFormatWriterOptions{}
+                .withSampleRate (48000).withNumChannels (2).withBitsPerSample (24));
+            writer->writeFromAudioSampleBuffer (tone, 0, tone.getNumSamples());
+        }
+        const auto b64 = juce::Base64::toBase64 (wav.getData(), wav.getSize());
+        const auto ok = dig.receiveSample (R"({"version":1,"title":"Tone","credit":"Credit: Courtesy NASA.","bpm":0,"key":""})", b64);
+        CHECK ((bool) ok.getProperty ("ok", false) && receivedBytes == (juce::int64) wav.getSize()
+               && receivedJson.contains ("Courtesy NASA"), "Send to Edit hands SliceLab the WAV and its details");
+        CHECK (! received.exists(), "the transfer folder is removed afterwards");
+        const auto notWav = dig.receiveSample (R"({"version":1,"title":"x"})", juce::Base64::toBase64 ("hello", 5));
+        CHECK (! (bool) notWav.getProperty ("ok", true) && notWav.getProperty ("says", {}).toString().isNotEmpty(),
+               "anything that isn't a WAV is refused with a reason");
+        const auto badJson = dig.receiveSample ("{", b64);
+        CHECK (! (bool) badJson.getProperty ("ok", true), "broken details are refused");
+        dig.onSample = [] (const juce::File&) { return juce::String ("The program library is full."); };
+        const auto full = dig.receiveSample (R"({"version":1,"title":"Tone"})", b64);
+        CHECK (full.getProperty ("says", {}).toString() == "The program library is full.", "SliceLab's reason reaches the page");
     }
 
     std::cout << "Crate-Digger import\n";
@@ -573,7 +626,7 @@ int main()
                        && undoBounds.getY() == redoBounds.getY(), "edit history sits directly below the top navigation");
                 if (navigation != nullptr)
                 {
-                    // Dig uses the same layout but opens an external helper, so keep the layout test local.
+                    // Dig (page 1) opens a web view, which needs a display, so it is left out here.
                     for (const int page : { 0, 3, 4, 5, 6, 7, 8, 2 })
                     {
                         navigation->setSelected (page, true);
@@ -1535,6 +1588,140 @@ int main()
                    name + " live drum takes also snapshot the kit");
         }
 
+        std::cout << "SliceLab's own tempo while Live is stopped\n";
+        {
+            struct FakeLive : juce::AudioPlayHead
+            {
+                double bpm = 90.0; bool playing = false; double ppq = 0.0;
+                juce::Optional<PositionInfo> getPosition() const override
+                {
+                    PositionInfo info;
+                    info.setBpm (bpm);
+                    info.setIsPlaying (playing);
+                    info.setPpqPosition (ppq);
+                    return info;
+                }
+            } live;
+            SliceLabProcessor p;
+            p.setPlayConfigDetails (0, 2, SR, 512);
+            p.prepareToPlay (SR, 512);
+            p.setPlayHead (&live);
+            juce::AudioBuffer<float> io (2, 512);
+            auto block = [&] { juce::MidiBuffer none; p.processBlock (io, none); if (live.playing) live.ppq += 512.0 / SR * live.bpm / 60.0; };
+            if (! p.isStandaloneApp())
+            {
+                block();
+                CHECK (std::abs (p.getPlayingBpm() - 90.0) < 1e-9 && std::abs (p.getOwnTempo() - 90.0) < 1e-9 && ! p.isOwnTempoChosen(),
+                       "until you set it, SliceLab's tempo follows Live's");
+                p.chooseOwnTempo (70.0);
+                block();
+                CHECK (std::abs (p.getPlayingBpm() - 70.0) < 1e-9 && std::abs (p.getHostBpm() - 90.0) < 1e-9 && ! p.isLivePlaying(),
+                       "with Live stopped, SliceLab plays at its own tempo (Live's stays Live's, for sample tempo and export)");
+                live.playing = true;
+                block();
+                CHECK (std::abs (p.getPlayingBpm() - 90.0) < 1e-9 && p.isLivePlaying(), "Live's tempo takes over while Live plays");
+                live.playing = false;
+                block();
+                CHECK (std::abs (p.getPlayingBpm() - 70.0) < 1e-9, "and SliceLab's comes back when Live stops");
+                juce::MemoryBlock saved;
+                p.getStateInformation (saved);
+                SliceLabProcessor q;
+                q.setStateInformation (saved.getData(), (int) saved.getSize());
+                CHECK (std::abs (q.getOwnTempo() - 70.0) < 1e-9 && q.isOwnTempoChosen(), "SliceLab's tempo is saved with the set");
+
+                // the sequencer runs at SliceLab's tempo while Live is stopped: a 1-bar pattern takes 4 beats at 70 BPM
+                auto& sq = p.getSequencerUnlocked();
+                sq.setInternalPlay (true);
+                const int blocks = (int) std::lround (60.0 / 70.0 * SR / 512.0 * 2.0);   // two beats
+                for (int i = 0; i < blocks; ++i) block();
+                const int step = sq.getStep();
+                CHECK (step >= 7 && step <= 8, "two beats at 70 BPM reach step 8 (" + std::to_string (step) + ")");
+                sq.setInternalPlay (false);
+            }
+            p.setPlayHead (nullptr);
+        }
+
+        std::cout << "One take on a track makes one pattern\n";
+        {
+            SliceLabProcessor p;
+            p.setPlayConfigDetails (0, 2, SR, 512);
+            p.prepareToPlay (SR, 512);
+            juce::String error;
+            if (p.loadFile (tmp, error))
+            {
+                p.applyEdit ([] (SampleData& d) { d.slices = slicesFromBoundaries ({ d.numSamples() / 4, d.numSamples() / 2 }, d.numSamples()); });
+                p.sliceToNewTrack (error);
+            }
+            CHECK (p.getNumTracks() == 1, "made a track to record");
+            if (p.getNumTracks() == 1)
+            {
+                p.currentTrack = 0;
+                p.viewMode = 1;
+                auto& sq = p.getSequencerUnlocked();
+                sq.countInBars = 1;
+                sq.takeBars = 1;
+                sq.setInternalPlay (true);
+                juce::AudioBuffer<float> io (2, 512);
+                auto run = [&] (int blocks) { for (int i = 0; i < blocks; ++i) { juce::MidiBuffer none; p.processBlock (io, none); p.drainRecordedHits(); } };
+                run (2);
+                const int take = p.startRecordingTake (error, seq::RecordingSource { seq::LaneKind::trackPad, p.getTrack (0).uid });
+                sq.recording = true;
+                for (int i = 0; i < 400 && sq.getTakeState() != seq::TakeState::recording; ++i) run (1);
+                p.uiNoteOn (0, 0, 1.0f); run (20); p.uiNoteOff (0, 0);
+                p.uiNoteOn (0, 1, 1.0f); run (20); p.uiNoteOff (0, 1);
+                p.uiNoteOn (0, 0, 1.0f); run (20); p.uiNoteOff (0, 0);
+                for (int i = 0; i < 400 && sq.getTakeState() != seq::TakeState::idle; ++i) run (1);
+                int withHits = 0; std::string where;
+                for (int i = 0; i < sq.patternCount(); ++i)
+                {
+                    const auto parts = seq::partsOf (sq.patterns[(size_t) i]);
+                    if (parts.empty()) continue;
+                    ++withHits;
+                    where += " P" + std::to_string (i + 1) + ":" + std::to_string (parts.size()) + "parts/" + std::to_string (sq.patterns[(size_t) i].lanes.size()) + "lanes";
+                }
+                CHECK (take >= 0 && withHits == 1, "a take with two pads is one pattern (" + std::to_string (withHits) + where + ")");
+
+                // Quantize (Patterns page): played hits snap to the grid for good
+                {
+                    auto& pat = sq.patterns[(size_t) take];
+                    for (auto& lane : pat.lanes) lane.clear();   // only the hits below
+                    pat.lanes.front().steps[3].on = true;
+                    pat.lanes.front().addHit ({ 3, 0.7, 0.0, 0.5f, 36 });   // late: belongs on the next step
+                    pat.lanes.front().steps[4].on = true;
+                    pat.lanes.front().addHit ({ 4, 0.2, 0.0, 0.9f, 36 });   // a little late: the same step, louder
+                    pat.lanes.front().steps[15].on = true;
+                    pat.lanes.front().addHit ({ 15, 0.8, 0.0, 1.0f, 36 });  // rounds past the end: the first step
+                    pat.lanes.front().steps[9].on = true;                   // clicked in, no played hit
+                    const int moved = sq.quantizePattern (take, 16);
+                    const auto& l = pat.lanes.front();
+                    CHECK (moved == 3 && l.hits.size() == 2 && l.hits[0].step == 0 && l.hits[1].step == 4
+                               && l.hits[0].phase == 0.0 && l.hits[1].phase == 0.0 && l.hits[1].velocity == 0.9f,
+                           "Quantize snaps played hits to 1/16, keeps the louder of two on one step, wraps past the end");
+                    CHECK (l.steps[0].on && l.steps[4].on && ! l.steps[3].on && ! l.steps[15].on && l.steps[9].on,
+                           "the steps follow their hits; a clicked-in step stays");
+                    CHECK (sq.quantizePattern (take, 16) == 0, "quantizing again changes nothing");
+                    // drag a step on the Patterns page: its notes move, on the grid
+                    {
+                        auto& lane = sq.patterns[(size_t) take].lanes.front();
+                        lane.hits[1].phase = 0.4;   // a note left off the grid
+                        lane.steps[4].ties = 1;
+                        CHECK (sq.moveStep (take, 4, 6) && ! lane.steps[4].on && lane.steps[6].on
+                                   && lane.hitsAt (6).size() == 1 && lane.hitsAt (6)[0].phase == 0.0 && lane.hitsAt (6)[0].velocity == 0.9f
+                                   && lane.hitsAt (4).empty(),
+                               "moving a step takes its note to the new step, on the grid, keeping its velocity");
+                        CHECK (sq.moveStep (take, 6, 0) && lane.hitsAt (0).size() == 2 && lane.steps[0].on,
+                               "moved onto a step that already has a note, both stay");
+                        CHECK (sq.moveStep (take, 9, 10) && lane.steps[10].on && ! lane.steps[9].on, "a clicked-in step moves too");
+                        CHECK (! sq.moveStep (take, 3, 5), "an empty step moves nothing");
+                    }
+                    sq.patterns[(size_t) take].lanes.front().addHit ({ 6, 0.3, 0.0, 1.0f, 36 });
+                    sq.quantizePattern (take, 8);
+                    CHECK (sq.patterns[(size_t) take].lanes.front().hits.back().step == 6 || sq.patterns[(size_t) take].lanes.front().hits.back().step == 8,
+                           "a coarser grid snaps to eighths");
+                }
+            }
+        }
+
         std::cout << "Bank-aware typing shortcuts\n";
         {
             SliceLabProcessor p;
@@ -2141,6 +2328,28 @@ int main()
             CHECK (p.getCurrentProgramIndex() == 2 && p.getData().numSamples() == n / 4, "and shows the first one");
             p.selectProgram (4);
             CHECK (p.getData().slices[0].tuneSemis == 5.0f && p.getProgramInfo (4).name.endsWith ("3"), "each keeps its slice's pad settings and number");
+        }
+
+        // Trim sample (Trim tab): cuts the sample down to the selected slice, in place
+        {
+            SliceLabProcessor p;
+            makeToneProcessor (p, 1.0, 440.0);
+            const int n = p.getData().numSamples();
+            CHECK (! p.trimToSlice (0), "Trim sample does nothing while the slice covers the whole sample");
+            const int a = n / 5, b = 3 * n / 4;
+            p.applyEdit ([a, b] (SampleData& d) { d.slices[0].start = a; d.slices[0].end = b; d.slices[0].tuneSemis = 3.0f; });
+            const float atA = p.getData().audio.getSample (0, a + 10);
+            const int programs = p.getNumLibraryPrograms();
+            CHECK (p.trimToSlice (0), "Trim sample trims to the Start and End markers");
+            const auto& t = p.getData();
+            CHECK (t.numSamples() == b - a && std::abs (t.audio.getSample (0, 10) - atA) < 1e-6f,
+                   "the sample now runs from Start to End (" + std::to_string (t.numSamples()) + ")");
+            CHECK (t.slices.size() == 1 && t.slices[0].start == 0 && t.slices[0].end == b - a && t.slices[0].tuneSemis == 3.0f
+                       && p.getSelectedSlice() == 0,
+                   "the slice covers the trimmed sample and keeps its pad settings");
+            CHECK (p.getNumLibraryPrograms() == programs, "the trimmed sample replaces the untrimmed one (no new program)");
+            p.undo();
+            CHECK (p.getData().numSamples() == n, "Undo brings back the untrimmed sample");
         }
 
         // Pads cut on the Edit page: saved with the program, and a new track starts with it

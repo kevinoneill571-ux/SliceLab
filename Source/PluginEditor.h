@@ -57,7 +57,7 @@ private:
     void openFileChooser();
     void showCrateDiggerMenu();
     void receiveCrateSample (bool armIfEmpty);
-    void loadDigSample (const juce::File&);
+    juce::String loadDigSample (const juce::File&);
     void chopToPads();
     void showTab (Tab);
     void setStatus (const juce::String&, bool isError = false);
@@ -112,6 +112,11 @@ private:
     juce::TextButton undoButton { "Undo" }, redoButton { "Redo" };
     juce::TextButton toolbarPlay { "Play" }, toolbarStop { "Stop" }, toolbarRecord { "Rec" },
                      toolbarRecordSetup { juce::String::fromUTF8 ("▾") };
+    /** The quantize grid (1/4 .. 1/64), shared with the Drums and Sequencer pages' grid and used
+        by Quantize on the Patterns page. */
+    juce::TextButton toolbarQuantize;
+    void showQuantizeMenu();
+    void refreshTempoField();
     juce::Label toolbarTarget;
     DataField master { "Master" };
     DataField tempo { "Tempo" };   // standalone app only: there's no Live to give the tempo
@@ -145,9 +150,10 @@ private:
     // bottom bar
     ModeTab chopTab { "Chop" }, trimTab { "Trim" }, padTab { "Pad" }, processTab { "Process" };
     juce::TextButton zoomOut { "-" }, zoomIn { "+" }, playButton { "Play" }, slicePlus { "Slice+" },
-                     sliceToTrack { "Slice to new track" },
+                     sliceToTrack { "Slice to new track" }, trimSample { "Trim sample" },
                      prevTrack { "Prev track" }, nextTrack { "Next track" }, resetPads { "Reset pads" }, deleteTake { "Delete take" };
     void askDeleteTake();
+    void doTrimSample();
     Tab currentTab = Tab::chop;
     int playingSource = 0, playingIndex = -1;
     static constexpr char typingPadKeys[] = "AWSEDFTGYHUJKOLP";

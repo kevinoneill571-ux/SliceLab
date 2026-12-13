@@ -6,13 +6,13 @@ using namespace slicelab;
 
 namespace
 {
-    const ChopMode kSegmentModes[] = { ChopMode::manual, ChopMode::threshold, ChopMode::regions, ChopMode::bpm };
+    const ChopMode kSegmentModes[] = { ChopMode::regions, ChopMode::manual, ChopMode::threshold, ChopMode::bpm };
     const double kDivisions[] = { 4.0, 2.0, 1.0, 0.5, 0.25 };
 
     int segmentForMode (ChopMode m)
     {
         for (int i = 0; i < 4; ++i) if (kSegmentModes[i] == m) return i;
-        return 1;
+        return 0;
     }
 
     /** Lays out components left-to-right in a row, each with a relative width. */

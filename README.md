@@ -140,14 +140,21 @@ The edited audio and all slices are saved inside the Live set, so the original f
 
 **Dig** sits just before **Edit** in SliceLab's top bar. It opens Crate-Digger's Home screen
 the first time you use it in that window. Open a sound, adjust the trim if needed, then click
-**Send to Edit** inside the expanded result. Individual stems have their own **Send to Edit** button. Each send
-adds a program to the sample library, detects transients, and opens the assigned pads on **Edit**.
+**Send to Edit** inside the expanded result. Each send adds a program to the sample library,
+detects transients, and opens the assigned pads on **Edit**.
 Use **Edit → Library** to revisit earlier sends. Saving the Live Set includes all the programs, and
 **Save library** lets you reopen them in another Set. Returning to **Dig** restores your search or
 crate. A fresh SliceLab instance still opens on **Edit**.
 
-The Dig prototype uses the helper and web assets from the updated Crate-Digger VST3 or AU and
-the runtime from the Crate-Digger Mac app. There is no need to open a separate Crate-Digger window.
+Dig searches three free archives: **Citizen DJ** (Library of Congress), **NASA** and
+**Wikimedia Commons**. It only shows sounds you can use in a released track: non-commercial,
+unclear and ShareAlike results are always hidden. Each send carries the credit line the archive
+asks for; see it under **Source Credit**.
+
+Dig is built into SliceLab: nothing else needs to be installed. SliceLab serves Crate-Digger's
+page itself (from `external/crate-digger`) and adds two small scripts of its own
+(`Source/Dig/`). Stem separation, Community packs and export to a folder stay in the
+Crate-Digger app and plugin.
 
 ### From Crate-Digger
 
@@ -435,6 +442,23 @@ The plugin switches to the **TRACKS** view (use the EDIT / TRACKS switch at the 
 
 ## Building
 
+### The easy way
+
+Double-click **`Tools/build-and-install.command`** in Finder. It gets the latest changes for the
+branch you have checked out, builds SliceLab, runs the tests and installs the VST3, AU and app.
+Restart Ableton Live (or rescan plugins) afterwards. The first run takes several minutes.
+
+To try a branch with work in progress (for example, Claude's branch):
+
+```bash
+git fetch origin
+git checkout claude/intelligent-mayer-0wp4x7
+```
+
+then double-click the script. `git checkout main` takes you back.
+
+### By hand
+
 Needs macOS with Apple's Command Line Tools (`xcode-select --install`) and Python 3.
 JUCE 8.0.10 is a git submodule in `external/JUCE`; CMake and Ninja go in a local `.tools/venv`.
 
@@ -444,7 +468,8 @@ cd SliceLab
 python3 -m venv .tools/venv && .tools/venv/bin/pip install cmake ninja
 ```
 
-(Already cloned without `--recursive`? Run `git submodule update --init`.)
+(Already cloned without `--recursive`? Run `git submodule update --init --recursive`. JUCE and
+Crate-Digger, in `external/crate-digger`, are both submodules.)
 
 ```bash
 export PATH="$PWD/.tools/venv/bin:$PATH"
@@ -464,6 +489,7 @@ codesign --force --deep -s - "$A/Standalone/SliceLab.app" && ditto "$A/Standalon
 ```
 
 ## Code map
+- `Source/DigPage.*`, `Source/Dig/`: the Dig page (Crate-Digger's page, served by SliceLab, with SliceLab's sources, filters and Send to Edit)
 - `Source/Chopper.*`: transient detection (spectral flux), regions, BPM grid, tempo guess
 - `Source/Analysis.*`: key detection (chroma + key profiles), tempo detection, key/BPM from file names
 - `Source/SampleOps.*`: destructive edits, WSOLA time-stretch, pitch shift
