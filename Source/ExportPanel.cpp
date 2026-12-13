@@ -13,8 +13,10 @@ namespace
 
     juce::String noteFor (int stem)
     {
-        if (stem >= SliceLabProcessor::stemDrumVoice0) return "Drums";
-        if (stem == SliceLabProcessor::stemDrums) return "Every drum voice";
+        if (stem == SliceLabProcessor::stemDrums) return "Every Analog drum voice";
+        if (stem == SliceLabProcessor::stemHybridDrums) return "Every Hybrid drum voice";
+        if (stem >= SliceLabProcessor::stemHybridVoice0) return "Drums Hybrid";
+        if (stem >= SliceLabProcessor::stemDrumVoice0) return "Drums Analog";
         if (stem == SliceLabProcessor::stemSampler) return "Program on screen";
         if (stem == SliceLabProcessor::stemBass) return "Bass page";
         if (stem >= SliceLabProcessor::stemTrack0) return "Track " + juce::String (stem - SliceLabProcessor::stemTrack0 + 1);
@@ -23,7 +25,8 @@ namespace
 
     juce::String rowKey (const seq::SongRow& r)
     {
-        return juce::String ((int) r.kind) + ":" + juce::String (r.kind == seq::RowKind::track ? r.trackUid : 0);
+        return juce::String ((int) r.kind) + ":" + juce::String (r.kind == seq::RowKind::track ? r.trackUid
+                                                                 : r.kind == seq::RowKind::drums ? r.machine : 0);
     }
 
     juce::String barsText (int bars) { return juce::String (bars) + (bars == 1 ? " bar" : " bars"); }

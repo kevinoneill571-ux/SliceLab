@@ -1470,6 +1470,113 @@ int main()
             CHECK (sq.isRunning() && ! workAfter, "leaving the Drums page puts the Grid's own Drums row back");
         }
 
+        std::cout << "Drums rows per machine\n";
+        {
+            SliceLabProcessor p;
+            p.setPlayConfigDetails (0, 2, SR, 512);
+            p.prepareToPlay (SR, 512);
+            auto& sq = p.getSequencerUnlocked();
+            const auto rowOf = [&sq] (int machine) -> seq::SongRow*
+            {
+                for (auto& r : sq.song.rows) if (r.kind == seq::RowKind::drums && r.machine == machine) return &r;
+                return nullptr;
+            };
+            p.editSequencer ([] (seq::Sequencer& s)
+            {
+                // pattern 1 saved on the Analog machine (snare), pattern 2 on the Hybrid one (kick)
+                for (int i : { 1, 2 }) for (auto& l : s.patterns[(size_t) i].lanes) l.clear();
+                s.patterns[1].lanes[1 + DrumSynth::snare].steps[0].on = true;
+                s.patterns[2].lanes[1 + DrumSynth::kick].steps[0].on = true;
+                DrumSynth::Kit analog, hybrid;
+                hybrid.hybrid = true;
+                s.patterns[1].drumKit = analog;
+                s.patterns[2].drumKit = hybrid;
+            }, false);
+            int analogIndex = -1, hybridIndex = -1;
+            for (int i = 0; i < (int) sq.song.rows.size(); ++i)
+                if (sq.song.rows[(size_t) i].kind == seq::RowKind::drums)
+                    (sq.song.rows[(size_t) i].machine == 0 ? analogIndex : hybridIndex) = i;
+            CHECK (analogIndex >= 0 && hybridIndex == analogIndex + 1,
+                   "the Grid has a Drums row for each machine, Analog then Hybrid side by side");
+
+            // a set from before: both patterns on the one Drums row. The Hybrid one moves to its own row.
+            p.editSequencer ([&] (seq::Sequencer&)
+            {
+                rowOf (0)->blocks = { { 1, 0, 4 }, { 2, 4, 4 } };
+                rowOf (1)->blocks.clear();
+            }, false);
+            CHECK (rowOf (0)->blocks.size() == 1 && rowOf (0)->blocks[0].pattern == 1
+                     && rowOf (1)->blocks.size() == 1 && rowOf (1)->blocks[0].pattern == 2 && rowOf (1)->blocks[0].start == 4,
+                   "a Hybrid pattern on the Analog row moves to the Hybrid row, at the same bars");
+            p.editSequencer ([&] (seq::Sequencer& s)
+            {
+                rowOf (1)->blocks = { { 2, 0, 4 } };   // layered on top of the Analog beat
+                s.song.loop = true;
+                s.song.loopStart = 0;
+                s.song.loopEnd = 3;
+                for (auto& l : s.drumWork.lanes) l.clear();
+                s.drumWork.lanes[1 + DrumSynth::closedHat].steps[0].on = true;   // the beat being tried out
+            }, false);
+            CHECK (seq::patternHasRow (sq.patterns[2], *rowOf (1)) && ! seq::patternHasRow (sq.patterns[2], *rowOf (0)),
+                   "a Drums row's pattern list only offers patterns saved on its machine");
+
+            // the bug this fixes: Grid playing, Drums page open, Hybrid selected to try a new beat
+            p.apvts.getParameter ("drum_hybrid")->setValueNotifyingHost (1.0f);
+            p.setDrumWorkMode (true);
+            sq.playFromToolbar (seq::Sequencer::toolbarGrid);
+            p.setStemTap (true, 512);
+            juce::AudioBuffer<float> out (2, 512);
+            juce::MidiBuffer none;
+            float analogPeak = 0.0f, hybridPeak = 0.0f;
+            for (int b = 0; b < 8; ++b)
+            {
+                out.clear();
+                p.processBlock (out, none);
+                const auto& st = p.getStemBlock();
+                analogPeak = juce::jmax (analogPeak, st.getMagnitude (2 * SliceLabProcessor::stemDrums, 0, 512));
+                hybridPeak = juce::jmax (hybridPeak, st.getMagnitude (2 * SliceLabProcessor::stemHybridDrums, 0, 512));
+            }
+            CHECK (sq.drumWorkMachine.load() == 1, "the sequencer knows the Drums page has Hybrid selected");
+            CHECK (analogPeak > 0.01f && hybridPeak > 0.01f,
+                   "with Hybrid selected on the Drums page, the Analog row's beat keeps playing on Analog under the Hybrid beat being tried out ("
+                   + std::to_string (analogPeak) + ", " + std::to_string (hybridPeak) + ")");
+
+            std::array<seq::Event, 64> events {};
+            sq.playFromToolbar (seq::Sequencer::toolbarGrid);
+            const int n = sq.process (512, SR, 120, false, 0, events.data(), 64);
+            bool analogRow = false, hybridRow = false, work = false;
+            for (int i = 0; i < n; ++i)
+            {
+                const auto& e = events[(size_t) i];
+                analogRow = analogRow || (e.pattern == 1 && e.machine == 0);
+                hybridRow = hybridRow || e.pattern == 2;
+                work = work || (e.pattern == sq.drumWorkIndex() && e.machine == -1);
+            }
+            CHECK (analogRow && work && ! hybridRow,
+                   "the working pattern replaces only the Hybrid row; the Analog row plays on its own machine");
+            p.setStemTap (false);
+            p.setDrumWorkMode (false);
+            p.apvts.getParameter ("drum_hybrid")->setValueNotifyingHost (0.0f);
+
+            // saved and reloaded: each row keeps its machine
+            juce::MemoryBlock state;
+            p.getStateInformation (state);
+            SliceLabProcessor q;
+            q.setStateInformation (state.getData(), (int) state.getSize());
+            int machines = 0, rows = 0;
+            for (const auto& r : q.getSequencerUnlocked().song.rows)
+                if (r.kind == seq::RowKind::drums)
+                {
+                    ++rows;
+                    machines += r.machine;
+                    if (r.machine == 1 && (r.blocks.size() != 1 || r.blocks[0].pattern != 2)) machines = -99;
+                }
+            CHECK (rows == 2 && machines == 1, "a saved set keeps both Drums rows and what's on them");
+            CHECK (p.getStemName (SliceLabProcessor::stemDrums) == "Drums Analog"
+                     && p.getStemName (SliceLabProcessor::stemHybridDrums) == "Drums Hybrid",
+                   "each machine exports as its own stem");
+        }
+
         std::cout << "Grid loop\n";
         {
             // a 1-bar drum pattern in bar 1 of the Grid, a 2-bar loop over bars 1-2: the kick comes every 2 bars
@@ -4936,7 +5043,8 @@ int main()
         makeSet (src);
         const auto list = stems::patternStems (src, 0, true);
         CHECK (list.size() == 5 && list.back() == SliceLabProcessor::stemSampler && src.getStemName (list.back()) == "Keys"
-                 && src.getStemName (SliceLabProcessor::stemDrumVoice0) == "Kick",
+                 && src.getStemName (SliceLabProcessor::stemDrumVoice0) == "Analog Kick"
+                 && src.getStemName (SliceLabProcessor::stemHybridVoice0) == "Hybrid Kick",
                "the pattern's stems: kick, snare, open hat, closed hat and the program's chops (" + std::to_string (list.size()) + ")");
 
         std::array<juce::String, stems::mixIndex + 1> names;
@@ -4952,7 +5060,7 @@ int main()
         const auto r = stems::renderPattern (*copy, st, names);
         CHECK (r.error.isEmpty() && r.files.size() == 6, "renders 5 stems and the mix (" + std::to_string (r.files.size()) + " files) "
                                                           + r.error.toStdString());
-        CHECK (r.folder.getFileName() == "Pattern 01 - 1 bar - 120 BPM" && byName (r.files, "01 Kick.wav").existsAsFile()
+        CHECK (r.folder.getFileName() == "Pattern 01 - 1 bar - 120 BPM" && byName (r.files, "01 Analog Kick.wav").existsAsFile()
                  && byName (r.files, "05 Keys.wav").existsAsFile() && byName (r.files, "00 Full mix.wav").existsAsFile(),
                "files are named and numbered: " + r.folder.getFileName().toStdString() + " / " + [&] { juce::StringArray n; for (auto& f : r.files) n.add (f.getFileName()); return n.joinIntoString (", "); }().toStdString());
 
@@ -5131,7 +5239,7 @@ int main()
             CHECK (res.error.isEmpty() && res.folder.getFileName() == "Recording from bar 2 - 120 BPM",
                    "the folder says where it starts in Live: " + res.folder.getFileName().toStdString() + " " + res.error.toStdString());
             const auto bassF = byName (res.files, "Bass"), kickF = byName (res.files, "Kick");
-            CHECK (bassF.getFileName() == "02 Bass.wav" && kickF.getFileName() == "01 Kick.wav",
+            CHECK (bassF.getFileName() == "02 Bass.wav" && kickF.getFileName() == "01 Analog Kick.wav",
                    "the stems left are numbered 01, 02 ... with no gaps (" + bassF.getFileName().toStdString() + ")");
             CHECK (res.files.size() == 3 && bassF.existsAsFile() && kickF.existsAsFile() && byName (res.files, "Full mix").existsAsFile(),
                    "keeps only the stems that played: kick, bass and the mix (" + std::to_string (res.files.size()) + " files)");

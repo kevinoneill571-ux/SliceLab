@@ -566,8 +566,14 @@ int patternBars (const Pattern& p) noexcept
     return juce::jmax (1, (int) std::ceil (beats / kBeatsPerBar - 1.0e-9));
 }
 
+int drumMachineOf (const Pattern& p) noexcept
+{
+    return p.drumKit && p.drumKit->hybrid ? 1 : 0;
+}
+
 bool patternHasRow (const Pattern& p, const SongRow& row) noexcept
 {
+    if (row.kind == RowKind::drums && drumMachineOf (p) != row.machine) return false;
     for (const auto& l : p.lanes)
         if (row.owns (l))
             for (const auto& st : l.steps)
@@ -585,8 +591,62 @@ bool Sequencer::syncRows (const std::function<bool (int)>& trackExists, const st
             changed = true;
         }
 
+    // Drums rows: one per machine, side by side (Analog first). The row is found or added
+    // right next to the other machine's row.
+    auto drumRow = [this] (int machine, bool add) -> SongRow*
+    {
+        int other = -1;
+        for (int i = 0; i < (int) song.rows.size(); ++i)
+            if (song.rows[(size_t) i].kind == RowKind::drums)
+            {
+                if (song.rows[(size_t) i].machine == machine) return &song.rows[(size_t) i];
+                other = i;
+            }
+        if (! add) return nullptr;
+        SongRow r;
+        r.kind = RowKind::drums;
+        r.machine = machine;
+        const int at = other < 0 ? (int) song.rows.size() : machine == 0 ? other : other + 1;
+        return &*song.rows.insert (song.rows.begin() + at, std::move (r));
+    };
+
+    // A drum pattern's blocks belong on its machine's row: move any that sit on the other one
+    // (sets saved before there were two rows, or a pattern saved again on the other machine).
+    for (int machine = 0; machine < 2; ++machine)
+    {
+        auto* row = drumRow (machine, false);
+        if (row == nullptr) continue;
+        std::vector<Block> moving;
+        for (int b = (int) row->blocks.size(); --b >= 0;)
+            if (drumMachineOf (patterns[(size_t) patternIndex (row->blocks[(size_t) b].pattern)]) != machine)
+            {
+                moving.push_back (row->blocks[(size_t) b]);
+                row->blocks.erase (row->blocks.begin() + b);
+            }
+        if (moving.empty()) continue;
+        changed = true;
+        auto* dest = drumRow (1 - machine, true);
+        row = drumRow (machine, false);   // the insert may have moved it
+        for (const auto& b : moving)
+            (dest->fits (b.start, b.bars) ? dest : row)->blocks.push_back (b);   // no room: it stays put
+    }
+
     auto ensure = [&] (RowKind k, int uid)
     {
+        if (k == RowKind::drums)
+        {
+            if (drumRow (uid, false) != nullptr) return;
+            SongRow probe;
+            probe.machine = uid;
+            for (const auto& p : patterns)
+                if (patternHasRow (p, probe))
+                {
+                    drumRow (uid, true);
+                    changed = true;
+                    return;
+                }
+            return;
+        }
         for (const auto& r : song.rows) if (r.sameAs (k, uid)) return;
         SongRow probe;
         probe.kind = k;
@@ -600,6 +660,7 @@ bool Sequencer::syncRows (const std::function<bool (int)>& trackExists, const st
             }
     };
     ensure (RowKind::drums, 0);
+    ensure (RowKind::drums, 1);
     ensure (RowKind::chops, 0);
     ensure (RowKind::bass, 0);
     for (const int uid : trackUidsInOrder) ensure (RowKind::track, uid);
@@ -898,6 +959,7 @@ void Sequencer::emit (const Pattern& pat, int patIndex, const SongRow* row, doub
                 e.trackUid = lane.trackUid;
                 e.note = note;
                 e.playedVelocity = velocity;
+                if (row != nullptr && row->kind == RowKind::drums) e.machine = row->machine;
                 e.accent = accented;
                 e.level = level;
                 e.lengthSamples = juce::jmax (1, (int) (gate / bps));
@@ -1093,7 +1155,8 @@ int Sequencer::process (int numSamples, double sr, double bpm, bool hostPlaying,
                   bps, numSamples, bpm, out, maxEvents, count);
         for (const auto& r : song.rows)
         {
-            if (r.mute || (anySolo && ! r.solo) || (work && r.kind == RowKind::drums)) continue;
+            if (r.mute || (anySolo && ! r.solo)
+                || (work && r.kind == RowKind::drums && r.machine == drumWorkMachine.load (std::memory_order_relaxed))) continue;
             for (const auto& bk : r.blocks)
             {
                 const double bs = bk.start * kBeatsPerBar, be = bk.end() * kBeatsPerBar;
@@ -1242,6 +1305,7 @@ juce::ValueTree Sequencer::toTree (const std::function<int (int)>& uidToIndex) c
     {
         juce::ValueTree rt ("ROW");
         rt.setProperty ("kind", (int) r.kind, nullptr);
+        if (r.kind == RowKind::drums && r.machine != 0) rt.setProperty ("machine", r.machine, nullptr);
         if (r.kind == RowKind::track)
         {
             const int ti = uidToIndex (r.trackUid);
@@ -1382,8 +1446,9 @@ void Sequencer::fromTree (const juce::ValueTree& t, const std::function<int (int
                     r.trackUid = indexToUid ((int) rt.getProperty ("track", -1));
                     if (r.trackUid <= 0) continue;
                 }
+                if (r.kind == RowKind::drums) r.machine = juce::jlimit (0, 1, (int) rt.getProperty ("machine", 0));
                 bool dup = false;
-                for (const auto& o : song.rows) dup = dup || o.sameAs (r.kind, r.trackUid);
+                for (const auto& o : song.rows) dup = dup || (o.sameAs (r.kind, r.trackUid) && o.machine == r.machine);
                 if (dup) continue;
                 r.mute = rt.getProperty ("mute", false);
                 r.solo = rt.getProperty ("solo", false);

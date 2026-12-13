@@ -118,6 +118,7 @@ namespace seq
     {
         RowKind kind = RowKind::drums;
         int trackUid = 0;            // track rows
+        int machine = 0;             // drums rows: 0 = Analog, 1 = Hybrid (one row each)
         std::vector<Block> blocks;
         bool mute = false, solo = false;
 
@@ -164,6 +165,9 @@ namespace seq
     int patternBars (const Pattern&) noexcept;
     /** Does this pattern have any steps for this row's instrument? */
     bool patternHasRow (const Pattern&, const SongRow&) noexcept;
+    /** The drum machine a pattern was saved with: 0 Analog, 1 Hybrid. Patterns without saved
+        knobs (older sets) count as Analog. Its blocks go on that machine's Drums row. */
+    int drumMachineOf (const Pattern&) noexcept;
 
     struct RecordingSource
     {
@@ -202,6 +206,7 @@ namespace seq
         int lengthSamples = 0;       // for chops, pads and bass notes: when to let go
         int note = 0;                // bass
         float playedVelocity = -1.0f; // negative for a programmed step
+        int machine = -1;            // drums: the Grid row's machine (0 Analog, 1 Hybrid), -1 = the pattern's own
     };
 
     /** The patterns and the engine that plays them. */
@@ -317,6 +322,9 @@ namespace seq
             it plays instead of the current pattern, and nothing else plays alongside it. */
         Pattern drumWork;
         std::atomic<bool> drumWorkMode { false };
+        /** The machine the Drums page has selected (0 Analog, 1 Hybrid). While the working
+            pattern plays along with the Grid it replaces only that machine's Drums row. */
+        std::atomic<int> drumWorkMachine { 0 };
         /** The pattern it was last saved as or loaded from (-1 = none), for its label. */
         std::atomic<int> drumWorkFrom { -1 };
         /** Events from the working pattern carry this as their pattern (it isn't in `patterns`). */

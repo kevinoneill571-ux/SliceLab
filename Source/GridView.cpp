@@ -190,7 +190,10 @@ GridView::RowInfo GridView::infoFor (const SliceLabProcessor& proc, int row)
     const auto& r = song.rows[(size_t) row];
     switch (r.kind)
     {
-        case seq::RowKind::drums: i.name = "Drums"; i.source = "Drum synth"; break;
+        case seq::RowKind::drums:
+            i.name = r.machine == 1 ? "Drums Hybrid" : "Drums Analog";
+            i.source = r.machine == 1 ? "Hybrid drum synth" : "Analog drum synth";
+            break;
         case seq::RowKind::bass:  i.name = "Bass";  i.source = "Bass synth"; break;
         case seq::RowKind::chops:
         {
