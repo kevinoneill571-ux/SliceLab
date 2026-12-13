@@ -16,8 +16,8 @@
     Steps can be flagged for probability (play only some of the time), flam (a quieter grace
     hit just before), repeat (2, 4 or 8 quick hits in the step) and random (of the voices with
     Rand on a step, one plays, picked at random each time). Each lane may have its own
-    length (polymeter). Global swing, probability and flam amounts apply to the whole
-    sequencer.
+    length (polymeter). Each pattern has its own swing; the probability and flam amounts
+    apply to the whole sequencer.
 
     Data is written on the message thread (under the processor's lock) and read by the audio
     thread in process(). Timing follows Live's song position when Live plays; otherwise the
@@ -77,6 +77,7 @@ namespace seq
     enum StepSize { eighth = 0, eighthTriplet, sixteenth, sixteenthTriplet, thirtySecond, numStepSizes };
     double stepBeats (int stepSize) noexcept;
     juce::String stepSizeName (int stepSize);
+    constexpr int kSwingMin = 50, kSwingMax = 75;
 
     enum class RowKind { drums = 0, chops = 1, bass = 2, track = 3 };
 
@@ -93,6 +94,11 @@ namespace seq
         Pattern() { cutoff.fill (-1); }
         int length = 16;             // 1..kMaxSteps
         int stepSize = sixteenth;
+        /** Swing, applied on playback (after Quantize) to everything the pattern plays: on each
+            pair of swingDivision notes the second lands this % of the way through the pair.
+            50 = straight, 66 = triplet shuffle, up to 75. The first note of a pair never moves. */
+        int swing = 50;
+        int swingDivision = 16;      // 16 = swing the 16ths, 8 = swing the 8ths
         std::vector<Lane> lanes;
         bool drumDraft = false;      // first save of a drum part made alongside another instrument
         std::optional<DrumSynth::Kit> drumKit; // recorded knob positions; older patterns use the live kit
@@ -101,6 +107,11 @@ namespace seq
         std::array<int16_t, kMaxSteps> cutoff;
         bool hasCutoff() const noexcept { for (auto c : cutoff) if (c >= 0) return true; return false; }
     };
+
+    /** Where a note `beat` beats after the pattern's start plays, with the pattern's swing:
+        on each pair of swing notes the first stays, the second moves later, and anything in
+        between (played loosely, Quantize off) is moved in proportion. */
+    double swungBeat (const Pattern&, double beat) noexcept;
 
     //==============================================================================
     /** The Grid page's song. Each row is one instrument: the drums, the chops of the program on
@@ -219,7 +230,6 @@ namespace seq
         int patternCount() const noexcept { return (int) patterns.size(); }
         int patternIndex (int index) const noexcept { return juce::jlimit (0, patternCount() - 1, index); }
         std::atomic<int> current { 0 };        // pattern playing and on screen
-        std::atomic<int> swing { 50 };         // 50 = straight, 25..75
         std::atomic<int> probability { 50 };   // % chance for steps flagged Prob
         std::atomic<int> flam { 8 };           // grace-hit spacing, 0..24 (x 2 ms)
         /** Audio thread: the filter automation's value now (0..255), -1 = none (stopped, or the

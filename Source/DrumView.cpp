@@ -395,9 +395,10 @@ void SeqTransport::layout()
 //==============================================================================
 GrooveControls::GrooveControls (SliceLabProcessor& p, bool drumEditing) : proc (p)
 {
-    swing.setRange (25, 75, 1);
+    swing.setRange (seq::kSwingMin, seq::kSwingMax, 1);
     swing.textFromValue = [] (double v) { return juce::roundToInt (v) == 50 ? juce::String ("Off") : juce::String (juce::roundToInt (v)) + "%"; };
-    swing.setTooltip ("Swing: pushes every second step later (50% = straight, 66% = triplet feel)");
+    swing.setTooltip ("This pattern's swing: on each pair of 16ths the second plays later (50% = straight, 66% = triplet feel). "
+                      "Pick 1/8 or 1/16 on the Patterns page.");
     prob.setRange (0, 100, 1);
     prob.textFromValue = [] (double v) { return juce::String (juce::roundToInt (v)) + "%"; };
     prob.setTooltip ("How often steps marked Prob play");
@@ -411,7 +412,13 @@ GrooveControls::GrooveControls (SliceLabProcessor& p, bool drumEditing) : proc (
     length.setRange (1, seq::kMaxSteps, 1);
     length.setTooltip ("Steps in this pattern (up to 256: 16 bars of 16ths). A lane can have its own length on the Sequencer page.");
 
-    swing.onChange = [this] { proc.editSequencer ([v = juce::roundToInt (swing.getValue())] (seq::Sequencer& s) { s.swing = v; }); };
+    swing.onChange = [this, drumEditing]
+    {
+        proc.editSequencer ([v = juce::roundToInt (swing.getValue()), drumEditing] (seq::Sequencer& s)
+        {
+            if (! drumEditing || s.selectInstrumentPattern ({ seq::RowKind::drums })) s.pattern().swing = v;
+        });
+    };
     prob.onChange = [this] { proc.editSequencer ([v = juce::roundToInt (prob.getValue())] (seq::Sequencer& s) { s.probability = v; }); };
     flam.onChange = [this] { proc.editSequencer ([v = juce::roundToInt (flam.getValue())] (seq::Sequencer& s) { s.flam = v; }); };
     stepSize.onChange = [this, drumEditing]
@@ -442,7 +449,7 @@ GrooveControls::GrooveControls (SliceLabProcessor& p, bool drumEditing) : proc (
 void GrooveControls::refresh()
 {
     const auto& s = proc.getSequencer();
-    if (! swing.isDragging()) swing.setValue (s.swing.load());
+    if (! swing.isDragging()) swing.setValue (s.pattern().swing);
     if (! prob.isDragging()) prob.setValue (s.probability.load());
     if (! flam.isDragging()) flam.setValue (s.flam.load());
     stepSize.setValue (s.pattern().stepSize);

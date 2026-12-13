@@ -704,10 +704,13 @@ void SliceLabProcessor::clearDrumWork()
     editSequencer ([] (seq::Sequencer& s)
     {
         const int length = s.drumWork.length, stepSize = s.drumWork.stepSize;
+        const int swing = s.drumWork.swing, swingDivision = s.drumWork.swingDivision;
         s.drumWork = seq::Pattern{};
         s.drumWork.lanes = seq::Sequencer::defaultLanes();
         s.drumWork.length = length;
         s.drumWork.stepSize = stepSize;
+        s.drumWork.swing = swing;
+        s.drumWork.swingDivision = swingDivision;
         s.drumWorkFrom = -1;
     });
 }
@@ -1065,7 +1068,6 @@ std::unique_ptr<SliceLabProcessor> SliceLabProcessor::createRenderCopy()
     c->sequencer.song = sequencer.song;           // track uids are the same in the copy
     c->sequencer.songMode = sequencer.songMode.load();
     c->sequencer.current = sequencer.current.load();
-    c->sequencer.swing = sequencer.swing.load();
     c->sequencer.probability = sequencer.probability.load();
     c->sequencer.flam = sequencer.flam.load();
     c->viewMode = 0;

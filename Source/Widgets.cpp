@@ -366,6 +366,8 @@ void Dial::setValue (double v, bool notify)
 
 double Dial::getTurn() const noexcept
 {
+    if (sweepFromMinimum)
+        return maxValue > minValue ? 2.0 * (value - minValue) / (maxValue - minValue) - 1.0 : -1.0;
     if (value >= home) return maxValue > home ? (value - home) / (maxValue - home) : 0.0;
     return home > minValue ? -(home - value) / (home - minValue) : 0.0;
 }
@@ -385,17 +387,21 @@ void Dial::paint (juce::Graphics& g)
     g.setColour (theme::divider);
     g.strokePath (track, juce::PathStrokeType (4.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
-    if (on && std::abs (angle) > 0.01f)
+    const float from = sweepFromMinimum ? -maxAngle : 0.0f;
+    if (on && std::abs (angle - from) > 0.01f)
     {
         juce::Path amount;
-        amount.addCentredArc (c.x, c.y, rArc, rArc, 0.0f, juce::jmin (0.0f, angle), juce::jmax (0.0f, angle), true);
-        g.setColour (theme::red);
+        amount.addCentredArc (c.x, c.y, rArc, rArc, 0.0f, juce::jmin (from, angle), juce::jmax (from, angle), true);
+        g.setColour (arcColour);
         g.strokePath (amount, juce::PathStrokeType (4.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     }
 
-    // 12 o'clock mark
-    g.setColour (theme::textDim);
-    g.drawLine (c.x, c.y - rArc - 3.0f, c.x, c.y - rArc + 2.0f, 1.5f);
+    if (! sweepFromMinimum)
+    {
+        // 12 o'clock mark
+        g.setColour (theme::textDim);
+        g.drawLine (c.x, c.y - rArc - 3.0f, c.x, c.y - rArc + 2.0f, 1.5f);
+    }
 
     g.setColour (theme::control);
     g.fillEllipse (c.x - rKnob, c.y - rKnob, rKnob * 2, rKnob * 2);

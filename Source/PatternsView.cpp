@@ -80,6 +80,7 @@ void PatternsView::refresh()
         row->recorded = std::any_of (pat.lanes.begin(), pat.lanes.end(), [] (const seq::Lane& l) { return ! l.hits.empty(); });
         row->quantize.setEnabled (row->recorded);
         row->inSong = s.patternInSong (i);
+        row->refreshSwing();
         list.addAndMakeVisible (*row);
         rows.push_back (std::move (row));
     }
@@ -93,6 +94,7 @@ void PatternsView::tick()
 {
     const auto& s = proc.getSequencer();
     if (signature() != lastSignature) { refresh(); return; }
+    for (auto& row : rows) row->refreshSwing();   // changed on the Drums page, or by undo
     const double bpm = std::round (proc.getPlayingBpm() * 10.0) / 10.0;
     const bool running = s.isRunning(), host = s.isHostDriven();
     if (s.current.load() != lastCurrent || s.recording.load() != lastRec || bpm != lastBpm || s.getStep() != lastStep
@@ -186,6 +188,20 @@ void PatternsView::moveStepNow (int pattern, int from, int to)
     refresh();
 }
 
+void PatternsView::setSwingNow (int pattern, int amount, int division)
+{
+    amount = juce::jlimit (seq::kSwingMin, seq::kSwingMax, amount);
+    division = division == 8 ? 8 : 16;
+    proc.editSequencer ([=] (seq::Sequencer& s)
+    {
+        if (pattern < 0 || pattern >= s.patternCount()) return;
+        auto& p = s.patterns[(size_t) pattern];
+        p.swing = amount;
+        p.swingDivision = division;
+    });
+    for (auto& row : rows) if (row->pattern == pattern) { row->refreshSwing(); row->repaint(); }
+}
+
 void PatternsView::askDeletePattern (int pattern)
 {
     if (! proc.getSequencer().patternInSong (pattern)) { deletePatternNow (pattern); return; }
@@ -216,6 +232,26 @@ PatternsView::Row::Row (PatternsView& o, int p) : owner (o), pattern (p)
                          "(next to Play). Undo brings the played timing back.");
     quantize.onClick = [this] { owner.quantizeNow (pattern); };
     addAndMakeVisible (quantize);
+    swing.setRange (seq::kSwingMin, 50, seq::kSwingMax, 1);
+    swing.setSweepFromMinimum (true);
+    swing.setArcColour (theme::orange);
+    swing.setTooltip ("Swing: on each pair of notes the second plays later, for a looser groove. 50% = straight, "
+                      "66% = triplet shuffle. Notes on the beat never move. Plays here, on the Grid and in stems; "
+                      "your recording isn't changed. Double-click for straight.");
+    swing.onGestureStart = [this] { owner.proc.beginHistoryEdit(); };
+    swing.onGestureEnd = [this] { owner.proc.endHistoryEdit(); };
+    swing.onChange = [this]
+    {
+        owner.setSwingNow (pattern, juce::roundToInt (swing.getValue()), swingDivision.getSelected() == 0 ? 8 : 16);
+    };
+    addAndMakeVisible (swing);
+    swingDivision.setTooltip ("Which notes swing: 1/16 swings the 16ths in between (hats, ghost notes), "
+                              "1/8 swings the off-beat 8ths for a slower shuffle.");
+    swingDivision.onChange = [this] (int i)
+    {
+        owner.setSwingNow (pattern, juce::roundToInt (swing.getValue()), i == 0 ? 8 : 16);
+    };
+    addAndMakeVisible (swingDivision);
     open.setTooltip ("Open this pattern on its instrument page.");
     open.onClick = [this] { owner.openPattern (pattern); };
     addAndMakeVisible (open);
@@ -236,6 +272,17 @@ PatternsView::Row::Row (PatternsView& o, int p) : owner (o), pattern (p)
     addAndMakeVisible (playPause);
     addAndMakeVisible (stop);
     refreshTransport();
+}
+
+void PatternsView::Row::refreshSwing()
+{
+    const auto& s = owner.proc.getSequencer();
+    if (pattern < 0 || pattern >= s.patternCount()) return;
+    const auto& p = s.patterns[(size_t) pattern];
+    const bool changed = juce::roundToInt (swing.getValue()) != p.swing || (swingDivision.getSelected() == 0) != (p.swingDivision == 8);
+    if (! swing.isDragging()) swing.setValue (p.swing);
+    swingDivision.setSelected (p.swingDivision == 8 ? 0 : 1);
+    if (changed) repaint (swingText);
 }
 
 PatternsView::Row::Playing PatternsView::Row::playing() const
@@ -273,6 +320,12 @@ void PatternsView::Row::resized()
     playPause.setBounds (tr.removeFromRight (36));
     tr.removeFromRight (6);
     open.setBounds (tr.removeFromRight (84));
+
+    // Swing: the knob, its value beside it and 1/8 | 1/16 under that
+    auto sw = r.removeFromRight (150);
+    swing.setBounds (sw.getX(), 12, 46, 46);
+    swingText = { sw.getX() + 52, 8, 96, 36 };
+    swingDivision.setBounds (sw.getX() + 52, 46, 88, 24);
 
     // part chips, laid out left to right in the middle column
     r.removeFromLeft (140);
@@ -337,6 +390,18 @@ void PatternsView::Row::paint (juce::Graphics& g)
                     + juce::String (juce::roundToInt (bpm)) + " BPM",
                 left.withHeight (20).withY (36), juce::Justification::centredLeft);
     if (inSong) g.drawText ("On the Grid", left.withHeight (18).withY (54), juce::Justification::centredLeft);
+
+    // the Swing knob's label and value
+    {
+        const int amount = juce::roundToInt (swing.getValue());
+        g.setColour (theme::textDim);
+        g.setFont (theme::font (11.0f, true));
+        g.drawText ("SWING", swingText.withHeight (14), juce::Justification::centredLeft);
+        g.setColour (amount == 50 ? theme::textDim : theme::orange);
+        g.setFont (theme::font (18.0f, true));
+        g.drawText (amount == 50 ? juce::String ("Off") : juce::String (amount) + "%",
+                    swingText.withTrimmedTop (14), juce::Justification::centredLeft);
+    }
 
     // parts
     g.setFont (theme::font (13.0f));
@@ -404,7 +469,7 @@ PatternsView::Row::Strip PatternsView::Row::strip() const
     // long patterns: one cell per 4 steps (a beat at 1/16), lit if any of them has a hit
     st.group = length > 64 ? 4 : 1;
     st.cells = (length + st.group - 1) / st.group;
-    st.cell = juce::jlimit (3, 16, (open.getX() - 24 - st.x0) / juce::jmax (1, st.cells) - 2);
+    st.cell = juce::jlimit (3, 16, (swing.getX() - 12 - st.x0) / juce::jmax (1, st.cells) - 2);
     st.cell = juce::jmin (st.cell, getHeight() - st.top - 14);
     st.shown = st.cell >= 3;
     return st;

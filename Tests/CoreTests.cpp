@@ -1966,6 +1966,35 @@ int main()
                 }
                 CHECK (take >= 0 && withHits == 1, "a take with two pads is one pattern (" + std::to_string (withHits) + where + ")");
 
+                // Swing (Patterns page): the second of each pair of notes plays later
+                {
+                    seq::Pattern sp;
+                    auto near = [] (double a, double b) { return std::abs (a - b) < 1.0e-9; };
+                    CHECK (near (seq::swungBeat (sp, 0.25), 0.25), "swing 50% is straight");
+                    sp.swing = 75;
+                    CHECK (near (seq::swungBeat (sp, 0.0), 0.0) && near (seq::swungBeat (sp, 0.25), 0.375)
+                               && near (seq::swungBeat (sp, 0.5), 0.5) && near (seq::swungBeat (sp, 3.75), 3.875),
+                           "1/16 swing: the 'e' and 'a' move, the beats and '&'s don't");
+                    sp.swing = 66;
+                    CHECK (near (seq::swungBeat (sp, 0.125), 0.125 * 0.66 / 0.25 * 0.5)
+                               && seq::swungBeat (sp, 0.3) > seq::swungBeat (sp, 0.25) && seq::swungBeat (sp, 0.3) < 0.5,
+                           "a loosely played note moves in proportion and keeps its order");
+                    sp.swing = 60;
+                    sp.swingDivision = 8;
+                    CHECK (near (seq::swungBeat (sp, 0.5), 0.6) && near (seq::swungBeat (sp, 1.0), 1.0), "1/8 swing moves the '&'s");
+
+                    juce::ValueTree old ("SEQUENCER");
+                    old.setProperty ("swing", 62, nullptr);
+                    juce::ValueTree pt ("PATTERN");
+                    pt.setProperty ("length", 16, nullptr);
+                    pt.setProperty ("stepSize", (int) seq::eighth, nullptr);
+                    old.appendChild (pt, nullptr);
+                    seq::Sequencer back;
+                    back.fromTree (old, [] (int) { return 0; });
+                    CHECK (back.patterns[0].swing == 62 && back.patterns[0].swingDivision == 8,
+                           "an old project's global swing becomes each pattern's, on its own step size");
+                }
+
                 // Quantize (Patterns page): played hits snap to the grid for good
                 {
                     auto& pat = sq.patterns[(size_t) take];
@@ -4409,13 +4438,36 @@ int main()
             auto out = run (p, 30, nullptr, &head);
             CHECK (std::abs (firstSound (out) - stepLen) <= 1, "steps lock to Live's song position (step 2 at " + std::to_string (firstSound (out)) + ")");
 
-            p.getSequencerUnlocked().swing = 75;
+            p.getSequencerUnlocked().pattern().swing = 75;
             head.ppq = 0.0;
             run (p, 100, nullptr);   // (from where it was) let the snare die
             head.ppq = 0.0;
             out = run (p, 30, nullptr, &head);
             CHECK (std::abs (firstSound (out) - (int) (stepLen * 1.5)) <= 2, "swing 75% pushes the off-beat step half a step late");
-            p.getSequencerUnlocked().swing = 50;
+
+            // a recorded (played) hit swings too, after Quantize: played a little early on step 2
+            // it snaps to step 2, then swing moves it
+            clearPattern (p);
+            p.editSequencer ([] (seq::Sequencer& s)
+            {
+                auto& lane = s.pattern().lanes[(size_t) sdLane];
+                lane.steps[0].on = true;
+                lane.addHit ({ 0, 0.9, 0.0, 1.0f, 36 });
+            });
+            head.ppq = 0.0;
+            run (p, 100, nullptr);
+            head.ppq = 0.0;
+            out = run (p, 30, nullptr, &head);
+            CHECK (std::abs (firstSound (out) - (int) (stepLen * 1.5)) <= 2,
+                   "a recorded hit swings after Quantize (at " + std::to_string (firstSound (out)) + ")");
+            p.getSequencerUnlocked().pattern().swing = 50;
+            head.ppq = 0.0;
+            run (p, 100, nullptr);
+            head.ppq = 0.0;
+            out = run (p, 30, nullptr, &head);
+            CHECK (std::abs (firstSound (out) - stepLen) <= 2, "swing 50% plays it straight again: the recording isn't changed");
+            clearPattern (p);
+            setStep (p, sdLane, 1);
 
             // starting mid-bar, a step already passed doesn't play
             run (p, 100, nullptr);
@@ -4632,7 +4684,8 @@ int main()
             run (p, (int) (4 * stepLen / 512), nullptr);
             CHECK (p.getTriggerCount (ti, 0) >= 1, "a track-pad lane plays the track's pad");
             p.getSequencerUnlocked().setInternalPlay (false);
-            p.getSequencerUnlocked().swing = 61;
+            p.getSequencerUnlocked().patterns[3].swing = 61;
+            p.getSequencerUnlocked().patterns[3].swingDivision = 8;
 
             juce::MemoryBlock state;
             p.getStateInformation (state);
@@ -4645,7 +4698,7 @@ int main()
             {
                 return pattern.lanes.size() == 1 && pattern.lanes.front().kind == seq::LaneKind::trackPad;
             });
-            CHECK (s.swing.load() == 61 && track != s.patterns.end()
+            CHECK (s.patterns[3].swing == 61 && s.patterns[3].swingDivision == 8 && s.patterns[0].swing == 50 && track != s.patterns.end()
                    && track->lanes[0].trackUid == q.getTrack (0).uid && (track->lanes[0].steps[9] == seq::Step { true, true, false, 2 })
                    && chops.size() == 1 && chops[0].kind == seq::LaneKind::chop && chops[0].steps[0].on
                    && s.patterns[5].lanes.size() == 12,
@@ -4694,7 +4747,7 @@ int main()
                     bassLane.steps[(size_t) st].ties = (uint8_t) t;
                 }
                 l.push_back (bassLane);
-                s.swing = 58;
+                s.pattern().swing = 58;
             });
             sp.viewMode = SliceLabProcessor::kDrumPage;
             std::unique_ptr<juce::AudioProcessorEditor> ed (sp.createEditor());
@@ -4758,6 +4811,14 @@ int main()
             ed.reset (sp.createEditor());
             ed->setSize (1100, 880);
             snap ("_grid");
+            sp.editSequencer ([] (seq::Sequencer& s) { s.patterns[1].swing = 62; });
+            sp.viewMode = SliceLabProcessor::kPatternsPage;
+            ed.reset (sp.createEditor());
+            ed->setSize (1100, 880);
+            snap ("_patterns");
+            sp.viewMode = SliceLabProcessor::kGridPage;
+            ed.reset (sp.createEditor());
+            ed->setSize (1100, 880);
             for (auto* c : ed->getChildren())
                 if (auto* b = dynamic_cast<juce::TextButton*> (c); b != nullptr && b->getButtonText() == "Export" && b->onClick)
                     b->onClick();
