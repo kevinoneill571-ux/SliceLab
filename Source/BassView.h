@@ -6,6 +6,8 @@
 #include "Widgets.h"
 #include "Theme.h"
 
+class BassSteps;   // DrumView.h: the step row at the bottom of the Bass page
+
 /** A knob or horizontal slider tied to one bass_* parameter (automatable).
     Drag (Shift = fine) or scroll to change it, double-click to go back to its default. */
 class ParamKnob : public juce::Component,
@@ -218,6 +220,7 @@ class BassView : public juce::Component
 {
 public:
     explicit BassView (SliceLabProcessor&);
+    ~BassView() override;
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -285,6 +288,7 @@ private:
     std::array<juce::TextButton, 8> bankButtons;
     SegmentedControl synthFx { { "Synth", "FX" } };
 
+    std::unique_ptr<BassSteps> steps;   // the bass notes of the pattern on screen, below both views
     LfoPanel lfoPanel1 { proc, 0 }, lfoPanel2 { proc, 1 };
     std::array<LfoPanel*, BassSynth::numLfos> lfoPanels { &lfoPanel1, &lfoPanel2 };
     LfoMapOverlay mapOverlay;

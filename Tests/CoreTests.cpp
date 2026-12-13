@@ -3796,6 +3796,94 @@ int main()
             }
         }
 
+        // the Bass page's step row: draw notes, select one, a key sets its pitch, recorded notes go on the grid
+        {
+            SliceLabProcessor p;
+            fresh (p);
+            p.viewMode = SliceLabProcessor::kBassPage;
+            p.editSequencer ([] (seq::Sequencer& s)
+            {
+                // the pattern on screen holds drums: bass notes must start their own pattern
+                s.patterns[0].lanes = seq::Sequencer::defaultLanes();
+                s.patterns[0].lanes[1].steps[0].on = true;
+            }, false);
+            std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+            ed->setSize (1100, 880);
+            BassView* bv = nullptr;
+            for (auto* c : ed->getChildren()) if ((bv = dynamic_cast<BassView*> (c)) != nullptr) break;
+            BassSteps* strip = nullptr;
+            if (bv) for (auto* c : bv->getChildren()) if ((strip = dynamic_cast<BassSteps*> (c)) != nullptr) break;
+            StepCells* cells = nullptr;
+            if (strip) for (auto* c : strip->getChildren()) if ((cells = dynamic_cast<StepCells*> (c)) != nullptr) break;
+            CHECK (cells != nullptr && cells->getWidth() > 200 && cells->getHeight() > 20, "the Bass page has a step row");
+            if (cells != nullptr)
+            {
+                auto& s = p.getSequencerUnlocked();
+                const auto cellPoint = [cells] (int step)
+                {
+                    const float w = (float) cells->getWidth() / 16.0f;
+                    return juce::Point<float> (w * (float) step + w * 0.5f - 6.0f, 10.0f);
+                };
+                const auto mouse = [cells] (juce::Point<float> pt, bool down)
+                {
+                    const auto time = juce::Time::getCurrentTime();
+                    const juce::MouseEvent ev (juce::Desktop::getInstance().getMainMouseSource(), pt, juce::ModifierKeys::leftButtonModifier,
+                                               {}, {}, {}, {}, {}, cells, cells, time, pt, time, 1, false);
+                    if (down) cells->mouseDown (ev); else cells->mouseUp (ev);
+                };
+                const auto click = [&] (int step) { mouse (cellPoint (step), true); mouse (cellPoint (step), false); };
+                const auto bassLane = [&s]() -> const seq::Lane*
+                {
+                    for (const auto& l : s.pattern().lanes) if (l.kind == seq::LaneKind::bass) return &l;
+                    return nullptr;
+                };
+
+                click (0);
+                const auto* lane = bassLane();
+                CHECK (s.current.load() == 1 && lane != nullptr && lane->steps[0].on && lane->steps[0].note == 36
+                       && seq::partsOf (s.patterns[0]).front().kind == seq::RowKind::drums,
+                       "a bass note on a drum pattern starts a new pattern and leaves the drums alone");
+                CHECK (cells->getSelectedStep() == 0, "a new note is selected");
+                CHECK (cells->keyPitch (43) && bassLane()->steps[0].note == 43, "a key played sets the selected note's pitch");
+                click (4);
+                CHECK (bassLane()->steps[4].on && bassLane()->steps[4].note == 43 && cells->getSelectedStep() == 4,
+                       "the next note takes the pitch before it and is selected");
+                click (0);
+                CHECK (bassLane()->steps[0].on && cells->getSelectedStep() == 0, "the first click on a note selects it, without removing it");
+                click (0);
+                CHECK (! bassLane()->steps[0].on && cells->getSelectedStep() < 0, "a second click removes it");
+                CHECK (! cells->keyPitch (50), "with nothing selected a key changes nothing");
+
+                // a recorded note: played timing and hold; changing its pitch puts it on the grid
+                p.editSequencer ([] (seq::Sequencer& sq)
+                {
+                    for (auto& l : sq.pattern().lanes)
+                        if (l.kind == seq::LaneKind::bass)
+                        {
+                            l.steps[8].on = true;
+                            l.steps[8].note = 40;
+                            seq::StepHit hit;
+                            hit.step = 8; hit.phase = 0.3; hit.holdBeats = 0.5; hit.note = 40; hit.velocity = 0.7f;
+                            l.addHit (hit);
+                        }
+                }, false);
+                click (8);
+                CHECK (cells->getSelectedStep() == 8 && bassLane()->hitsAt (8).size() == 1, "selecting a recorded note keeps its timing");
+                cells->keyPitch (45);
+                CHECK (bassLane()->hitsAt (8).empty() && bassLane()->steps[8].note == 45 && bassLane()->steps[8].ties == 2,
+                       "re-pitching a recorded note puts it on the grid, keeping its length (2 steps)");
+                p.undo();
+                CHECK (bassLane()->hitsAt (8).size() == 1 && bassLane()->steps[8].note == 40, "undo brings the recorded note back");
+
+                // a key or pad on the bass channel counts as a key press for the step row
+                int note = -1;
+                const uint32_t before = p.getBassKeyPresses (note);
+                run (p, 2, [] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOn (16, 38, (juce::uint8) 100), 0); });
+                const uint32_t after = p.getBassKeyPresses (note);
+                CHECK (after == before + 1 && note == 38, "a bass key press reaches the step row");
+            }
+        }
+
         if (auto snapshotPath = juce::SystemStats::getEnvironmentVariable ("SLICELAB_SNAPSHOT", {}); snapshotPath.isNotEmpty())
         {
             SliceLabProcessor sp;
@@ -3803,6 +3891,19 @@ int main()
             sp.viewMode = SliceLabProcessor::kBassPage;
             sp.padBank = 0;
             setParam (sp, "bass_sub", 30.0f);
+            sp.editSequencer ([] (seq::Sequencer& sq)
+            {
+                auto& pat = sq.pattern();
+                pat.lanes.clear();
+                pat.length = 32;
+                seq::Lane l;
+                l.kind = seq::LaneKind::bass;
+                const int notes[][3] { { 0, 36, 2 }, { 3, 36, 1 }, { 4, 48, 1 }, { 6, 39, 1 }, { 8, 41, 3 }, { 12, 43, 1 }, { 14, 46, 1 } };
+                for (auto& n : notes) { l.steps[(size_t) n[0]].on = true; l.steps[(size_t) n[0]].note = (uint8_t) n[1]; l.steps[(size_t) n[0]].ties = (uint8_t) n[2]; }
+                seq::StepHit hit; hit.step = 6; hit.phase = 0.2; hit.holdBeats = 0.25; hit.note = 39;
+                l.addHit (hit);
+                pat.lanes.push_back (l);
+            }, false);
             std::unique_ptr<juce::AudioProcessorEditor> ed (sp.createEditor());
             ed->setSize (1100, 880);
             auto snap = [&] (const juce::String& suffix)

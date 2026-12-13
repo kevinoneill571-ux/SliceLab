@@ -99,6 +99,19 @@ namespace
         }
     }
 
+    /** Bass page: a recorded note (played timing and length) becomes a plain note on its step: the
+        first note played there, held for as many steps as it was. */
+    void putOnGrid (seq::Lane& lane, int step, int stepSize)
+    {
+        const auto hits = lane.hitsAt (step);
+        if (hits.empty()) return;
+        auto& st = lane.steps[(size_t) step];
+        st.note = hits.front().note;
+        if (hits.front().holdBeats > 0.0)
+            st.ties = (uint8_t) juce::jlimit (1, seq::kMaxTies, juce::roundToInt (hits.front().holdBeats / seq::stepBeats (stepSize)));
+        std::erase_if (lane.hits, [step] (const auto& hit) { return hit.step == step; });
+    }
+
     void styleSmall (juce::TextButton& b, juce::Colour on)
     {
         b.setClickingTogglesState (false);
@@ -592,9 +605,21 @@ void StepCells::paint (juce::Graphics& g)
                 g.drawText (tags, r.reduced (2.0f), juce::Justification::centredBottom, false);
         }
 
+        // bass notes recorded with their played timing (editing one on the Bass page puts it on the grid)
+        if (inLane && st.on && isBass && ! lane->hitsAt (step).empty())
+        {
+            g.setColour (theme::lfo);
+            g.fillEllipse (r.getRight() - 9.0f, r.getY() + 3.0f, 6.0f, 6.0f);
+        }
+
         if (step == playing && inLane)
         {
             g.setColour (juce::Colours::white);
+            g.drawRoundedRectangle (r.reduced (1.0f), 3.0f, 2.0f);
+        }
+        if (bassPage && step == selectedStep && inLane && st.on)
+        {
+            g.setColour (theme::orange);
             g.drawRoundedRectangle (r.reduced (1.0f), 3.0f, 2.0f);
         }
 
@@ -611,7 +636,8 @@ void StepCells::paint (juce::Graphics& g)
 
 bool StepCells::prepareEdit (seq::Sequencer& sequencer, bool needsDrums)
 {
-    if (! needsDrums || sequencer.selectInstrumentPattern ({ seq::RowKind::drums })) return true;
+    if (needsDrums ? sequencer.selectInstrumentPattern ({ seq::RowKind::drums })
+                   : (! instrument || sequencer.selectInstrumentPattern (*instrument))) return true;
     if (! reportedFullBank && onNoPatternSlot) onNoPatternSlot();
     reportedFullBank = true;
     return false;
@@ -637,6 +663,8 @@ void StepCells::edit (int step, bool first)
         to = s.current.load();
         auto& pat = s.pattern();
         const int li = m != EditMode::accent && laneOf ? laneOf (pat, true) : -1;
+        if (bassPage && m != EditMode::steps && li >= 0 && li < (int) pat.lanes.size())
+            putOnGrid (pat.lanes[(size_t) li], step, pat.stepSize);
         applyStepEdit (pat, li, step, m, paintValue);
     });
     if (to >= 0 && to != from && ! proc.getSequencer().drumWorkMode.load() && onMovedPattern) onMovedPattern (from, to);
@@ -660,12 +688,34 @@ void StepCells::setBassNote (int step, int note)
         if (li >= 0 && li < (int) pat.lanes.size())
         {
             auto& lane = pat.lanes[(size_t) li];
+            if (bassPage) putOnGrid (lane, step, pat.stepSize);
             auto& st = lane.steps[(size_t) step];
             st.note = (uint8_t) juce::jlimit (0, 127, note);
             for (auto& hit : lane.hitsAt (step)) hit.note = st.note;
         }
     });
     repaint();
+}
+
+void StepCells::select (int step)
+{
+    if (step == selectedStep) return;
+    selectedStep = step;
+    repaint();
+    if (onSelectionChanged) onSelectionChanged();
+}
+
+bool StepCells::keyPitch (int note)
+{
+    const auto* b = bassLane();
+    if (selectedStep < 0 || b == nullptr || ! b->steps[(size_t) selectedStep].on)
+    {
+        clearSelection();
+        return false;
+    }
+    const SliceLabProcessor::HistoryEdit history (proc);
+    setBassNote (selectedStep, note);
+    return true;
 }
 
 void StepCells::setCutoffAt (const juce::MouseEvent& e)
@@ -692,7 +742,7 @@ void StepCells::mouseDown (const juce::MouseEvent& e)
     reportedFullBank = false;
     pitchStep = -1;
     lastCell = cellAt (e.getPosition());
-    if (lastCell < 0) return;
+    if (lastCell < 0) { if (bassPage) select (-1); return; }
     if ((mode ? mode() : EditMode::steps) == EditMode::cutoff) { setCutoffAt (e); return; }
     const auto& pat = proc.getSequencer().pattern();
     auto& pm = const_cast<seq::Pattern&> (pat);
@@ -707,15 +757,24 @@ void StepCells::mouseDown (const juce::MouseEvent& e)
         pitchStep = stepOf (lastCell);
         pitchStart = b->steps[(size_t) pitchStep].note;
         pitchMoved = false;
+        wasSelected = selectedStep == pitchStep;
+        if (bassPage) select (pitchStep);
         return;
     }
     edit (stepOf (lastCell), true);
+    if (bassPage)
+    {
+        const auto* lane = bassLane();
+        select (lane != nullptr && lane->steps[(size_t) stepOf (lastCell)].on ? stepOf (lastCell) : -1);
+    }
 }
 
 void StepCells::mouseUp (const juce::MouseEvent&)
 {
-    if (pitchStep >= 0 && ! pitchMoved)
+    // a click on a note removes it (on the Bass page, the first click selects it and a second removes it)
+    if (pitchStep >= 0 && ! pitchMoved && (! bassPage || wasSelected))
     {
+        if (selectedStep == pitchStep) select (-1);
         paintValue = false;
         const int st = pitchStep;
         proc.editSequencer ([this, st] (seq::Sequencer& s)
@@ -769,6 +828,171 @@ void StepCells::tick()
         lastShown = st;
         repaint();
     }
+}
+
+//==============================================================================
+BassSteps::BassSteps (SliceLabProcessor& p) : proc (p), cells (p)
+{
+    editMode.setTooltip ("What clicking a note does: add or remove it (Notes), make it last 1, 2, 4, 8 or 16 steps "
+                         "(Length), or make it play by chance (Prob)");
+    editMode.onChange = [this] (int) { cells.repaint(); };
+    addAndMakeVisible (editMode);
+    const char* pageNames[] { "1-16", "17-32", "33-48", "49-64" };
+    for (int i = 0; i < 4; ++i)
+    {
+        pages[(size_t) i].setButtonText (pageNames[i]);
+        pages[(size_t) i].setColour (juce::TextButton::buttonOnColourId, theme::pale);
+        pages[(size_t) i].setColour (juce::TextButton::textColourOnId, theme::paleText);
+        pages[(size_t) i].onClick = [this, i] { clickPage (cells.pages, i, proc.getSequencer().pattern().length); refresh(); };
+        addAndMakeVisible (pages[(size_t) i]);
+    }
+
+    length.setRange (1, seq::kMaxSteps, 1);
+    length.textFromValue = [] (double v) { return juce::String (juce::roundToInt (v)) + " steps"; };
+    length.setTooltip ("Steps in this pattern (up to 256: 16 bars of 16ths). Drag or scroll to change it");
+    length.onGestureStart = [this] { proc.beginHistoryEdit(); };
+    length.onGestureEnd = [this] { proc.endHistoryEdit(); };
+    length.onChange = [this]
+    {
+        proc.editSequencer ([v = juce::roundToInt (length.getValue())] (seq::Sequencer& s)
+        {
+            if (s.selectInstrumentPattern ({ seq::RowKind::bass })) s.pattern().length = v;
+        });
+        refresh();
+    };
+    addAndMakeVisible (length);
+
+    cells.showNumbers = true;
+    cells.bassPage = true;
+    cells.instrument = seq::Instrument { seq::RowKind::bass };
+    cells.mode = [this]
+    {
+        switch (editMode.getSelected())
+        {
+            case 1:  return EditMode::repeat;
+            case 2:  return EditMode::prob;
+            default: return EditMode::steps;
+        }
+    };
+    cells.laneOf = [] (seq::Pattern& pat, bool create) { return bassLaneOf (pat, create); };
+    cells.onNoPatternSlot = [this] { if (onStatus) onStatus ("Free a pattern slot before adding bass notes.", true); };
+    cells.onMovedPattern = [this] (int from, int to)
+    {
+        if (onStatus) onStatus ("Pattern " + juce::String (from + 1) + " holds another instrument, so the bass notes start pattern "
+                                + juce::String (to + 1) + ".", false);
+        refresh();
+    };
+    cells.onSelectionChanged = [this] { repaint (hintArea); };
+    addAndMakeVisible (cells);
+
+    clear.setTooltip ("Clears the bass notes of this pattern");
+    clear.onClick = [this]
+    {
+        cells.clearSelection();
+        const SliceLabProcessor::HistoryEdit history (proc);
+        proc.editSequencer ([] (seq::Sequencer& sq)
+        {
+            const int li = bassLaneOf (sq.pattern(), false);
+            if (li >= 0) sq.pattern().lanes[(size_t) li].clear();
+        });
+        cells.repaint();
+    };
+    addAndMakeVisible (clear);
+    refresh();
+}
+
+int BassSteps::bassLaneOf (seq::Pattern& pat, bool create)
+{
+    for (int i = 0; i < (int) pat.lanes.size(); ++i)
+        if (pat.lanes[(size_t) i].kind == seq::LaneKind::bass) return i;
+    if (! create || pat.lanes.size() >= (size_t) seq::kMaxLanes) return -1;
+    seq::Lane l;
+    l.kind = seq::LaneKind::bass;
+    pat.lanes.push_back (l);
+    return (int) pat.lanes.size() - 1;
+}
+
+void BassSteps::refresh()
+{
+    const auto& sq = proc.getSequencer();
+    const auto& pat = sq.pattern();
+    if (sq.current.load() != lastCurrent)
+    {
+        lastCurrent = sq.current.load();
+        cells.clearSelection();
+    }
+    if (pat.length != shownLength)
+    {
+        const int numPages = (juce::jmax (1, pat.length) + 15) / 16;
+        cells.pages.clear();
+        for (int i = 0; i < (numPages > 4 ? 1 : numPages); ++i) cells.pages.push_back (i);
+        shownLength = pat.length;
+    }
+    clampPages (cells.pages, pat.length);
+    refreshPages (pages, cells.pages, pat.length, pat.stepSize);
+    if (! length.isDragging()) length.setValue (pat.length);
+    cells.repaint();
+    repaint();
+}
+
+void BassSteps::tick()
+{
+    if (const int v = proc.getSequencerVersion(); v != lastVersion || proc.getSequencer().current.load() != lastCurrent)
+    {
+        lastVersion = v;
+        refresh();
+    }
+    // a key played while a note is selected sets its pitch (not while a take records: the key records)
+    int note = -1;
+    const uint32_t keys = proc.getBassKeyPresses (note);
+    if (keys != lastKeys)
+    {
+        lastKeys = keys;
+        if (note >= 0 && proc.getSequencer().getTakeState() == seq::TakeState::idle) cells.keyPitch (note);
+    }
+    cells.tick();
+}
+
+void BassSteps::resized()
+{
+    auto r = getLocalBounds();
+    titleArea = r.withHeight (26);
+    auto top = r.reduced (10, 0).withHeight (26).withTrimmedTop (3).withTrimmedBottom (1);
+    top.removeFromLeft (190);
+    clear.setBounds (top.removeFromRight (64));
+    top.removeFromRight (10);
+    length.setBounds (top.removeFromRight (110));
+    top.removeFromRight (10);
+    layoutPages (pages, top.removeFromRight (juce::jmin (240, top.getWidth() / 3)));
+    refreshPages (pages, cells.pages, proc.getSequencer().pattern().length, proc.getSequencer().pattern().stepSize);
+    top.removeFromRight (10);
+    editMode.setBounds (top.removeFromRight (juce::jmin (240, top.getWidth() / 2)));
+    hintArea = top;
+    cells.setBounds (r.reduced (10, 0).withTrimmedTop (32).withTrimmedBottom (6));
+}
+
+void BassSteps::paint (juce::Graphics& g)
+{
+    g.setColour (theme::header);
+    g.fillRoundedRectangle (getLocalBounds().toFloat(), 5.0f);
+    g.setColour (theme::divider);
+    g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), 5.0f, 1.0f);
+
+    const auto& sq = proc.getSequencer();
+    const auto parts = seq::partsOf (sq.pattern());
+    const bool ours = std::all_of (parts.begin(), parts.end(), [] (const seq::PatternPart& part) { return part.kind == seq::RowKind::bass; });
+    g.setColour (theme::textSoft);
+    g.setFont (theme::font (14.0f, true));
+    g.drawText ("STEPS  " + juce::String::fromUTF8 ("\xc2\xb7  ")
+                    + (ours ? "PATTERN " + juce::String (sq.current.load() + 1) : juce::String ("NEW PATTERN")),
+                titleArea.reduced (10, 0), juce::Justification::centredLeft);
+
+    g.setColour (theme::textDim);
+    g.setFont (theme::font (13.0f));
+    const int sel = cells.getSelectedStep();
+    g.drawText (sel >= 0 ? "Step " + juce::String (sel + 1) + " selected: play a key to set its pitch"
+                         : juce::String ("Click a note to select it"),
+                hintArea.reduced (6, 0), juce::Justification::centredLeft, true);
 }
 
 //==============================================================================

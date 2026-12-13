@@ -373,6 +373,13 @@ public:
     const BassSynth& getBassSynth() const noexcept { return bass; }
     /** Plays the bass from the UI (no pads on the Bass page, but handy for tests). */
     void bassUiNote (int note, float velocity) { bassUiEvent.store (velocity > 0.0f ? note + 1 : -(note + 1)); }
+    /** Counts bass notes started by a key, pad or the UI (not the sequencer); `note` gets the
+        last one. The Bass page's step row uses it to set the pitch of the step selected. */
+    uint32_t getBassKeyPresses (int& note) const noexcept
+    {
+        note = bassKeyNote.load (std::memory_order_acquire);
+        return bassKeyPresses.load (std::memory_order_acquire);
+    }
 
     //==============================================================================
     // Drums page
@@ -646,6 +653,9 @@ private:
     std::array<uint8_t, 128> bassKeysDown {};               // per bass note: how many keys hold it right now
     void releaseSequencedBass (int note);                    // a sequenced note's end: lets go unless a key holds it
     std::atomic<int> bassNoteShown { -1 }, bassUiEvent { 0 };
+    std::atomic<int> bassKeyNote { -1 };
+    std::atomic<uint32_t> bassKeyPresses { 0 };
+    void noteBassKey (int note) noexcept { bassKeyNote.store (note, std::memory_order_release); bassKeyPresses.fetch_add (1, std::memory_order_acq_rel); }
     juce::AudioFormatManager formatManager;
 
     // sampler (written by the audio thread while recording; the take buffer is only resized when idle)
