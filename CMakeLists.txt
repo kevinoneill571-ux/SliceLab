@@ -2,6 +2,22 @@ cmake_minimum_required(VERSION 3.22)
 
 project(SliceLab VERSION 0.1.0)
 
+# Which build this is, shown in the status line when the plugin opens, so it's easy to tell
+# whether Live has loaded the newest install. Read at configure time (the build script
+# reconfigures every run); "+" means there were uncommitted changes.
+execute_process(COMMAND git rev-parse --short HEAD WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+                OUTPUT_VARIABLE SLICELAB_COMMIT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+execute_process(COMMAND git status --porcelain --untracked-files=no WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+                OUTPUT_VARIABLE SLICELAB_DIRTY OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+if(NOT SLICELAB_COMMIT)
+    set(SLICELAB_COMMIT "unknown")
+endif()
+if(SLICELAB_DIRTY)
+    string(APPEND SLICELAB_COMMIT "+")
+endif()
+string(TIMESTAMP SLICELAB_BUILT "%b %d %H:%M")
+set(SLICELAB_BUILD "${SLICELAB_COMMIT}, built ${SLICELAB_BUILT}")
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "")
@@ -92,7 +108,7 @@ target_compile_definitions(SliceLab PUBLIC
     JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0
     JUCE_DISPLAY_SPLASH_SCREEN=0
-    SLICELAB_VERSION="${PROJECT_VERSION}")
+    SLICELAB_VERSION="${PROJECT_VERSION}" SLICELAB_BUILD="${SLICELAB_BUILD}")
 
 target_link_libraries(SliceLab
     PRIVATE
@@ -107,7 +123,7 @@ target_link_libraries(SliceLab
 # Headless tests for the chop / process engine and the processor
 juce_add_console_app(SliceLabTests PRODUCT_NAME "SliceLabTests")
 target_sources(SliceLabTests PRIVATE ${SLICELAB_ALL_SOURCES} Source/Calibration.cpp Tests/CoreTests.cpp)
-target_compile_definitions(SliceLabTests PRIVATE JUCE_WEB_BROWSER=1 JUCE_USE_CURL=0 JucePlugin_Name="SliceLab" SLICELAB_VERSION="${PROJECT_VERSION}")
+target_compile_definitions(SliceLabTests PRIVATE JUCE_WEB_BROWSER=1 JUCE_USE_CURL=0 JucePlugin_Name="SliceLab" SLICELAB_VERSION="${PROJECT_VERSION}" SLICELAB_BUILD="${SLICELAB_BUILD}")
 target_link_libraries(SliceLabTests
     PRIVATE SliceLabDigAssets juce::juce_audio_utils juce::juce_dsp
     PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
@@ -115,7 +131,7 @@ target_link_libraries(SliceLabTests
 # Checks the Analog drums against recordings of real hardware (see Source/Calibration.h)
 juce_add_console_app(SliceLabCalibrate PRODUCT_NAME "SliceLabCalibrate")
 target_sources(SliceLabCalibrate PRIVATE ${SLICELAB_ALL_SOURCES} Source/Calibration.cpp Tools/CalibrateMain.cpp)
-target_compile_definitions(SliceLabCalibrate PRIVATE JUCE_WEB_BROWSER=1 JUCE_USE_CURL=0 JucePlugin_Name="SliceLab" SLICELAB_VERSION="${PROJECT_VERSION}")
+target_compile_definitions(SliceLabCalibrate PRIVATE JUCE_WEB_BROWSER=1 JUCE_USE_CURL=0 JucePlugin_Name="SliceLab" SLICELAB_VERSION="${PROJECT_VERSION}" SLICELAB_BUILD="${SLICELAB_BUILD}")
 target_link_libraries(SliceLabCalibrate
     PRIVATE SliceLabDigAssets juce::juce_audio_utils juce::juce_dsp
     PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)

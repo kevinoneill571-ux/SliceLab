@@ -280,6 +280,11 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
     wave.zoomToFit();
     setViewMode (proc.viewMode);
     refreshAll();
+    // Which build is running, so a test after an install can be checked against the commit
+    const juce::String build = "SliceLab " SLICELAB_VERSION ", build " SLICELAB_BUILD;
+    setStatus (build);
+    statusTicks = 30 * 10;   // ten seconds, longer than other messages; hover the status line any time to see it
+    statusLabel.setTooltip (build);
     startTimerHz (30);
 }
 
