@@ -530,6 +530,18 @@ int main()
         p.prepareToPlay (SR, 512);
 
         juce::String err;
+        {
+            // a fresh sample is already chopped the way the Chop tab is set: 16 Regions by default
+            SliceLabProcessor fresh;
+            juce::String ferr;
+            CHECK (fresh.chopSettings.mode == ChopMode::regions && fresh.chopSettings.regions == 16,
+                   "new sessions default to 16 Regions");
+            CHECK (fresh.loadFile (tmp, ferr) && fresh.getData().slices.size() == 16,
+                   "a loaded sample shows 16 Regions slices straight away (" + std::to_string (fresh.getData().slices.size()) + ")");
+            ChopSettings manual = fresh.chopSettings; manual.mode = ChopMode::manual;
+            fresh.chopSettings = manual;
+            CHECK (fresh.loadFile (tmp, ferr) && fresh.getData().slices.size() == 1, "in Manual a loaded sample is one slice");
+        }
         CHECK (p.loadFile (tmp, err), "load wav " + err.toStdString());
         ChopSettings s; s.mode = ChopMode::threshold; s.sensitivity = 50.0f;
         p.chop (s);
@@ -552,7 +564,7 @@ int main()
         p.undo();
         CHECK (p.getData().slices.size() == 4 && ! p.getData().slices[2].reverse, "undo the most recent pad setting before the chop");
         p.undo();
-        CHECK (p.getData().slices.size() == 1, "undo chop -> back to 1 slice");
+        CHECK (p.getData().slices.size() == 16, "undo chop -> back to the 16 Regions slices it loaded with");
         p.redo();
         CHECK (p.getData().slices.size() == 4, "redo chop");
         p.redo();

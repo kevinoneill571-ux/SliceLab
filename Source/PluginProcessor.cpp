@@ -1661,7 +1661,11 @@ bool SliceLabProcessor::readSampleFile (const juce::File& file, SampleData& d, j
     }
     d.sampleRate = reader->sampleRate;
     d.name = file.getFileName();
-    d.slices = slicesFromBoundaries ({}, len);
+    // A new sample arrives already chopped the way the Chop tab is set (16 Regions by default),
+    // so its slices show on the waveform straight away. Manual starts as one slice.
+    auto b = computeChopBoundaries (d.audio, d.sampleRate, chopSettings);
+    if ((int) b.size() > kMaxSlices - 1) b.resize ((size_t) kMaxSlices - 1);
+    d.slices = slicesFromBoundaries (b, len);
     return true;
 }
 
