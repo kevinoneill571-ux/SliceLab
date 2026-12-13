@@ -157,6 +157,95 @@ void BassSynth::addParameters (Layout& l)
     addBool (l, "bass_hypeOn", "Hype", false);
     addFloat (l, "bass_hypeHigh", "Hype High", -100, 100, 0, "%");
     addFloat (l, "bass_hypeLow", "Hype Low", -100, 100, 0, "%");
+
+    // LFO
+    addChoice (l, "bass_lfoShape", "LFO Shape", lfoShapeNames(), 0);
+    addBool (l, "bass_lfoSync", "LFO Sync", true);
+    addFloat (l, "bass_lfoRate", "LFO Rate", 0.01f, 40, 2, "Hz", 2,
+              [] (float v, int) { return juce::String (v, v < 1.0f ? 2 : 1) + " Hz"; });
+    addChoice (l, "bass_lfoNote", "LFO Note", lfoNoteNames(), 11);
+    addFloat (l, "bass_lfoDepth", "LFO Depth", 0, 100, 100, "%");
+    addFloat (l, "bass_lfoPhase", "LFO Phase", 0, 360, 0, "deg", 0,
+              [] (float v, int) { return juce::String (juce::roundToInt (v)) + juce::String::fromUTF8 ("\xc2\xb0"); });
+    addBool (l, "bass_lfoRetrig", "LFO Retrig", false);
+    addFloat (l, "bass_lfoFade", "LFO Fade In", 0, 4000, 0, "ms", 500,
+              [] (float v, int) { return v < 0.5f ? juce::String ("Off") : v >= 1000.0f ? juce::String (v / 1000.0f, 2) + " s" : juce::String (juce::roundToInt (v)) + " ms"; });
+    juce::StringArray targets { "None" };
+    for (const auto& t : lfoTargets()) targets.add (t.name);
+    for (int i = 0; i < lfoSlots; ++i)
+    {
+        addChoice (l, lfoSlotTargetId (i), "LFO Target " + juce::String (i + 1), targets, 0);
+        addFloat (l, lfoSlotAmountId (i), "LFO Amount " + juce::String (i + 1), -100, 100, 50, "%");
+    }
+}
+
+const std::vector<BassSynth::LfoTarget>& BassSynth::lfoTargets()
+{
+    // append only: a session or preset stores a target as its place here
+    static const std::vector<LfoTarget> t {
+        { "bass_cutoff", "LP cutoff" }, { "bass_reso", "Reso" }, { "bass_filterEnv", "Filter env" }, { "bass_hp", "HP cutoff" },
+        { "bass_wave", "Waveform" }, { "bass_sub", "Sub-octave" }, { "bass_fifth", "Fifth" }, { "bass_boost", "Boost" },
+        { "bass_boostFreq", "Boost freq" }, { "bass_boostEnvGain", "Boost env gain" }, { "bass_boostEnvFreq", "Boost env freq" },
+        { "bass_drive", "Drive" }, { "bass_level", "Level" }, { "bass_glide", "Glide time" }, { "bass_octave", "Octave" },
+        { "bass_bend", "Bend range" }, { "bass_velAmp", "Vel amp" }, { "bass_velFilter", "Vel filter" }, { "bass_velBoost", "Vel boost" },
+        { "bass_attack", "Amp attack" }, { "bass_ampDecay", "Amp decay" }, { "bass_filterDecay", "Filter decay" },
+        { "bass_pitchMod", "Pitch mod" },
+        { "bass_chorusRate", "Chorus rate" }, { "bass_chorusDepth", "Chorus depth" }, { "bass_chorusMix", "Chorus mix" },
+        { "bass_delayTime", "Delay time" }, { "bass_delayNote", "Delay note" }, { "bass_delayRatio", "Delay ratio" },
+        { "bass_delayHpf", "Delay HPF" }, { "bass_delayFeedback", "Delay feedback" }, { "bass_delayDamp", "Delay damp" },
+        { "bass_delayReso", "Delay reso" }, { "bass_delayResoFreq", "Delay reso freq" }, { "bass_delayWidth", "Delay width" },
+        { "bass_delayMix", "Delay mix" },
+        { "bass_compThresh", "Comp threshold" }, { "bass_compRatio", "Comp ratio" }, { "bass_compKnee", "Comp knee" },
+        { "bass_compAttack", "Comp attack" }, { "bass_compRelease", "Comp release" }, { "bass_compOutput", "Comp output" },
+        { "bass_compMix", "Comp mix" }, { "bass_hypeHigh", "Hype high" }, { "bass_hypeLow", "Hype low" },
+    };
+    return t;
+}
+
+int BassSynth::lfoTargetIndex (const juce::String& id)
+{
+    const auto& t = lfoTargets();
+    for (size_t i = 0; i < t.size(); ++i)
+        if (id == t[i].id) return (int) i + 1;
+    return 0;
+}
+
+const juce::StringArray& BassSynth::lfoShapeNames()
+{
+    static const juce::StringArray names { "Sine", "Triangle", "Saw up", "Saw down", "Square", "Random", "Wander" };
+    return names;
+}
+
+const juce::StringArray& BassSynth::lfoNoteNames()
+{
+    static const juce::StringArray names { "8 bars", "4 bars", "2 bars", "1 bar", "1/2D", "1/2", "1/2T", "1/4D", "1/4", "1/4T",
+                                           "1/8D", "1/8", "1/8T", "1/16D", "1/16", "1/16T", "1/32" };
+    return names;
+}
+
+double BassSynth::lfoNoteBeats (int index)
+{
+    static const double beats[] { 32.0, 16.0, 8.0, 4.0, 3.0, 2.0, 4.0 / 3.0, 1.5, 1.0, 2.0 / 3.0,
+                                  0.75, 0.5, 1.0 / 3.0, 0.375, 0.25, 1.0 / 6.0, 0.125 };
+    return beats[juce::jlimit (0, 16, index)];
+}
+
+float BassSynth::lfoShapeAt (int shape, float t)
+{
+    t = (float) wrap (t);
+    switch (shape)
+    {
+        case 0:  return std::sin (juce::MathConstants<float>::twoPi * t);
+        case 1:  return t < 0.25f ? 4.0f * t : t < 0.75f ? 2.0f - 4.0f * t : 4.0f * t - 4.0f;
+        case 2:  return 2.0f * t - 1.0f;
+        case 3:  return 1.0f - 2.0f * t;
+        case 4:  return t < 0.5f ? 1.0f : -1.0f;
+        case 5:  { static const float steps[] { 0.6f, -0.3f, 0.9f, -0.8f }; return steps[juce::jlimit (0, 3, (int) (t * 4.0f))]; }
+        default: { static const float pts[] { -0.2f, 0.7f, -0.6f, 0.4f, -0.2f };
+                   const float x = t * 4.0f; const int i = juce::jlimit (0, 3, (int) x); const float f = x - (float) i;
+                   const float e = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::pi * f);
+                   return pts[i] + (pts[i + 1] - pts[i]) * e; }
+    }
 }
 
 void BassSynth::attach (juce::AudioProcessorValueTreeState& s)
@@ -187,6 +276,87 @@ void BassSynth::attach (juce::AudioProcessorValueTreeState& s)
     p.compKnee = get ("bass_compKnee"); p.compAttack = get ("bass_compAttack"); p.compRelease = get ("bass_compRelease");
     p.compOutput = get ("bass_compOutput"); p.compMix = get ("bass_compMix");
     p.hypeOn = get ("bass_hypeOn"); p.hypeHigh = get ("bass_hypeHigh"); p.hypeLow = get ("bass_hypeLow");
+    p.lfoShape = get ("bass_lfoShape"); p.lfoSync = get ("bass_lfoSync"); p.lfoRate = get ("bass_lfoRate");
+    p.lfoNote = get ("bass_lfoNote"); p.lfoDepth = get ("bass_lfoDepth"); p.lfoPhase = get ("bass_lfoPhase");
+    p.lfoRetrig = get ("bass_lfoRetrig"); p.lfoFade = get ("bass_lfoFade");
+    for (int i = 0; i < lfoSlots; ++i)
+    {
+        p.lfoTarget[(size_t) i] = get (lfoSlotTargetId (i).toRawUTF8());
+        p.lfoAmount[(size_t) i] = get (lfoSlotAmountId (i).toRawUTF8());
+    }
+    targetInfo.clear();
+    for (const auto& t : lfoTargets())
+        targetInfo.push_back ({ s.getRawParameterValue (t.id), s.getParameter (t.id) });
+}
+
+//==============================================================================
+float BassSynth::val (const std::atomic<float>* a) const noexcept
+{
+    const float base = a->load (std::memory_order_relaxed);
+    juce::RangedAudioParameter* param = nullptr;
+    float offset = 0.0f;
+    for (int i = 0; i < numActiveMods; ++i)
+        if (activeMods[(size_t) i].raw == a)
+        {
+            param = activeMods[(size_t) i].param;
+            offset += activeMods[(size_t) i].offset;
+        }
+    if (param == nullptr) return base;
+    return param->convertFrom0to1 (juce::jlimit (0.0f, 1.0f, param->convertTo0to1 (base) + offset));
+}
+
+float BassSynth::nextRandom() noexcept
+{
+    randomState ^= randomState << 13;
+    randomState ^= randomState >> 17;
+    randomState ^= randomState << 5;
+    return (float) (randomState & 0xffffff) / (float) 0x7fffff - 1.0f;
+}
+
+void BassSynth::advanceLfo (int numSamples)
+{
+    const bool sync = p.lfoSync->load() > 0.5f, retrig = p.lfoRetrig->load() > 0.5f;
+    const double beats = lfoNoteBeats (juce::roundToInt (p.lfoNote->load()));
+    const double hz = sync ? tempo / 60.0 / beats : (double) p.lfoRate->load();
+    const double offset = p.lfoPhase->load() / 360.0;
+
+    // where in the cycle: locked to the song while Live plays (synced, free), else running on its own
+    double ph;
+    if (sync && ! retrig && songPlaying) ph = wrap (songPpq / beats + offset);
+    else ph = wrap (lfoCycle + offset);
+    lfoCycle = wrap (lfoCycle + hz * numSamples / sr);
+    if (songPlaying) songPpq += tempo / 60.0 * numSamples / sr;
+
+    const int shape = juce::roundToInt (p.lfoShape->load());
+    if (ph < lastLfoPhase - 0.5 || (shape >= 5 && lfoRandomTo == lfoRandomFrom))   // a new cycle: next random value
+    {
+        lfoRandomFrom = lfoRandomTo;
+        lfoRandomTo = nextRandom();
+        lfoHeld = lfoRandomTo;
+    }
+    lastLfoPhase = ph;
+
+    float out;
+    if (shape == 5)      out = lfoHeld;
+    else if (shape == 6) out = lfoRandomFrom + (lfoRandomTo - lfoRandomFrom) * (0.5f - 0.5f * std::cos (juce::MathConstants<float>::pi * (float) ph));
+    else                 out = lfoShapeAt (shape, (float) ph);
+
+    const float fadeMs = p.lfoFade->load();
+    if (fadeMs < 0.5f) lfoFadeGain = 1.0f;
+    else lfoFadeGain = juce::jmin (1.0f, lfoFadeGain + (float) (numSamples / (fadeMs * 0.001 * sr)));
+    out *= p.lfoDepth->load() / 100.0f * lfoFadeGain;
+
+    lfoShown.store (out, std::memory_order_relaxed);
+    lfoPhaseShown.store ((float) ph, std::memory_order_relaxed);
+
+    numActiveMods = 0;
+    for (int i = 0; i < lfoSlots; ++i)
+    {
+        const int t = juce::roundToInt (p.lfoTarget[(size_t) i]->load()) - 1;
+        if (t < 0 || t >= (int) targetInfo.size() || targetInfo[(size_t) t].param == nullptr) continue;
+        activeMods[(size_t) numActiveMods++] = { targetInfo[(size_t) t].raw, targetInfo[(size_t) t].param,
+                                                 out * lfoSwing (p.lfoAmount[(size_t) i]->load()) };
+    }
 }
 
 juce::StringArray BassSynth::parameterIds (juce::AudioProcessorValueTreeState& s)
@@ -371,15 +541,15 @@ void BassSynth::pitchBend (int value)
 void BassSynth::startNote (int note, float vel, bool legato)
 {
     currentNote = note;
-    octaveShift = 12 * juce::roundToInt (p.octave->load());
+    octaveShift = 12 * juce::roundToInt (val (p.octave));
     targetPitch = juce::jlimit (0, 127, note + octaveShift);
     if (ampStage == 0) pitch = note;          // nothing sounding: no glide
 
-    const bool retrigger = ! legato || p.retrig->load() > 0.5f;
+    const bool retrigger = ! legato || val (p.retrig) > 0.5f;
     if (retrigger)
     {
         velocity = vel;
-        const int startPhase = juce::roundToInt (p.phase->load());
+        const int startPhase = juce::roundToInt (val (p.phase));
         if (startPhase != 0)
         {
             const double ph = startPhase == 1 ? 0.0 : 0.5;
@@ -388,6 +558,8 @@ void BassSynth::startNote (int note, float vel, bool legato)
         ampStage = 1;
         modEnv = 1.0f;
         punch = 1.0f;
+        if (val (p.lfoRetrig) > 0.5f) { lfoCycle = 0.0; lastLfoPhase = 1.0; }
+        if (! legato) lfoFadeGain = 0.0f;
     }
     voiceOn = true;
 }
@@ -396,49 +568,49 @@ void BassSynth::startNote (int note, float vel, bool legato)
 void BassSynth::updateBlockSettings()
 {
     // the Octave dial moves a held note too (it glides there)
-    octaveShift = 12 * juce::roundToInt (p.octave->load());
+    octaveShift = 12 * juce::roundToInt (val (p.octave));
     if (voiceOn) targetPitch = juce::jlimit (0, 127, currentNote + octaveShift);
 
-    velAmp = p.velAmp->load() / 100.0f;
-    velFilter = p.velFilter->load() / 100.0f;
-    velBoost = p.velBoost->load() / 100.0f;
-    morph = p.wave->load();
-    subAmt = p.sub->load() / 100.0f;
-    fifthAmt = p.fifth->load() / 100.0f;
-    boostDb = p.boost->load();
-    boostFreqMul = p.boostFreq->load();
-    boostEnvGain = p.boostEnvGain->load() / 100.0f;
-    boostEnvFreq = p.boostEnvFreq->load() / 100.0f;
-    cutoffHz = p.cutoff->load();
-    resoK = p.reso->load() / 100.0f * 3.9f;
-    filterEnvAmt = p.filterEnv->load() / 100.0f;
-    hpG = onePoleCoef (p.hp->load(), sr);
-    pitchModSt = p.pitchMod->load() / 100.0f * 24.0f;
+    velAmp = val (p.velAmp) / 100.0f;
+    velFilter = val (p.velFilter) / 100.0f;
+    velBoost = val (p.velBoost) / 100.0f;
+    morph = val (p.wave);
+    subAmt = val (p.sub) / 100.0f;
+    fifthAmt = val (p.fifth) / 100.0f;
+    boostDb = val (p.boost);
+    boostFreqMul = val (p.boostFreq);
+    boostEnvGain = val (p.boostEnvGain) / 100.0f;
+    boostEnvFreq = val (p.boostEnvFreq) / 100.0f;
+    cutoffHz = val (p.cutoff);
+    resoK = val (p.reso) / 100.0f * 3.9f;
+    filterEnvAmt = val (p.filterEnv) / 100.0f;
+    hpG = onePoleCoef (val (p.hp), sr);
+    pitchModSt = val (p.pitchMod) / 100.0f * 24.0f;
 
-    glideCoef = (float) (1.0 - std::exp (-4.6 / (p.glide->load() * 0.001 * sr)));
+    glideCoef = (float) (1.0 - std::exp (-4.6 / (val (p.glide) * 0.001 * sr)));
 
-    const float lvl = p.level->load();
+    const float lvl = val (p.level);
     levelGain = lvl <= -59.95f ? 0.0f : juce::Decibels::decibelsToGain (lvl);
 
-    const float drv = p.drive->load() / 100.0f;
+    const float drv = val (p.drive) / 100.0f;
     driveAmt = drv;
     driveGain = juce::Decibels::decibelsToGain (drv * 36.0f);
-    clipDrive = p.driveType->load() > 0.5f;
+    clipDrive = val (p.driveType) > 0.5f;
 
     // amp envelope
-    const float a = p.attack->load() / 100.0f;
+    const float a = val (p.attack) / 100.0f;
     const float soft = juce::jmax (0.0f, -a), hard = juce::jmax (0.0f, a);
     const double attackSeconds = 0.0008 + (double) (soft * soft) * 0.6;
     attackCoef = (float) (1.0 / (attackSeconds * sr));
     punchAmt = hard * 1.5f;
     punchCoef = decayCoefFor (0.03, sr);
 
-    const float d = p.ampDecay->load() / 100.0f;
+    const float d = val (p.ampDecay) / 100.0f;
     holdSustain = d >= 0.999f;
     decayCoef = decayCoefFor (0.03 * std::pow (10.0 / 0.03, (double) d), sr);
     releaseCoef = decayCoefFor (0.025, sr);
 
-    const float fd = p.filterDecay->load() / 100.0f;
+    const float fd = val (p.filterDecay) / 100.0f;
     modDecayCoef = decayCoefFor (0.02 * std::pow (4.0 / 0.02, (double) fd), sr);
 }
 
@@ -457,7 +629,7 @@ float BassSynth::oscillator (double& ph, double dt) const noexcept
 float BassSynth::renderVoiceSample()
 {
     pitch += (targetPitch - pitch) * glideCoef;
-    const double semis = pitch + bendSemis * p.bend->load() + pitchModSt * modEnv;
+    const double semis = pitch + bendSemis * val (p.bend) + pitchModSt * modEnv;
     const double freq = 440.0 * std::exp2 ((semis - 69.0) / 12.0);
     const double dt = juce::jlimit (1.0e-6, 0.45, freq / sr);
 
@@ -539,45 +711,57 @@ float BassSynth::renderVoiceSample()
 void BassSynth::render (float* left, float* right, int numSamples)
 {
     if (chorusBuf[0].empty()) return;   // not prepared
+    // in short chunks, so the LFO moves its targets smoothly whatever the host's block size
+    constexpr int chunk = 32;
+    for (int done = 0; done < numSamples; done += chunk)
+    {
+        const int n = juce::jmin (chunk, numSamples - done);
+        advanceLfo (n);
+        renderChunk (left + done, right + done, n);
+    }
+}
+
+void BassSynth::renderChunk (float* left, float* right, int numSamples)
+{
     updateBlockSettings();
 
-    const bool chorusOn = p.chorusOn->load() > 0.5f, delayOn = p.delayOn->load() > 0.5f,
-               compOn = p.compOn->load() > 0.5f, hypeOn = p.hypeOn->load() > 0.5f;
+    const bool chorusOn = val (p.chorusOn) > 0.5f, delayOn = val (p.delayOn) > 0.5f,
+               compOn = val (p.compOn) > 0.5f, hypeOn = val (p.hypeOn) > 0.5f;
 
     // chorus
-    const double lfoInc = p.chorusRate->load() / sr;
-    const float chDepth = p.chorusDepth->load() / 100.0f, chMix = p.chorusMix->load() / 100.0f;
+    const double lfoInc = val (p.chorusRate) / sr;
+    const float chDepth = val (p.chorusDepth) / 100.0f, chMix = val (p.chorusMix) / 100.0f;
     const int chSize = (int) chorusBuf[0].size();
 
     // delay
     const int dSize = (int) delayBuf[0].size();
-    double delaySeconds = p.delaySync->load() > 0.5f ? delayNoteBeats (juce::roundToInt (p.delayNote->load())) * 60.0 / tempo
-                                                      : p.delayTime->load() * 0.001;
-    const float ratio = p.delayRatio->load() / 100.0f;
+    double delaySeconds = val (p.delaySync) > 0.5f ? delayNoteBeats (juce::roundToInt (val (p.delayNote))) * 60.0 / tempo
+                                                      : val (p.delayTime) * 0.001;
+    const float ratio = val (p.delayRatio) / 100.0f;
     const double baseSamples = juce::jlimit (1.0, (double) dSize - 4.0, delaySeconds * sr);
     const float targetL = (float) (baseSamples * (ratio < 0.0f ? 1.0f + ratio * 0.5f : 1.0f));
     const float targetR = (float) (baseSamples * (ratio > 0.0f ? 1.0f - ratio * 0.5f : 1.0f));
     if (delayTimeL <= 0.0f) { delayTimeL = targetL; delayTimeR = targetR; }
-    const float dHp = onePoleCoef (p.delayHpf->load(), sr), dDamp = onePoleCoef (p.delayDamp->load(), sr);
-    const float dFb = p.delayFeedback->load() / 100.0f * 0.97f, dReso = p.delayReso->load() / 100.0f;
-    const float dWidth = p.delayWidth->load() / 100.0f, dMix = p.delayMix->load() / 100.0f;
-    if (const float rf = p.delayResoFreq->load(); std::abs (rf - lastResoFreq) > 0.5f)
+    const float dHp = onePoleCoef (val (p.delayHpf), sr), dDamp = onePoleCoef (val (p.delayDamp), sr);
+    const float dFb = val (p.delayFeedback) / 100.0f * 0.97f, dReso = val (p.delayReso) / 100.0f;
+    const float dWidth = val (p.delayWidth) / 100.0f, dMix = val (p.delayMix) / 100.0f;
+    if (const float rf = val (p.delayResoFreq); std::abs (rf - lastResoFreq) > 0.5f)
     {
         lastResoFreq = rf;
         for (auto& b : delayResoBp) b.setBandPass (sr, juce::jmin ((double) rf, sr * 0.45), 4.0);
     }
 
     // compressor
-    const float thresh = p.compThresh->load(), cRatio = juce::jmax (1.0f, p.compRatio->load());
-    const float knee = juce::jmax (0.01f, (1.0f - p.compKnee->load() / 100.0f) * 24.0f);
-    const float attC = (float) std::exp (-1.0 / (p.compAttack->load() * 0.001 * sr));
-    const float relC = (float) std::exp (-1.0 / (p.compRelease->load() * 0.001 * sr));
-    const float cOut = p.compOutput->load(), cMix = p.compMix->load() / 100.0f;
+    const float thresh = val (p.compThresh), cRatio = juce::jmax (1.0f, val (p.compRatio));
+    const float knee = juce::jmax (0.01f, (1.0f - val (p.compKnee) / 100.0f) * 24.0f);
+    const float attC = (float) std::exp (-1.0 / (val (p.compAttack) * 0.001 * sr));
+    const float relC = (float) std::exp (-1.0 / (val (p.compRelease) * 0.001 * sr));
+    const float cOut = val (p.compOutput), cMix = val (p.compMix) / 100.0f;
 
     // hype
     if (hypeOn)
     {
-        const float lo = p.hypeLow->load(), hi = p.hypeHigh->load();
+        const float lo = val (p.hypeLow), hi = val (p.hypeHigh);
         if (std::abs (lo - lastHypeLow) > 0.01f)
         {
             lastHypeLow = lo;

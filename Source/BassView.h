@@ -2,6 +2,7 @@
 
 #include "PluginProcessor.h"
 #include "BassPresets.h"
+#include "BassSynth.h"
 #include "Widgets.h"
 #include "Theme.h"
 
@@ -30,8 +31,17 @@ public:
     /** The value arc's colour. */
     juce::Colour arcColour { theme::red };
 
+    const juce::String& getParamId() const noexcept { return param.paramID; }
+    void setLabel (const juce::String& l) { label = l; repaint(); }
+    /** Shows what the LFO does to it: swing = how far it can move (0..1 of its range, after
+        Depth), offset = where the LFO has it now. swing 0 = not mapped. */
+    void setModulation (float swing, float offset);
+    /** Right-click (or Ctrl-click): the page offers LFO mapping. */
+    std::function<void (ParamKnob&)> onContextMenu;
+
 private:
     void setNorm (float n, bool inGesture);
+    float modSwing = 0.0f, modOffset = 0.0f;
 
     SliceLabProcessor& proc;
     juce::RangedAudioParameter& param;
@@ -73,8 +83,12 @@ public:
     void mouseUp (const juce::MouseEvent&) override;
     void mouseDoubleClick (const juce::MouseEvent&) override;
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+    /** As ParamKnob::setModulation. */
+    void setModulation (float swing, float offset);
+    std::function<void()> onContextMenu;
 private:
     float valueAt (int x) const;
+    float modSwing = 0.0f, modOffset = 0.0f;
     SliceLabProcessor& proc;
     juce::RangedAudioParameter& param;
     juce::ParameterAttachment attachment;
@@ -93,6 +107,71 @@ private:
     SliceLabProcessor& proc;
     float lastHash = -1.0f;
     int lastNote = -2;
+};
+
+/** The LFO screen: one cycle of the shape with a dot where the LFO is now. Click it to pick a shape. */
+class LfoDisplay : public juce::Component,
+                   public juce::SettableTooltipClient
+{
+public:
+    explicit LfoDisplay (SliceLabProcessor&);
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void tick();
+private:
+    SliceLabProcessor& proc;
+    float lastPhase = -1.0f, lastOut = 0.0f;
+    int lastShape = -1;
+};
+
+/** The Bass page's LFO: shape, rate (Hz or synced note), depth, phase, fade in, retrigger, and
+    the list of what it moves (up to four targets, each with its own amount). Map starts mapping:
+    the next knob you click becomes a target. */
+class LfoPanel : public juce::Component
+{
+public:
+    explicit LfoPanel (SliceLabProcessor&);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void tick();
+
+    juce::TextButton mapButton { "Map" };
+    std::function<void (int slot)> onRemove;
+
+private:
+    SliceLabProcessor& proc;
+    juce::AudioProcessorValueTreeState& s;
+    LfoDisplay display;
+    ParamKnob shape { s, "bass_lfoShape", "Shape" }, rate { s, "bass_lfoRate", "Rate" }, note { s, "bass_lfoNote", "Rate" },
+              depth { s, "bass_lfoDepth", "Depth" }, phase { s, "bass_lfoPhase", "Phase" }, fade { s, "bass_lfoFade", "Fade in" };
+    ParamToggle sync { s, "bass_lfoSync", "Sync" }, retrig { s, "bass_lfoRetrig", "Retrig" };
+    std::vector<std::unique_ptr<ParamKnob>> amounts;
+    std::array<juce::TextButton, BassSynth::lfoSlots> removeButtons;
+    std::array<int, BassSynth::lfoSlots> shownTargets {};
+    juce::Rectangle<int> titleArea, targetsTitle, hintArea;
+    bool lastSync = false, firstTick = true;
+};
+
+/** Covers the Bass page while mapping: every control the LFO can move lights up; click one to map it. */
+class LfoMapOverlay : public juce::Component
+{
+public:
+    LfoMapOverlay() { setWantsKeyboardFocus (true); setMouseCursor (juce::MouseCursor::PointingHandCursor); }
+    void paint (juce::Graphics&) override;
+    bool hitTest (int x, int y) override { return ! passThrough.contains (x, y); }
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override { hover = -1; repaint(); }
+    void mouseDown (const juce::MouseEvent&) override;
+    bool keyPressed (const juce::KeyPress&) override;
+
+    struct Spot { juce::Rectangle<int> area; juce::String paramId; int slot; };   // slot -1 = not mapped
+    std::vector<Spot> spots;
+    juce::Rectangle<int> passThrough;    // the LFO panel: its Map button still works
+    std::function<void (const juce::String&)> onPick;
+    std::function<void()> onCancel;
+private:
+    int spotAt (juce::Point<int>) const;
+    int hover = -1;
 };
 
 /** Header strip on the Bass page: presets (arrows, list, Save, Load) and the bass MIDI channel. */
@@ -134,6 +213,12 @@ public:
     void refresh();
     /** Synth controls (false) or the effects (true). */
     void showFx (bool fx);
+    /** Mapping mode: the next control clicked becomes an LFO target. */
+    void setMapping (bool on);
+    bool isMapping() const noexcept { return mapOverlay.isVisible(); }
+    /** Points the first free LFO slot at a parameter (false if it can't or all slots are full). */
+    bool mapToLfo (const juce::String& paramId);
+    void unmapLfo (const juce::String& paramId);
 
     BassPresetBar presetBar;
     std::function<void (const juce::String&, bool)> onStatus;
@@ -187,6 +272,15 @@ private:
                 compOn { s, "bass_compOn", "Comp" }, hypeOn { s, "bass_hypeOn", "Hype" };
     std::array<juce::TextButton, 8> bankButtons;
     SegmentedControl synthFx { { "Synth", "FX" } };
+
+    LfoPanel lfoPanel { proc };
+    LfoMapOverlay mapOverlay;
+    struct Mappable { juce::Component* comp; juce::String paramId; };
+    std::vector<Mappable> mappables;
+    int slotFor (const juce::String& paramId) const;
+    void showLfoMenu (const juce::String& paramId, juce::Component& target);
+    void updateModulation();
+    void status (const juce::String& t, bool err = false) { if (onStatus) onStatus (t, err); }
 
     std::vector<juce::Component*> synthItems, fxItems;
     std::vector<Section> sections;

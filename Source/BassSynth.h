@@ -10,7 +10,9 @@
     (Overdrive or Clip) and four effects: Chorus, Delay, Compressor and Hype.
 
     It plays one note at a time (last note wins; letting go of it goes back to a key still held)
-    and glides between notes. All of its settings are "bass_*" parameters in the plugin's
+    and glides between notes. An LFO can move up to four of the other settings (lfoSlots): each
+    slot names a target and a bipolar amount, and the target's knob stays where you left it while
+    the sound moves around it. All of its settings are "bass_*" parameters in the plugin's
     parameter tree, so the host can automate them. Everything here runs on the audio thread
     except the static helpers. */
 class BassSynth
@@ -29,6 +31,8 @@ public:
     void pitchBend (int value14bit);
     void allNotesOff();
     void setTempo (double bpm) noexcept { if (bpm > 0.0) tempo = bpm; }
+    /** Where Live is (in quarter notes) while it plays: a synced LFO follows the song. */
+    void setSongPosition (double ppq, bool playing) noexcept { songPpq = ppq; songPlaying = playing; }
 
     /** Adds the synth (with its effects) into the two channels. */
     void render (float* left, float* right, int numSamples);
@@ -48,6 +52,30 @@ public:
 
     static juce::StringArray parameterIds (juce::AudioProcessorValueTreeState&);
 
+    //==============================================================================
+    // LFO
+    static constexpr int lfoSlots = 4;
+    struct LfoTarget { const char* id; const char* name; };
+    /** Everything the LFO can move, in a fixed order (only ever add to the end: sessions and
+        presets store a target as its place in this list, 0 = none). */
+    static const std::vector<LfoTarget>& lfoTargets();
+    /** 1-based place of a parameter in lfoTargets(), 0 if the LFO can't move it. */
+    static int lfoTargetIndex (const juce::String& paramId);
+    static juce::String lfoSlotTargetId (int slot)  { return "bass_lfoTarget" + juce::String (slot + 1); }
+    static juce::String lfoSlotAmountId (int slot)  { return "bass_lfoAmount" + juce::String (slot + 1); }
+    static const juce::StringArray& lfoShapeNames();
+    static const juce::StringArray& lfoNoteNames();
+    /** Note lengths of one LFO cycle, in quarter notes. */
+    static double lfoNoteBeats (int index);
+    /** An LFO shape at a phase (0..1), -1..1 (the random shapes draw a fixed example). */
+    static float lfoShapeAt (int shape, float phase);
+
+    /** The LFO's output right now, -1..1 after Depth and Fade in (for the screen and the knobs). */
+    float getLfoOutput() const noexcept { return lfoShown.load (std::memory_order_relaxed); }
+    float getLfoPhase() const noexcept  { return lfoPhaseShown.load (std::memory_order_relaxed); }
+    /** How far, in 0..1 of a target's range, an LFO amount moves it at full swing. */
+    static float lfoSwing (float amountPercent) noexcept { return amountPercent / 100.0f * 0.5f; }
+
 private:
     struct P
     {
@@ -62,7 +90,31 @@ private:
         std::atomic<float>* compOn {}, * compThresh {}, * compRatio {}, * compKnee {}, * compAttack {}, * compRelease {},
                           * compOutput {}, * compMix {};
         std::atomic<float>* hypeOn {}, * hypeHigh {}, * hypeLow {};
+        std::atomic<float>* lfoShape {}, * lfoSync {}, * lfoRate {}, * lfoNote {}, * lfoDepth {}, * lfoPhase {},
+                          * lfoRetrig {}, * lfoFade {};
+        std::array<std::atomic<float>*, lfoSlots> lfoTarget {}, lfoAmount {};
     } p;
+
+    /** A setting, moved by the LFO if it is one of its targets. */
+    float val (const std::atomic<float>* a) const noexcept;
+    void renderChunk (float* left, float* right, int numSamples);
+    void advanceLfo (int numSamples);
+    float nextRandom() noexcept;
+
+    struct TargetInfo { std::atomic<float>* raw = nullptr; juce::RangedAudioParameter* param = nullptr; };
+    std::vector<TargetInfo> targetInfo;          // by lfoTargets() order
+    struct ActiveMod { const std::atomic<float>* raw = nullptr; juce::RangedAudioParameter* param = nullptr; float offset = 0.0f; };
+    std::array<ActiveMod, lfoSlots> activeMods {};
+    int numActiveMods = 0;
+
+    double songPpq = 0.0;
+    bool songPlaying = false;
+    double lfoCycle = 0.0;                   // free-running / note-relative phase, 0..1
+    float lfoRandomFrom = 0.0f, lfoRandomTo = 0.0f, lfoHeld = 0.0f;
+    double lastLfoPhase = 0.0;
+    float lfoFadeGain = 1.0f;
+    uint32_t randomState = 0x2545F491u;
+    std::atomic<float> lfoShown { 0.0f }, lfoPhaseShown { 0.0f };
 
     struct Biquad
     {

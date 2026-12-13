@@ -3179,6 +3179,84 @@ int main()
             dir.deleteRecursively();
         }
 
+        // LFO
+        {
+            SliceLabProcessor p;
+            fresh (p);
+            bool allExist = true;
+            for (const auto& t : BassSynth::lfoTargets()) allExist = allExist && p.apvts.getParameter (t.id) != nullptr;
+            CHECK (allExist && BassSynth::lfoTargets().size() >= 40, "every LFO target is a bass parameter");
+
+            // a slow square LFO on Level: loud for half a cycle, quiet for the other half
+            setParam (p, "bass_lfoSync", 0.0f);
+            setParam (p, "bass_lfoRate", 1.0f);
+            setParam (p, "bass_lfoShape", 4.0f);
+            setParam (p, "bass_lfoRetrig", 1.0f);
+            auto hold = [] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOn (16, 36, 1.0f), 0); };
+            const auto plain = run (p, 86, hold);
+            const float plainRatio = rmsOf (plain, 5, 30) / juce::jmax (1.0e-6f, rmsOf (plain, 50, 30));
+            p.bassUiNote (36, 0.0f); run (p, 40, nullptr);
+
+            setParam (p, "bass_lfoTarget1", (float) BassSynth::lfoTargetIndex ("bass_level"));
+            setParam (p, "bass_lfoAmount1", 100.0f);
+            const auto moved = run (p, 86, [] (int k, juce::MidiBuffer& m)
+            {
+                if (k == 0) m.addEvent (juce::MidiMessage::noteOff (16, 36), 0);
+                if (k == 1) m.addEvent (juce::MidiMessage::noteOn (16, 36, 1.0f), 0);
+            });
+            const float movedRatio = rmsOf (moved, 6, 30) / juce::jmax (1.0e-6f, rmsOf (moved, 51, 30));
+            CHECK (plainRatio > 0.8f && plainRatio < 1.25f, "unmapped, the LFO leaves the sound alone (" + std::to_string (plainRatio) + ")");
+            CHECK (movedRatio > 8.0f, "mapped to Level, a square LFO makes it loud then quiet (" + std::to_string (movedRatio) + ")");
+            CHECK (std::abs (getParam (p, "bass_level")) < 0.001f, "the Level knob itself stays where it was");
+
+            setParam (p, "bass_lfoAmount1", -100.0f);
+            const auto flipped = run (p, 86, [] (int k, juce::MidiBuffer& m)
+            {
+                if (k == 0) m.addEvent (juce::MidiMessage::noteOff (16, 36), 0);
+                if (k == 1) m.addEvent (juce::MidiMessage::noteOn (16, 36, 1.0f), 0);
+            });
+            CHECK (rmsOf (flipped, 6, 30) < rmsOf (flipped, 51, 30) * 0.125f, "a negative amount moves it the other way");
+            CHECK (p.getBassSynth().getLfoPhase() > 0.9f || p.getBassSynth().getLfoPhase() < 0.1f, "Retrig restarts the cycle with each note");
+
+            setParam (p, "bass_lfoDepth", 0.0f);
+            const auto none = run (p, 86, [] (int k, juce::MidiBuffer& m)
+            {
+                if (k == 0) m.addEvent (juce::MidiMessage::noteOff (16, 36), 0);
+                if (k == 1) m.addEvent (juce::MidiMessage::noteOn (16, 36, 1.0f), 0);
+            });
+            const float noneRatio = rmsOf (none, 6, 30) / juce::jmax (1.0e-6f, rmsOf (none, 51, 30));
+            CHECK (noneRatio > 0.8f && noneRatio < 1.25f, "Depth 0 stops the LFO moving anything");
+
+            // mapping from the page: first free slot, undo takes it back, unmapping clears it
+            setParam (p, "bass_lfoTarget1", 0.0f);
+            p.viewMode = SliceLabProcessor::kBassPage;
+            std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+            BassView* bv = nullptr;
+            for (auto* c : ed->getChildren()) if ((bv = dynamic_cast<BassView*> (c)) != nullptr) break;
+            CHECK (bv != nullptr, "the Bass page is there");
+            if (bv != nullptr)
+            {
+                setParam (p, "bass_lfoAmount1", -20.0f);
+                CHECK (bv->mapToLfo ("bass_cutoff") && juce::roundToInt (getParam (p, "bass_lfoTarget1")) == BassSynth::lfoTargetIndex ("bass_cutoff")
+                       && std::abs (getParam (p, "bass_lfoAmount1") - 50.0f) < 0.01f, "Map puts LP cutoff in slot 1 at 50%");
+                bv->mapToLfo ("bass_reso");
+                CHECK (juce::roundToInt (getParam (p, "bass_lfoTarget2")) == BassSynth::lfoTargetIndex ("bass_reso"), "the next target goes in slot 2");
+                bv->mapToLfo ("bass_cutoff");
+                CHECK (juce::roundToInt (getParam (p, "bass_lfoTarget3")) == 0, "mapping the same knob twice doesn't take another slot");
+                p.undo();
+                CHECK (juce::roundToInt (getParam (p, "bass_lfoTarget2")) == 0 && juce::roundToInt (getParam (p, "bass_lfoTarget1")) > 0, "undo takes a mapping back");
+                bv->unmapLfo ("bass_cutoff");
+                CHECK (juce::roundToInt (getParam (p, "bass_lfoTarget1")) == 0, "removing a mapping frees its slot");
+                for (const char* id : { "bass_cutoff", "bass_reso", "bass_drive", "bass_sub" }) bv->mapToLfo (id);
+                CHECK (! bv->mapToLfo ("bass_fifth"), "only 4 things at once");
+                CHECK (! bv->mapToLfo ("bass_chorusOn"), "on/off buttons aren't LFO targets");
+                bv->setMapping (true);
+                CHECK (bv->isMapping(), "Map turns mapping mode on");
+                bv->showFx (true);
+                CHECK (! bv->isMapping(), "switching to FX ends mapping mode");
+            }
+        }
+
         if (auto snapshotPath = juce::SystemStats::getEnvironmentVariable ("SLICELAB_SNAPSHOT", {}); snapshotPath.isNotEmpty())
         {
             SliceLabProcessor sp;
@@ -3197,9 +3275,14 @@ int main()
                 juce::PNGImageFormat().writeImageToStream (img, fos);
                 std::cout << "  wrote snapshot " << f.getFullPathName() << "\n";
             };
+            for (auto* c : ed->getChildren())
+                if (auto* bv = dynamic_cast<BassView*> (c)) { bv->mapToLfo ("bass_cutoff"); bv->mapToLfo ("bass_delayMix"); bv->tick(); }
             snap ("_bass");
             for (auto* c : ed->getChildren())
-                if (auto* bv = dynamic_cast<BassView*> (c)) bv->showFx (true);
+                if (auto* bv = dynamic_cast<BassView*> (c)) { bv->setMapping (true); }
+            snap ("_bassmap");
+            for (auto* c : ed->getChildren())
+                if (auto* bv = dynamic_cast<BassView*> (c)) { bv->showFx (true); bv->tick(); }
             snap ("_bassfx");
         }
     }

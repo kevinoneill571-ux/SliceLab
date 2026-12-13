@@ -246,6 +246,7 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     livePlaying.store (hostPlaying, std::memory_order_relaxed);
     playingBpm.store (playBpm, std::memory_order_relaxed);
     bass.setTempo (playBpm);
+    bass.setSongPosition (hostPpq, hostPlaying);
     float* outL = buffer.getWritePointer (0);
     // (the standalone app's buffer can have more channels than outputs: the extra ones are inputs)
     const int numOuts = juce::jlimit (1, buffer.getNumChannels(), getTotalNumOutputChannels());

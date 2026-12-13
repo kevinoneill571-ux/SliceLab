@@ -366,6 +366,8 @@ public:
     juce::String bassPresetName { "Init Bass" };
     /** Bass note on screen (for the page's display), -1 = none. */
     int getBassNote() const noexcept { return bassNoteShown.load (std::memory_order_relaxed); }
+    /** The bass synth, for its page's screens (LFO position); read only. */
+    const BassSynth& getBassSynth() const noexcept { return bass; }
     /** Plays the bass from the UI (no pads on the Bass page, but handy for tests). */
     void bassUiNote (int note, float velocity) { bassUiEvent.store (velocity > 0.0f ? note + 1 : -(note + 1)); }
 
