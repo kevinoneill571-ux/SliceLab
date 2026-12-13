@@ -49,7 +49,7 @@ namespace stems
     /** The stems one Grid row writes to (its instrument's file, or each drum voice's). */
     std::vector<int> rowStems (const SliceLabProcessor&, int row, bool drumsPerVoice);
     /** Stems that could sound while recording from Live, in list order. */
-    std::vector<int> liveStems (const SliceLabProcessor&, bool drumsPerVoice);
+    std::vector<int> liveStems (const SliceLabProcessor&, bool drumsPerVoice, bool everyMachine = false);
 
     /** "01 Kick.wav" ... */
     juce::String fileNameFor (int order, const juce::String& stemName);

@@ -52,12 +52,18 @@ public:
     void prepare (double sampleRate);
     void reset();
 
-    /** Starts a hit. Accented hits are louder by the Accent level; `gain` scales it (flams). */
-    void trigger (int voice, bool accent, float gain = 1.0f, const Kit* savedKit = nullptr);
-    /** Adds the drums (mono, on both channels) into the buffer. For stems, `voiceOut` (numVoices
-        mono buffers, null entries skipped) also gets each voice on its own, through its own copy
-        of the FX bus, so a voice sounds as it does in the mix. */
-    void render (float* left, float* right, int numSamples, float* const* voiceOut = nullptr);
+    /** Starts a hit. Accented hits are louder by the Accent level; `gain` scales it (flams).
+        `machine` picks the machine (0 Analog, 1 Hybrid; -1 = the saved kit's, else the one
+        selected now). A saved kit for another machine is ignored: that machine's knobs play. */
+    void trigger (int voice, bool accent, float gain = 1.0f, const Kit* savedKit = nullptr, int machine = -1);
+    /** Adds the drums (mono, on both channels) into the buffer. Each machine has its own copy of
+        the FX bus. Given `hybridLeft` / `hybridRight`, the Hybrid machine goes there instead (its
+        own stem), the Analog one to `left` / `right`. For stems, `voiceOut` (numVoices mono
+        buffers, null entries skipped) also gets each voice on its own, through its own copy of
+        the FX bus, so a voice sounds as it does in the mix; given `hybridVoiceOut`, the Hybrid
+        voices go there and `voiceOut` gets the Analog ones only. */
+    void render (float* left, float* right, int numSamples, float* const* voiceOut = nullptr,
+                 float* hybridLeft = nullptr, float* hybridRight = nullptr, float* const* hybridVoiceOut = nullptr);
 
     //==============================================================================
     /** Short id used in parameter names: "bd", "sd", "lt" ... */
@@ -76,6 +82,8 @@ public:
     }
     /** Is the voice's switch on its second sound right now? (Never on the Hybrid machine.) */
     bool isAlt (int voice) const noexcept;
+    /** The voice's name on one machine (0 Analog, with its switch as set; 1 Hybrid). */
+    juce::String nameOn (int voice, int machine) const;
     /** The filter cutoff from the sequencer's automation (Hz), or -1 to follow the knob. Audio thread. */
     void setCutoffOverride (float hz) noexcept { cutoffOverride = hz; }
     /** Is the Hybrid machine playing? */
@@ -229,6 +237,6 @@ private:
         float cFastA = 0, cFastR = 0, cSlowA = 0, cSusFR = 0, cSusSR = 0, cAtt1 = 0;
     };
     float processFx (FxBus&, float x, const FxCoefs&) const noexcept;
-    FxBus bus;
-    std::array<FxBus, numVoices> voiceBus;
+    FxBus bus, hybridBus;                                 // the mix: one per machine
+    std::array<FxBus, numVoices> voiceBus, hybridVoiceBus; // voice stems
 };

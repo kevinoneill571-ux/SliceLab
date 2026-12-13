@@ -63,7 +63,7 @@ bool usesStem (const Settings& s, int stem)
 {
     if (stem == mixIndex) return s.mix;
     if (stem < 0 || stem >= SliceLabProcessor::numStems || s.skip[(size_t) stem]) return false;
-    if (stem == SliceLabProcessor::stemDrums) return ! s.drumsPerVoice;
+    if (stem == SliceLabProcessor::stemDrums || stem == SliceLabProcessor::stemHybridDrums) return ! s.drumsPerVoice;
     if (stem >= SliceLabProcessor::stemDrumVoice0) return s.drumsPerVoice;
     return true;
 }
@@ -85,8 +85,12 @@ namespace
         for (int i = 0; i < len; ++i) hasSteps = hasSteps || l.steps[(size_t) i].on;
         if (! hasSteps) continue;
         if (l.kind == seq::LaneKind::drum)
-            out.push_back (drumsPerVoice ? SliceLabProcessor::stemDrumVoice0 + juce::jlimit (0, DrumSynth::numVoices - 1, l.index)
-                                         : (int) SliceLabProcessor::stemDrums);
+        {
+            const bool hybrid = (row != nullptr ? row->machine : seq::drumMachineOf (pat)) == 1;
+            out.push_back (drumsPerVoice ? (hybrid ? SliceLabProcessor::stemHybridVoice0 : SliceLabProcessor::stemDrumVoice0)
+                                               + juce::jlimit (0, DrumSynth::numVoices - 1, l.index)
+                                         : (int) (hybrid ? SliceLabProcessor::stemHybridDrums : SliceLabProcessor::stemDrums));
+        }
         else if (l.kind == seq::LaneKind::chop)
             out.push_back (SliceLabProcessor::stemSampler);
         else if (l.kind == seq::LaneKind::bass)
@@ -130,9 +134,13 @@ std::vector<int> rowStems (const SliceLabProcessor& p, int row, bool drumsPerVoi
     switch (r.kind)
     {
         case seq::RowKind::drums:
-            if (! drumsPerVoice) out.push_back (SliceLabProcessor::stemDrums);
-            else for (int v = 0; v < DrumSynth::numVoices; ++v) out.push_back (SliceLabProcessor::stemDrumVoice0 + v);
+        {
+            const bool hybrid = r.machine == 1;
+            if (! drumsPerVoice) out.push_back (hybrid ? SliceLabProcessor::stemHybridDrums : SliceLabProcessor::stemDrums);
+            else for (int v = 0; v < DrumSynth::numVoices; ++v)
+                out.push_back ((hybrid ? SliceLabProcessor::stemHybridVoice0 : SliceLabProcessor::stemDrumVoice0) + v);
             break;
+        }
         case seq::RowKind::chops: out.push_back (SliceLabProcessor::stemSampler); break;
         case seq::RowKind::bass:  out.push_back (SliceLabProcessor::stemBass); break;
         case seq::RowKind::track:
@@ -143,13 +151,24 @@ std::vector<int> rowStems (const SliceLabProcessor& p, int row, bool drumsPerVoi
     return out;
 }
 
-std::vector<int> liveStems (const SliceLabProcessor& p, bool drumsPerVoice)
+std::vector<int> liveStems (const SliceLabProcessor& p, bool drumsPerVoice, bool everyMachine)
 {
     std::vector<int> out;
-    if (drumsPerVoice)
-        for (int v = 0; v < DrumSynth::numVoices; ++v) out.push_back (SliceLabProcessor::stemDrumVoice0 + v);
-    else
-        out.push_back (SliceLabProcessor::stemDrums);
+    // the machine selected on the Drums page, and any machine with blocks on the Grid
+    // (a recording takes both, in case the machine changes while it runs: silent files are dropped)
+    bool machines[2] { everyMachine, everyMachine };
+    machines[p.isDrumHybrid() ? 1 : 0] = true;
+    for (const auto& r : p.getSequencer().song.rows)
+        if (r.kind == seq::RowKind::drums && ! r.blocks.empty()) machines[juce::jlimit (0, 1, r.machine)] = true;
+    for (int m = 0; m < 2; ++m)
+    {
+        if (! machines[m]) continue;
+        if (drumsPerVoice)
+            for (int v = 0; v < DrumSynth::numVoices; ++v)
+                out.push_back ((m == 1 ? SliceLabProcessor::stemHybridVoice0 : SliceLabProcessor::stemDrumVoice0) + v);
+        else
+            out.push_back (m == 1 ? SliceLabProcessor::stemHybridDrums : SliceLabProcessor::stemDrums);
+    }
     out.push_back (SliceLabProcessor::stemSampler);
     for (int t = 0; t < juce::jmin (p.getNumTracks(), (int) SliceLabProcessor::kMaxTracks); ++t)
         out.push_back (SliceLabProcessor::stemTrack0 + t);
@@ -506,7 +525,7 @@ LiveRecording::LiveRecording (SliceLabProcessor& p, const Settings& s)
     if (error.isNotEmpty()) return;
 
     capture = std::make_unique<SliceLabProcessor::StemCapture>();
-    auto list = liveStems (proc, s.drumsPerVoice);
+    auto list = liveStems (proc, s.drumsPerVoice, true);
     list.push_back (mixIndex);
     int order = 0;
     for (const int k : list)

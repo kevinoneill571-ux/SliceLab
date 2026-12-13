@@ -221,6 +221,8 @@ keep ringing between hits, as the circuit does, so fast repeats don't restart fr
   the kick's Attack, the snare's Tone and Snappy. The hats also get a Tune knob the original didn't have: it
   moves their pitch up to an octave either way (12 o'clock is the original sound). Patterns, MIDI notes, Accent, Volume, Send, mute / solo and
   stems work the same in both. Switching machines lets the hits already playing ring on.
+  A saved pattern remembers its machine and always plays on it, whichever machine is selected now. On the
+  Grid each machine has its own Drums row (see Grid), so an Analog beat and a Hybrid beat can play together.
 - **Hi-hat Decay** has a separate knob on Open hat and Closed hat in both Analog and Hybrid.
   At 0% you hear the initial transient. At 100%, the default, the full modeled decay plays through.
   Existing hat decay automation still sets the underlying modeled decay.
@@ -288,12 +290,14 @@ A step sequencer runs across the whole plugin: it plays the drums, and also **ch
   **Play** loops it on its own, always with the knobs as they are now, so every step and knob change is heard
   straight away. Click the strip to **load** a saved drum pattern into it (this also sets the knobs it was saved
   with) or to clear all steps. Leaving the Drums page stops it.
-- While the **Grid** plays (top Play), the working pattern plays along with it in place of the Grid's Drums row,
-  so you hear new steps against your arranged samples and bass, and its playhead moves. With the Grid's **Loop** on,
+- While the **Grid** plays (top Play), the working pattern plays along with it in place of the Grid's Drums row
+  for the machine selected (Analog or Hybrid). The other machine's row keeps playing, so you can try out a
+  Hybrid beat over the Analog one you already arranged, or the other way round. You hear new steps against
+  your arranged samples and bass, and its playhead moves. With the Grid's **Loop** on,
   the working pattern is as long as the loop and the step pages show all of it (a 4-bar loop shows steps 1-64).
   A shorter beat is repeated to fill the loop, so it sounds the same.
-- The top **Rec** on Drums saves the working pattern as a **new pattern** in the next free slot, with the drum model
-  and every voice knob (hi-hat Decay, Tune, Tone where available, and Level). Nothing starts or stops, and the working
+- The top **Rec** on Drums saves the working pattern as a **new pattern** in the next free slot, with the drum machine
+  (it then shows in that machine's Grid row drop-down, ready to place) and every voice knob (hi-hat Decay, Tune, Tone where available, and Level). Nothing starts or stops, and the working
   pattern stays as it is. Keep changing it and press Rec again to save the next version as another pattern.
   Saved patterns play with the knobs they were saved with; to change one, load it, adjust, and save again.
 - For live **takes**, **Rec** records the Bass synth on Bass and the selected track on the other pages.
@@ -332,9 +336,12 @@ available when Live is stopped. Arrange patterns on the Grid to set where they p
 project opens, SliceLab splits mixed patterns into separate instrument patterns and updates the Grid's blocks.
 
 ## Grid (the song)
-The **GRID** page builds a song from your patterns, one row per instrument: the **drums**, the **chops** of the
-program on screen, the **bass**, and each **track**, in the order you made them (track 1 at the top). A row shows
-up as soon as a pattern has steps for that instrument.
+The **GRID** page builds a song from your patterns, one row per instrument: the **drums** (a **Drums Analog**
+and a **Drums Hybrid** row, one per drum machine), the **chops** of the program on screen, the **bass**, and each
+**track**, in the order you made them (track 1 at the top). A row shows up as soon as a pattern has steps for
+that instrument. A drum pattern goes on the row of the machine it was saved with, and that row's drop-down only
+lists those patterns; both Drums rows can play at once. Sets saved before there were two rows move their Hybrid
+patterns' blocks to the Hybrid row.
 
 - Each row has a colour, a number, its name and sound, and a **Pattern** drop-down listing the patterns that
   play that instrument. Pick one, then **click an empty bar** on the row to place it. **Drag** a block to move it;
@@ -355,10 +362,12 @@ up as soon as a pattern has steps for that instrument.
 
 - The list is the **tracks on the Grid** that have blocks, with a picture of each track's arrangement. Each ticked
   track becomes **one WAV file** that plays its patterns in order, exactly as arranged: one Drums file, one file
-  for the sample chops, one Bass file, and one for every other track. Empty bars are silence. Every file starts
+  for the sample chops, one Bass file, and one for every other track. Each drum machine is its own file
+  (Drums Analog, Drums Hybrid). Empty bars are silence. Every file starts
   at the first bar and is the same length, so they line up when you drop them in Live.
 - Tracks muted on the Grid start unticked (tick one to export it anyway). **Select all / Select none** tick or
-  untick them all. On the Drums row, **One file per voice** writes Kick, Snare ... as separate files instead.
+  untick them all. On a Drums row, **One file per voice** writes Analog Kick, Analog Snare ... (or Hybrid Kick ...) as separate
+  files instead.
 - **Length**: the **whole arrangement** (bar 1 to the end of the last block) or just the **Grid loop**.
   **Tempo** starts at Live's. **Last notes**: **Ring out** lets them ring past the end, **Cut at the end** stops
   every file exactly at the last bar, and **Loop-ready** makes the files exactly the bars with what rings past the

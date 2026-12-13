@@ -65,6 +65,13 @@ bool DrumSynth::isAlt (int v) const noexcept
     return ! isHybrid() && hasAltSound (v) && p.alt[v] != nullptr && p.alt[v]->load() > 0.5f;
 }
 
+juce::String DrumSynth::nameOn (int v, int machine) const
+{
+    v = juce::jlimit (0, numVoices - 1, v);
+    if (machine == 1) return HybridDrums::name (v);
+    return voiceName (v, hasAltSound (v) && p.alt[v] != nullptr && p.alt[v]->load() > 0.5f);
+}
+
 juce::String DrumSynth::nameOf (int v) const
 {
     v = juce::jlimit (0, numVoices - 1, v);
@@ -358,7 +365,9 @@ void DrumSynth::reset()
     for (auto& v : vs) v = VoiceState{};
     for (auto& tails : hatTails) tails.fill (HatTail {});
     bus = FxBus{};
+    hybridBus = FxBus{};
     for (auto& b : voiceBus) b = FxBus{};
+    for (auto& b : hybridVoiceBus) b = FxBus{};
     hybridDrums.reset();
     metalPh = {};
     designMetal();
@@ -539,11 +548,12 @@ DrumSynth::Kit DrumSynth::Kit::fromTree (const juce::ValueTree& tree)
     return kit;
 }
 
-void DrumSynth::trigger (int v, bool accent, float gain, const Kit* savedKit)
+void DrumSynth::trigger (int v, bool accent, float gain, const Kit* savedKit, int machine)
 {
     if (v < 0 || v >= numVoices) return;
     auto& s = vs[(size_t) v];
-    const bool hybrid = savedKit != nullptr ? savedKit->hybrid : isHybrid();
+    if (machine >= 0 && savedKit != nullptr && savedKit->hybrid != (machine == 1)) savedKit = nullptr;
+    const bool hybrid = machine >= 0 ? machine == 1 : savedKit != nullptr ? savedKit->hybrid : isHybrid();
     const double accentAmt = (savedKit != nullptr ? savedKit->accent : param (p.accent, 50.0f)) / 100.0;
     const auto settings = savedKit != nullptr ? savedKit->voices[(size_t) v] : voiceSettings (v, hybrid);
     if (isHat (v))
@@ -1060,8 +1070,10 @@ float DrumSynth::processFx (FxBus& b, float x, const FxCoefs& c) const noexcept
     return x;
 }
 
-void DrumSynth::render (float* left, float* right, int numSamples, float* const* voiceOut)
+void DrumSynth::render (float* left, float* right, int numSamples, float* const* voiceOut,
+                        float* hybridLeft, float* hybridRight, float* const* hybridVoiceOut)
 {
+    if (hybridLeft == nullptr || hybridRight == nullptr) { hybridLeft = left; hybridRight = right; }
     bool any = hybridDrums.anyActive();
     for (const auto& s : vs) any = any || s.active;
     const float volDb = param (p.volume, 0.0f);
@@ -1080,9 +1092,11 @@ void DrumSynth::render (float* left, float* right, int numSamples, float* const*
     for (int v = 0; v < numVoices; ++v) send[v] = param (p.send[v], 0.0f) > 0.5f;
 
     // the bus keeps running a moment after the last hit so filter / envelopes settle
-    bool busy = any || ! bus.settled();
+    bool busy = any || ! bus.settled() || ! hybridBus.settled();
     if (voiceOut != nullptr)
         for (int v = 0; v < numVoices; ++v) busy = busy || (voiceOut[v] != nullptr && ! voiceBus[(size_t) v].settled());
+    if (hybridVoiceOut != nullptr)
+        for (int v = 0; v < numVoices; ++v) busy = busy || (hybridVoiceOut[v] != nullptr && ! hybridVoiceBus[(size_t) v].settled());
     if (! busy) return;
 
     // The square oscillators (from the measured frequencies of real units: the schematic's RC
@@ -1135,13 +1149,15 @@ void DrumSynth::render (float* left, float* right, int numSamples, float* const*
         noiseNow = noise();
         if (bandLimit) noiseNow = noiseLp[1].process (noiseLp[0].process (noiseNow * std::sqrt (sr / 48000.0)));
 
-        float dry = 0.0f, sent = 0.0f;
+        float dry = 0.0f, sent = 0.0f, hDry = 0.0f, hSent = 0.0f;
         for (int v = 0; v < numVoices; ++v)
         {
             auto& s = vs[(size_t) v];
             const bool stem = voiceOut != nullptr && voiceOut[v] != nullptr;
+            const bool hStem = hybridVoiceOut != nullptr && hybridVoiceOut[v] != nullptr;
             const bool hy = hybridDrums.isActive (v);
-            if (! s.active && ! hy && ! (stem && send[v] && ! voiceBus[(size_t) v].settled())) continue;
+            if (! s.active && ! hy && ! (stem && send[v] && ! voiceBus[(size_t) v].settled())
+                && ! (hStem && send[v] && ! hybridVoiceBus[(size_t) v].settled())) continue;
             float analog = s.active ? renderVoice (v, s) : 0.0f;
             float hybrid = hy ? hybridDrums.render (v) : 0.0f;
             if (isHat (v))
@@ -1150,13 +1166,24 @@ void DrumSynth::render (float* left, float* right, int numSamples, float* const*
                 analog = hatTails[0][hat].apply (analog);
                 hybrid = hatTails[1][hat].apply (hybrid);
             }
-            const float x = analog + hybrid;
-            if (send[v]) sent += x; else dry += x;
-            if (stem) voiceOut[v][i] += (send[v] ? processFx (voiceBus[(size_t) v], x, c) : x) * vol;
+            if (send[v]) { sent += analog; hSent += hybrid; } else { dry += analog; hDry += hybrid; }
+            if (hStem)
+            {
+                hybridVoiceOut[v][i] += (send[v] ? processFx (hybridVoiceBus[(size_t) v], hybrid, c) : hybrid) * vol;
+                if (stem) voiceOut[v][i] += (send[v] ? processFx (voiceBus[(size_t) v], analog, c) : analog) * vol;
+            }
+            else if (stem)
+            {
+                const float x = analog + hybrid;
+                voiceOut[v][i] += (send[v] ? processFx (voiceBus[(size_t) v], x, c) : x) * vol;
+            }
         }
 
         const float out = (dry + processFx (bus, sent, c)) * vol;
+        const float hOut = (hDry + processFx (hybridBus, hSent, c)) * vol;
         left[i] += out;
         right[i] += out;
+        hybridLeft[i] += hOut;
+        hybridRight[i] += hOut;
     }
 }

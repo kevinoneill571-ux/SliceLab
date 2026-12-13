@@ -274,15 +274,24 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             bass.render (bl, br, n);
             float* dl = stems->getWritePointer (2 * stemDrums, start);
             float* dr = stems->getWritePointer (2 * stemDrums + 1, start);
+            float* hl = stems->getWritePointer (2 * stemHybridDrums, start);
+            float* hr = stems->getWritePointer (2 * stemHybridDrums + 1, start);
             float* voiceOut[DrumSynth::numVoices];
-            for (int v = 0; v < DrumSynth::numVoices; ++v) voiceOut[v] = stems->getWritePointer (2 * (stemDrumVoice0 + v), start);
-            drums.render (dl, dr, n, voiceOut);
+            float* hybridVoiceOut[DrumSynth::numVoices];
+            for (int v = 0; v < DrumSynth::numVoices; ++v)
+            {
+                voiceOut[v] = stems->getWritePointer (2 * (stemDrumVoice0 + v), start);
+                hybridVoiceOut[v] = stems->getWritePointer (2 * (stemHybridVoice0 + v), start);
+            }
+            drums.render (dl, dr, n, voiceOut, hl, hr, hybridVoiceOut);
             juce::FloatVectorOperations::add (outL + start, bl, n);
             juce::FloatVectorOperations::add (outL + start, dl, n);
+            juce::FloatVectorOperations::add (outL + start, hl, n);
             if (! monoOut)
             {
                 juce::FloatVectorOperations::add (outR + start, br, n);
                 juce::FloatVectorOperations::add (outR + start, dr, n);
+                juce::FloatVectorOperations::add (outR + start, hr, n);
             }
             return;
         }
@@ -314,6 +323,7 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     struct Timed { int offset; int event; int off; };
     std::array<Timed, 384> timed;
     int numTimed = 0;
+    sequencer.drumWorkMachine.store (drums.isHybrid() ? 1 : 0, std::memory_order_relaxed);
     const int numSeq = sequencer.process (numSamples, hostRate, playBpm, hostPlaying, hostPpq,
                                           seqEvents.data(), (int) seqEvents.size());
 
@@ -382,7 +392,8 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     if (stems != nullptr)
     {
         for (int v = 0; v < DrumSynth::numVoices; ++v)   // drum voices are mono
-            stems->copyFrom (2 * (stemDrumVoice0 + v) + 1, 0, *stems, 2 * (stemDrumVoice0 + v), 0, numSamples);
+            for (const int voiceStem : { stemDrumVoice0 + v, stemHybridVoice0 + v })
+                stems->copyFrom (2 * voiceStem + 1, 0, *stems, 2 * voiceStem, 0, numSamples);
         stems->applyGain (0, numSamples, masterGain);
         if (capturing != nullptr)
             captureBlock (*capturing, buffer, numSamples, hostPlaying, hostPpq, barStartPpq, beatsPerBar, hostBpm);
@@ -777,12 +788,13 @@ void SliceLabProcessor::fireSequencerEvent (const seq::Event& e)
     if (e.kind == seq::LaneKind::drum)
     {
         const bool played = e.playedVelocity >= 0.0f;
-        // a saved pattern plays its saved knob positions; the Drums page's working pattern plays the knobs as they are
+        // a saved pattern plays its saved knob positions; the Drums page's working pattern plays the knobs as they are.
+        // On the Grid, a Drums row plays its own machine.
         const DrumSynth::Kit* kit = nullptr;
         if (e.pattern >= 0 && e.pattern < sequencer.patternCount())
             if (const auto& saved = sequencer.patterns[(size_t) e.pattern].drumKit) kit = &*saved;
         drums.trigger (e.index, e.accent || (played && e.playedVelocity >= 110.0f / 127.0f),
-                       e.level * (played ? e.playedVelocity : 1.0f), kit);
+                       e.level * (played ? e.playedVelocity : 1.0f), kit, e.machine);
         return;
     }
     if (e.kind == seq::LaneKind::bass)
@@ -892,9 +904,12 @@ juce::String SliceLabProcessor::getStemName (int stem) const
                                                                                : "Track " + juce::String (t + 1);
     }
     if (stem == stemBass) return "Bass";
-    if (stem == stemDrums) return "Drums";
-    if (stem >= stemDrumVoice0 && stem < numStems)
-        return drums.nameOf (stem - stemDrumVoice0);
+    if (stem == stemDrums) return "Drums Analog";
+    if (stem == stemHybridDrums) return "Drums Hybrid";
+    if (stem >= stemDrumVoice0 && stem < stemDrumVoice0 + DrumSynth::numVoices)
+        return "Analog " + drums.nameOn (stem - stemDrumVoice0, 0);
+    if (stem >= stemHybridVoice0 && stem < numStems)
+        return "Hybrid " + drums.nameOn (stem - stemHybridVoice0, 1);
     if (stem == StemCapture::mixIndex) return "Full mix";
     return {};
 }
@@ -1661,7 +1676,11 @@ bool SliceLabProcessor::readSampleFile (const juce::File& file, SampleData& d, j
     }
     d.sampleRate = reader->sampleRate;
     d.name = file.getFileName();
-    d.slices = slicesFromBoundaries ({}, len);
+    // A new sample arrives already chopped the way the Chop tab is set (16 Regions by default),
+    // so its slices show on the waveform straight away. Manual starts as one slice.
+    auto b = computeChopBoundaries (d.audio, d.sampleRate, chopSettings);
+    if ((int) b.size() > kMaxSlices - 1) b.resize ((size_t) kMaxSlices - 1);
+    d.slices = slicesFromBoundaries (b, len);
     return true;
 }
 

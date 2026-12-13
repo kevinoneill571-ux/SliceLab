@@ -411,16 +411,18 @@ public:
     //==============================================================================
     // Stems (the Export panel). While the stem tap is on, each block also writes every sound on
     // its own into a stem buffer (two channels per stem, after the master volume), so the stems
-    // add up to the mix. Stems 0..stemDrums sum to the mix; the drum voice stems are the drums
-    // again, split up.
+    // add up to the mix. Stems 0..stemDrums plus stemHybridDrums sum to the mix; the drum voice
+    // stems are each machine's drums again, split up.
     enum Stem
     {
         stemSampler = 0,                                 // chops of the sample editor (any program)
         stemTrack0 = 1,                                  // tracks 0..15
         stemBass = stemTrack0 + kMaxTracks,
-        stemDrums,                                       // all the drums together
-        stemDrumVoice0,                                  // each drum voice on its own
-        numStems = stemDrumVoice0 + DrumSynth::numVoices
+        stemDrums,                                       // the Analog machine's drums together
+        stemDrumVoice0,                                  // each Analog drum voice on its own
+        stemHybridDrums = stemDrumVoice0 + DrumSynth::numVoices,   // the Hybrid machine's drums together
+        stemHybridVoice0,                                // each Hybrid drum voice on its own
+        numStems = stemHybridVoice0 + DrumSynth::numVoices
     };
     /** "Kick", "Bass", the track's or program's name ... (message thread). */
     juce::String getStemName (int stem) const;
