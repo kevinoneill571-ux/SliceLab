@@ -94,10 +94,10 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
     masterAttachment->sendInitialUpdate();
     addAndMakeVisible (master);
 
-    tempo.setRange (20.0, 300.0, 0.1);
+    tempo.setRange (20.0, 300.0, 1.0);
     tempo.setDragScale (0.25);
     tempo.setWheelStep (1.0);
-    tempo.textFromValue = [] (double v) { return juce::String (v, 1); };
+    tempo.textFromValue = [] (double v) { return juce::String (juce::roundToInt (v)); };
     tempo.setValue (proc.getOwnTempo());
     tempo.onChange = [this] { const SliceLabProcessor::HistoryEdit history (proc); proc.chooseOwnTempo (tempo.getValue()); };
     tempo.onGestureStart = [this] { proc.beginHistoryEdit(); };
