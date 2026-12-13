@@ -3269,7 +3269,7 @@ int main()
                 if (k == 1) m.addEvent (juce::MidiMessage::noteOn (16, 36, 1.0f), 0);
             });
             CHECK (rmsOf (flipped, 6, 30) < rmsOf (flipped, 51, 30) * 0.125f, "a negative amount moves it the other way");
-            CHECK (p.getBassSynth().getLfoPhase() > 0.9f || p.getBassSynth().getLfoPhase() < 0.1f, "Retrig restarts the cycle with each note");
+            CHECK (p.getBassSynth().getLfoPhase (0) > 0.9f || p.getBassSynth().getLfoPhase (0) < 0.1f, "Retrig restarts the cycle with each note");
 
             setParam (p, "bass_lfoDepth", 0.0f);
             const auto none = run (p, 86, [] (int k, juce::MidiBuffer& m)
@@ -3279,6 +3279,23 @@ int main()
             });
             const float noneRatio = rmsOf (none, 6, 30) / juce::jmax (1.0e-6f, rmsOf (none, 51, 30));
             CHECK (noneRatio > 0.8f && noneRatio < 1.25f, "Depth 0 stops the LFO moving anything");
+
+            // LFO 2 on its own does the same
+            setParam (p, "bass_lfoTarget1", 0.0f);
+            setParam (p, "bass_lfo2Sync", 0.0f);
+            setParam (p, "bass_lfo2Rate", 1.0f);
+            setParam (p, "bass_lfo2Shape", 4.0f);
+            setParam (p, "bass_lfo2Retrig", 1.0f);
+            setParam (p, "bass_lfo2Target1", (float) BassSynth::lfoTargetIndex ("bass_level"));
+            setParam (p, "bass_lfo2Amount1", 100.0f);
+            const auto second = run (p, 86, [] (int k, juce::MidiBuffer& m)
+            {
+                if (k == 0) m.addEvent (juce::MidiMessage::noteOff (16, 36), 0);
+                if (k == 1) m.addEvent (juce::MidiMessage::noteOn (16, 36, 1.0f), 0);
+            });
+            const float secondRatio = rmsOf (second, 6, 30) / juce::jmax (1.0e-6f, rmsOf (second, 51, 30));
+            CHECK (secondRatio > 8.0f, "LFO 2 moves its own target (" + std::to_string (secondRatio) + ")");
+            setParam (p, "bass_lfo2Target1", 0.0f);
 
             // mapping from the page: first free slot, undo takes it back, unmapping clears it
             setParam (p, "bass_lfoTarget1", 0.0f);
@@ -3290,20 +3307,29 @@ int main()
             if (bv != nullptr)
             {
                 setParam (p, "bass_lfoAmount1", -20.0f);
-                CHECK (bv->mapToLfo ("bass_cutoff") && juce::roundToInt (getParam (p, "bass_lfoTarget1")) == BassSynth::lfoTargetIndex ("bass_cutoff")
+                CHECK (bv->mapToLfo (0, "bass_cutoff") && juce::roundToInt (getParam (p, "bass_lfoTarget1")) == BassSynth::lfoTargetIndex ("bass_cutoff")
                        && std::abs (getParam (p, "bass_lfoAmount1") - 50.0f) < 0.01f, "Map puts LP cutoff in slot 1 at 50%");
-                bv->mapToLfo ("bass_reso");
+                bv->mapToLfo (0, "bass_reso");
                 CHECK (juce::roundToInt (getParam (p, "bass_lfoTarget2")) == BassSynth::lfoTargetIndex ("bass_reso"), "the next target goes in slot 2");
-                bv->mapToLfo ("bass_cutoff");
+                bv->mapToLfo (0, "bass_cutoff");
                 CHECK (juce::roundToInt (getParam (p, "bass_lfoTarget3")) == 0, "mapping the same knob twice doesn't take another slot");
                 p.undo();
                 CHECK (juce::roundToInt (getParam (p, "bass_lfoTarget2")) == 0 && juce::roundToInt (getParam (p, "bass_lfoTarget1")) > 0, "undo takes a mapping back");
-                bv->unmapLfo ("bass_cutoff");
+                bv->unmapLfo (0, "bass_cutoff");
                 CHECK (juce::roundToInt (getParam (p, "bass_lfoTarget1")) == 0, "removing a mapping frees its slot");
-                for (const char* id : { "bass_cutoff", "bass_reso", "bass_drive", "bass_sub" }) bv->mapToLfo (id);
-                CHECK (! bv->mapToLfo ("bass_fifth"), "only 4 things at once");
-                CHECK (! bv->mapToLfo ("bass_chorusOn"), "on/off buttons aren't LFO targets");
-                bv->setMapping (true);
+                for (const char* id : { "bass_cutoff", "bass_reso", "bass_drive", "bass_sub" }) bv->mapToLfo (0, id);
+                CHECK (! bv->mapToLfo (0, "bass_fifth"), "only 4 things at once");
+                CHECK (! bv->mapToLfo (0, "bass_chorusOn"), "on/off buttons aren't LFO targets");
+                bv->mapToLfo (1, "bass_cutoff");
+                CHECK (juce::roundToInt (getParam (p, "bass_lfo2Target1")) == BassSynth::lfoTargetIndex ("bass_cutoff")
+                       && juce::roundToInt (getParam (p, "bass_lfoTarget1")) == BassSynth::lfoTargetIndex ("bass_cutoff"),
+                       "LFO 2 has its own slots: it can move a knob LFO 1 already moves");
+                bv->mapToLfo (1, "bass_fifth");
+                CHECK (juce::roundToInt (getParam (p, "bass_lfo2Target2")) == BassSynth::lfoTargetIndex ("bass_fifth"), "LFO 2 takes targets LFO 1 has no room for");
+                bv->unmapLfo (1, "bass_cutoff");
+                CHECK (juce::roundToInt (getParam (p, "bass_lfo2Target1")) == 0 && juce::roundToInt (getParam (p, "bass_lfoTarget1")) > 0,
+                       "removing it from LFO 2 leaves LFO 1's mapping");
+                bv->setMapping (0);
                 CHECK (bv->isMapping(), "Map turns mapping mode on");
                 bv->showFx (true);
                 CHECK (! bv->isMapping(), "switching to FX ends mapping mode");
@@ -3329,10 +3355,10 @@ int main()
                 std::cout << "  wrote snapshot " << f.getFullPathName() << "\n";
             };
             for (auto* c : ed->getChildren())
-                if (auto* bv = dynamic_cast<BassView*> (c)) { bv->mapToLfo ("bass_cutoff"); bv->mapToLfo ("bass_delayMix"); bv->tick(); }
+                if (auto* bv = dynamic_cast<BassView*> (c)) { bv->mapToLfo (0, "bass_cutoff"); bv->mapToLfo (0, "bass_delayMix"); bv->mapToLfo (1, "bass_reso"); bv->mapToLfo (1, "bass_cutoff"); bv->tick(); }
             snap ("_bass");
             for (auto* c : ed->getChildren())
-                if (auto* bv = dynamic_cast<BassView*> (c)) { bv->setMapping (true); }
+                if (auto* bv = dynamic_cast<BassView*> (c)) { bv->setMapping (0); }
             snap ("_bassmap");
             for (auto* c : ed->getChildren())
                 if (auto* bv = dynamic_cast<BassView*> (c)) { bv->showFx (true); bv->tick(); }

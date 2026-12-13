@@ -158,24 +158,29 @@ void BassSynth::addParameters (Layout& l)
     addFloat (l, "bass_hypeHigh", "Hype High", -100, 100, 0, "%");
     addFloat (l, "bass_hypeLow", "Hype Low", -100, 100, 0, "%");
 
-    // LFO
-    addChoice (l, "bass_lfoShape", "LFO Shape", lfoShapeNames(), 0);
-    addBool (l, "bass_lfoSync", "LFO Sync", true);
-    addFloat (l, "bass_lfoRate", "LFO Rate", 0.01f, 40, 2, "Hz", 2,
-              [] (float v, int) { return juce::String (v, v < 1.0f ? 2 : 1) + " Hz"; });
-    addChoice (l, "bass_lfoNote", "LFO Note", lfoNoteNames(), 11);
-    addFloat (l, "bass_lfoDepth", "LFO Depth", 0, 100, 100, "%");
-    addFloat (l, "bass_lfoPhase", "LFO Phase", 0, 360, 0, "deg", 0,
-              [] (float v, int) { return juce::String (juce::roundToInt (v)) + juce::String::fromUTF8 ("\xc2\xb0"); });
-    addBool (l, "bass_lfoRetrig", "LFO Retrig", false);
-    addFloat (l, "bass_lfoFade", "LFO Fade In", 0, 4000, 0, "ms", 500,
-              [] (float v, int) { return v < 0.5f ? juce::String ("Off") : v >= 1000.0f ? juce::String (v / 1000.0f, 2) + " s" : juce::String (juce::roundToInt (v)) + " ms"; });
+    // LFOs (LFO 1's ids have no number, so sets from before LFO 2 keep theirs)
     juce::StringArray targets { "None" };
     for (const auto& t : lfoTargets()) targets.add (t.name);
-    for (int i = 0; i < lfoSlots; ++i)
+    for (int lfo = 0; lfo < numLfos; ++lfo)
     {
-        addChoice (l, lfoSlotTargetId (i), "LFO Target " + juce::String (i + 1), targets, 0);
-        addFloat (l, lfoSlotAmountId (i), "LFO Amount " + juce::String (i + 1), -100, 100, 50, "%");
+        const juce::String n = "LFO" + juce::String (lfo == 0 ? "" : " 2");
+        auto id = [lfo] (const char* name) { return lfoParamId (lfo, name); };
+        addChoice (l, id ("Shape"), n + " Shape", lfoShapeNames(), 0);
+        addBool (l, id ("Sync"), n + " Sync", true);
+        addFloat (l, id ("Rate"), n + " Rate", 0.01f, 40, 2, "Hz", 2,
+                  [] (float v, int) { return juce::String (v, v < 1.0f ? 2 : 1) + " Hz"; });
+        addChoice (l, id ("Note"), n + " Note", lfoNoteNames(), lfo == 0 ? 11 : 3);
+        addFloat (l, id ("Depth"), n + " Depth", 0, 100, 100, "%");
+        addFloat (l, id ("Phase"), n + " Phase", 0, 360, 0, "deg", 0,
+                  [] (float v, int) { return juce::String (juce::roundToInt (v)) + juce::String::fromUTF8 ("\xc2\xb0"); });
+        addBool (l, id ("Retrig"), n + " Retrig", false);
+        addFloat (l, id ("Fade"), n + " Fade In", 0, 4000, 0, "ms", 500,
+                  [] (float v, int) { return v < 0.5f ? juce::String ("Off") : v >= 1000.0f ? juce::String (v / 1000.0f, 2) + " s" : juce::String (juce::roundToInt (v)) + " ms"; });
+        for (int i = 0; i < lfoSlots; ++i)
+        {
+            addChoice (l, lfoSlotTargetId (lfo, i), n + " Target " + juce::String (i + 1), targets, 0);
+            addFloat (l, lfoSlotAmountId (lfo, i), n + " Amount " + juce::String (i + 1), -100, 100, 50, "%");
+        }
     }
 }
 
@@ -276,13 +281,17 @@ void BassSynth::attach (juce::AudioProcessorValueTreeState& s)
     p.compKnee = get ("bass_compKnee"); p.compAttack = get ("bass_compAttack"); p.compRelease = get ("bass_compRelease");
     p.compOutput = get ("bass_compOutput"); p.compMix = get ("bass_compMix");
     p.hypeOn = get ("bass_hypeOn"); p.hypeHigh = get ("bass_hypeHigh"); p.hypeLow = get ("bass_hypeLow");
-    p.lfoShape = get ("bass_lfoShape"); p.lfoSync = get ("bass_lfoSync"); p.lfoRate = get ("bass_lfoRate");
-    p.lfoNote = get ("bass_lfoNote"); p.lfoDepth = get ("bass_lfoDepth"); p.lfoPhase = get ("bass_lfoPhase");
-    p.lfoRetrig = get ("bass_lfoRetrig"); p.lfoFade = get ("bass_lfoFade");
-    for (int i = 0; i < lfoSlots; ++i)
+    for (int lfo = 0; lfo < numLfos; ++lfo)
     {
-        p.lfoTarget[(size_t) i] = get (lfoSlotTargetId (i).toRawUTF8());
-        p.lfoAmount[(size_t) i] = get (lfoSlotAmountId (i).toRawUTF8());
+        auto& L = p.lfo[(size_t) lfo];
+        auto id = [lfo, &get] (const char* name) { return get (lfoParamId (lfo, name).toRawUTF8()); };
+        L.shape = id ("Shape"); L.sync = id ("Sync"); L.rate = id ("Rate"); L.note = id ("Note");
+        L.depth = id ("Depth"); L.phase = id ("Phase"); L.retrig = id ("Retrig"); L.fade = id ("Fade");
+        for (int i = 0; i < lfoSlots; ++i)
+        {
+            L.target[(size_t) i] = get (lfoSlotTargetId (lfo, i).toRawUTF8());
+            L.amount[(size_t) i] = get (lfoSlotAmountId (lfo, i).toRawUTF8());
+        }
     }
     targetInfo.clear();
     for (const auto& t : lfoTargets())
@@ -313,50 +322,55 @@ float BassSynth::nextRandom() noexcept
     return (float) (randomState & 0xffffff) / (float) 0x7fffff - 1.0f;
 }
 
-void BassSynth::advanceLfo (int numSamples)
+void BassSynth::advanceLfos (int numSamples)
 {
-    const bool sync = p.lfoSync->load() > 0.5f, retrig = p.lfoRetrig->load() > 0.5f;
-    const double beats = lfoNoteBeats (juce::roundToInt (p.lfoNote->load()));
-    const double hz = sync ? tempo / 60.0 / beats : (double) p.lfoRate->load();
-    const double offset = p.lfoPhase->load() / 360.0;
-
-    // where in the cycle: locked to the song while Live plays (synced, free), else running on its own
-    double ph;
-    if (sync && ! retrig && songPlaying) ph = wrap (songPpq / beats + offset);
-    else ph = wrap (lfoCycle + offset);
-    lfoCycle = wrap (lfoCycle + hz * numSamples / sr);
-    if (songPlaying) songPpq += tempo / 60.0 * numSamples / sr;
-
-    const int shape = juce::roundToInt (p.lfoShape->load());
-    if (ph < lastLfoPhase - 0.5 || (shape >= 5 && lfoRandomTo == lfoRandomFrom))   // a new cycle: next random value
-    {
-        lfoRandomFrom = lfoRandomTo;
-        lfoRandomTo = nextRandom();
-        lfoHeld = lfoRandomTo;
-    }
-    lastLfoPhase = ph;
-
-    float out;
-    if (shape == 5)      out = lfoHeld;
-    else if (shape == 6) out = lfoRandomFrom + (lfoRandomTo - lfoRandomFrom) * (0.5f - 0.5f * std::cos (juce::MathConstants<float>::pi * (float) ph));
-    else                 out = lfoShapeAt (shape, (float) ph);
-
-    const float fadeMs = p.lfoFade->load();
-    if (fadeMs < 0.5f) lfoFadeGain = 1.0f;
-    else lfoFadeGain = juce::jmin (1.0f, lfoFadeGain + (float) (numSamples / (fadeMs * 0.001 * sr)));
-    out *= p.lfoDepth->load() / 100.0f * lfoFadeGain;
-
-    lfoShown.store (out, std::memory_order_relaxed);
-    lfoPhaseShown.store ((float) ph, std::memory_order_relaxed);
-
     numActiveMods = 0;
-    for (int i = 0; i < lfoSlots; ++i)
+    for (int lfo = 0; lfo < numLfos; ++lfo)
     {
-        const int t = juce::roundToInt (p.lfoTarget[(size_t) i]->load()) - 1;
-        if (t < 0 || t >= (int) targetInfo.size() || targetInfo[(size_t) t].param == nullptr) continue;
-        activeMods[(size_t) numActiveMods++] = { targetInfo[(size_t) t].raw, targetInfo[(size_t) t].param,
-                                                 out * lfoSwing (p.lfoAmount[(size_t) i]->load()) };
+        const auto& L = p.lfo[(size_t) lfo];
+        auto& st = lfos[(size_t) lfo];
+        const bool sync = L.sync->load() > 0.5f, retrig = L.retrig->load() > 0.5f;
+        const double beats = lfoNoteBeats (juce::roundToInt (L.note->load()));
+        const double hz = sync ? tempo / 60.0 / beats : (double) L.rate->load();
+        const double offset = L.phase->load() / 360.0;
+
+        // where in the cycle: locked to the song while Live plays (synced, free), else running on its own
+        double ph;
+        if (sync && ! retrig && songPlaying) ph = wrap (songPpq / beats + offset);
+        else ph = wrap (st.cycle + offset);
+        st.cycle = wrap (st.cycle + hz * numSamples / sr);
+
+        const int shape = juce::roundToInt (L.shape->load());
+        if (ph < st.lastPhase - 0.5 || (shape >= 5 && st.randomTo == st.randomFrom))   // a new cycle: next random value
+        {
+            st.randomFrom = st.randomTo;
+            st.randomTo = nextRandom();
+            st.held = st.randomTo;
+        }
+        st.lastPhase = ph;
+
+        float out;
+        if (shape == 5)      out = st.held;
+        else if (shape == 6) out = st.randomFrom + (st.randomTo - st.randomFrom) * (0.5f - 0.5f * std::cos (juce::MathConstants<float>::pi * (float) ph));
+        else                 out = lfoShapeAt (shape, (float) ph);
+
+        const float fadeMs = L.fade->load();
+        if (fadeMs < 0.5f) st.fadeGain = 1.0f;
+        else st.fadeGain = juce::jmin (1.0f, st.fadeGain + (float) (numSamples / (fadeMs * 0.001 * sr)));
+        out *= L.depth->load() / 100.0f * st.fadeGain;
+
+        st.shown.store (out, std::memory_order_relaxed);
+        st.phaseShown.store ((float) ph, std::memory_order_relaxed);
+
+        for (int i = 0; i < lfoSlots; ++i)
+        {
+            const int t = juce::roundToInt (L.target[(size_t) i]->load()) - 1;
+            if (t < 0 || t >= (int) targetInfo.size() || targetInfo[(size_t) t].param == nullptr) continue;
+            activeMods[(size_t) numActiveMods++] = { targetInfo[(size_t) t].raw, targetInfo[(size_t) t].param,
+                                                     out * lfoSwing (L.amount[(size_t) i]->load()) };
+        }
     }
+    if (songPlaying) songPpq += tempo / 60.0 * numSamples / sr;
 }
 
 juce::StringArray BassSynth::parameterIds (juce::AudioProcessorValueTreeState& s)
@@ -558,8 +572,12 @@ void BassSynth::startNote (int note, float vel, bool legato)
         ampStage = 1;
         modEnv = 1.0f;
         punch = 1.0f;
-        if (val (p.lfoRetrig) > 0.5f) { lfoCycle = 0.0; lastLfoPhase = 1.0; }
-        if (! legato) lfoFadeGain = 0.0f;
+        for (int lfo = 0; lfo < numLfos; ++lfo)
+        {
+            auto& st = lfos[(size_t) lfo];
+            if (p.lfo[(size_t) lfo].retrig->load() > 0.5f) { st.cycle = 0.0; st.lastPhase = 1.0; }
+            if (! legato) st.fadeGain = 0.0f;
+        }
     }
     voiceOn = true;
 }
@@ -716,7 +734,7 @@ void BassSynth::render (float* left, float* right, int numSamples)
     for (int done = 0; done < numSamples; done += chunk)
     {
         const int n = juce::jmin (chunk, numSamples - done);
-        advanceLfo (n);
+        advanceLfos (n);
         renderChunk (left + done, right + done, n);
     }
 }

@@ -76,10 +76,10 @@ void ParamKnob::paint (juce::Graphics& g)
             const float lo = juce::jlimit (0.0f, 1.0f, norm - modSwing), hi = juce::jlimit (0.0f, 1.0f, norm + modSwing);
             juce::Path reach;
             reach.addCentredArc (c.x, c.y, rMod, rMod, 0.0f, angleOf (lo), angleOf (hi), true);
-            g.setColour (theme::lfo.withAlpha (0.55f));
+            g.setColour (modColour.withAlpha (0.55f));
             g.strokePath (reach, juce::PathStrokeType (2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
             const float a = angleOf (juce::jlimit (0.0f, 1.0f, norm + modOffset));
-            g.setColour (theme::lfo);
+            g.setColour (modColour);
             g.fillEllipse (c.x + rMod * std::sin (a) - 3.0f, c.y - rMod * std::cos (a) - 3.0f, 6.0f, 6.0f);
         }
         g.setColour (theme::control);
@@ -125,9 +125,9 @@ void ParamKnob::paint (juce::Graphics& g)
     {
         const float lo = juce::jlimit (0.0f, 1.0f, norm - modSwing), hi = juce::jlimit (0.0f, 1.0f, norm + modSwing);
         const float y = bar.getBottom() + 3.0f;
-        g.setColour (theme::lfo.withAlpha (0.55f));
+        g.setColour (modColour.withAlpha (0.55f));
         g.fillRect (juce::Rectangle<float>::leftTopRightBottom (bar.getX() + bar.getWidth() * lo, y, bar.getX() + bar.getWidth() * hi, y + 2.0f));
-        g.setColour (theme::lfo);
+        g.setColour (modColour);
         const float xm = bar.getX() + bar.getWidth() * juce::jlimit (0.0f, 1.0f, norm + modOffset);
         g.fillEllipse (xm - 3.0f, y - 2.0f, 6.0f, 6.0f);
     }
@@ -135,9 +135,10 @@ void ParamKnob::paint (juce::Graphics& g)
     g.fillRoundedRectangle (juce::Rectangle<float> (x1 - 3.0f, bar.getY() - 2.0f, 6.0f, bar.getHeight() + 4.0f), 2.0f);
 }
 
-void ParamKnob::setModulation (float swing, float offset)
+void ParamKnob::setModulation (float swing, float offset, juce::Colour colour)
 {
-    if (std::abs (swing - modSwing) < 0.001f && std::abs (offset - modOffset) < 0.002f) return;
+    if (std::abs (swing - modSwing) < 0.001f && std::abs (offset - modOffset) < 0.002f && colour == modColour) return;
+    modColour = colour;
     modSwing = swing;
     modOffset = offset;
     repaint();
@@ -258,16 +259,17 @@ void MorphBar::paint (juce::Graphics& g)
     {
         const float n = value / 3.0f;
         auto xAt = [&] (float v) { return seg * 0.5f + juce::jlimit (0.0f, 1.0f, v) * 3.0f * seg; };
-        g.setColour (theme::lfo.withAlpha (0.55f));
+        g.setColour (modColour.withAlpha (0.55f));
         g.fillRect (juce::Rectangle<float>::leftTopRightBottom (xAt (n - modSwing), r.getBottom() - 4.0f, xAt (n + modSwing), r.getBottom() - 2.0f));
-        g.setColour (theme::lfo);
+        g.setColour (modColour);
         g.fillRect (juce::Rectangle<float> (xAt (n + modOffset) - 1.0f, r.getY() + 2.0f, 2.0f, r.getHeight() - 4.0f));
     }
 }
 
-void MorphBar::setModulation (float swing, float offset)
+void MorphBar::setModulation (float swing, float offset, juce::Colour colour)
 {
-    if (std::abs (swing - modSwing) < 0.001f && std::abs (offset - modOffset) < 0.002f) return;
+    if (std::abs (swing - modSwing) < 0.001f && std::abs (offset - modOffset) < 0.002f && colour == modColour) return;
+    modColour = colour;
     modSwing = swing;
     modOffset = offset;
     repaint();
@@ -605,15 +607,19 @@ BassView::BassView (SliceLabProcessor& p)
     synthFx.onChange = [this] (int i) { showFx (i == 1); };
     addAndMakeVisible (synthFx);
 
-    // LFO: the panel sits beside both views; any knob it can move takes a right-click menu
-    addAndMakeVisible (lfoPanel);
-    lfoPanel.mapButton.onClick = [this] { setMapping (! isMapping()); };
-    lfoPanel.onRemove = [this] (int slot)
+    // LFOs: the panels sit beside both views; any knob they can move takes a right-click menu
+    for (int lfo = 0; lfo < BassSynth::numLfos; ++lfo)
     {
-        const auto& t = BassSynth::lfoTargets();
-        const int idx = juce::roundToInt (s.getRawParameterValue (BassSynth::lfoSlotTargetId (slot))->load());
-        if (idx > 0 && idx <= (int) t.size()) unmapLfo (t[(size_t) idx - 1].id);
-    };
+        auto& panel = *lfoPanels[(size_t) lfo];
+        addAndMakeVisible (panel);
+        panel.mapButton.onClick = [this, lfo] { setMapping (isMapping() && mapOverlay.lfo == lfo ? -1 : lfo); };
+        panel.onRemove = [this, lfo] (int slot)
+        {
+            const auto& t = BassSynth::lfoTargets();
+            const int idx = juce::roundToInt (s.getRawParameterValue (BassSynth::lfoSlotTargetId (lfo, slot))->load());
+            if (idx > 0 && idx <= (int) t.size()) unmapLfo (lfo, t[(size_t) idx - 1].id);
+        };
+    }
     for (auto* list : { &synthItems, &fxItems })
         for (auto* c : *list)
             if (auto* k = dynamic_cast<ParamKnob*> (c); k != nullptr && BassSynth::lfoTargetIndex (k->getParamId()) > 0)
@@ -627,35 +633,37 @@ BassView::BassView (SliceLabProcessor& p)
     addChildComponent (mapOverlay);
     mapOverlay.onPick = [this] (const juce::String& id)
     {
-        if (slotFor (id) >= 0) status ("The LFO already moves that", false);
-        else mapToLfo (id);
-        setMapping (false);
+        const int lfo = mapOverlay.lfo;
+        if (slotFor (lfo, id) >= 0) status ("LFO " + juce::String (lfo + 1) + " already moves that", false);
+        else mapToLfo (lfo, id);
+        setMapping (-1);
     };
-    mapOverlay.onCancel = [this] { setMapping (false); };
+    mapOverlay.onCancel = [this] { setMapping (-1); };
 
     showFx (false);
 }
 
-int BassView::slotFor (const juce::String& paramId) const
+int BassView::slotFor (int lfo, const juce::String& paramId) const
 {
     const int idx = BassSynth::lfoTargetIndex (paramId);
-    if (idx <= 0) return -1;
+    if (idx <= 0 || lfo < 0 || lfo >= BassSynth::numLfos) return -1;
     for (int i = 0; i < BassSynth::lfoSlots; ++i)
-        if (juce::roundToInt (s.getRawParameterValue (BassSynth::lfoSlotTargetId (i))->load()) == idx) return i;
+        if (juce::roundToInt (s.getRawParameterValue (BassSynth::lfoSlotTargetId (lfo, i))->load()) == idx) return i;
     return -1;
 }
 
-bool BassView::mapToLfo (const juce::String& paramId)
+bool BassView::mapToLfo (int lfo, const juce::String& paramId)
 {
     const int idx = BassSynth::lfoTargetIndex (paramId);
-    if (idx <= 0) return false;
-    if (slotFor (paramId) >= 0) return true;
+    if (idx <= 0 || lfo < 0 || lfo >= BassSynth::numLfos) return false;
+    if (slotFor (lfo, paramId) >= 0) return true;
+    const juce::String name = "LFO " + juce::String (lfo + 1);
     int free = -1;
     for (int i = 0; i < BassSynth::lfoSlots && free < 0; ++i)
-        if (juce::roundToInt (s.getRawParameterValue (BassSynth::lfoSlotTargetId (i))->load()) == 0) free = i;
+        if (juce::roundToInt (s.getRawParameterValue (BassSynth::lfoSlotTargetId (lfo, i))->load()) == 0) free = i;
     if (free < 0)
     {
-        status ("The LFO already moves 4 things: remove one first", true);
+        status (name + " already moves 4 things: remove one first", true);
         return false;
     }
     const SliceLabProcessor::HistoryEdit history (proc);
@@ -665,92 +673,112 @@ bool BassView::mapToLfo (const juce::String& paramId)
         param->setValueNotifyingHost (param->convertTo0to1 (v));
         param->endChangeGesture();
     };
-    auto* amount = s.getParameter (BassSynth::lfoSlotAmountId (free));
+    auto* amount = s.getParameter (BassSynth::lfoSlotAmountId (lfo, free));
     set (amount, amount->convertFrom0to1 (amount->getDefaultValue()));
-    set (s.getParameter (BassSynth::lfoSlotTargetId (free)), (float) idx);
-    status ("The LFO now moves " + juce::String (BassSynth::lfoTargets()[(size_t) idx - 1].name));
-    lfoPanel.tick();
+    set (s.getParameter (BassSynth::lfoSlotTargetId (lfo, free)), (float) idx);
+    status (name + " now moves " + juce::String (BassSynth::lfoTargets()[(size_t) idx - 1].name));
+    lfoPanels[(size_t) lfo]->tick();
     return true;
 }
 
-void BassView::unmapLfo (const juce::String& paramId)
+void BassView::unmapLfo (int lfo, const juce::String& paramId)
 {
-    const int slot = slotFor (paramId);
+    const int slot = slotFor (lfo, paramId);
     if (slot < 0) return;
     const SliceLabProcessor::HistoryEdit history (proc);
-    auto* param = s.getParameter (BassSynth::lfoSlotTargetId (slot));
+    auto* param = s.getParameter (BassSynth::lfoSlotTargetId (lfo, slot));
     param->beginChangeGesture();
     param->setValueNotifyingHost (param->convertTo0to1 (0.0f));
     param->endChangeGesture();
-    status ("The LFO no longer moves " + juce::String (BassSynth::lfoTargets()[(size_t) BassSynth::lfoTargetIndex (paramId) - 1].name));
-    lfoPanel.tick();
+    status ("LFO " + juce::String (lfo + 1) + " no longer moves "
+            + juce::String (BassSynth::lfoTargets()[(size_t) BassSynth::lfoTargetIndex (paramId) - 1].name));
+    lfoPanels[(size_t) lfo]->tick();
 }
 
 void BassView::showLfoMenu (const juce::String& paramId, juce::Component& target)
 {
     juce::PopupMenu m;
-    const bool mapped = slotFor (paramId) >= 0;
-    m.addItem (1, "Map to LFO", ! mapped);
-    m.addItem (2, "Remove from LFO", mapped);
+    for (int lfo = 0; lfo < BassSynth::numLfos; ++lfo)
+    {
+        const bool mapped = slotFor (lfo, paramId) >= 0;
+        const juce::String name = "LFO " + juce::String (lfo + 1);
+        if (mapped) m.addItem (100 + lfo, "Remove from " + name);
+        else m.addItem (1 + lfo, "Map to " + name);
+    }
     juce::Component::SafePointer<BassView> safe (this);
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&target), [safe, paramId] (int r)
     {
-        if (safe == nullptr) return;
-        if (r == 1) safe->mapToLfo (paramId);
-        if (r == 2) safe->unmapLfo (paramId);
+        if (safe == nullptr || r <= 0) return;
+        if (r >= 100) safe->unmapLfo (r - 100, paramId);
+        else safe->mapToLfo (r - 1, paramId);
     });
 }
 
-void BassView::setMapping (bool on)
+void BassView::setMapping (int lfo)
 {
-    lfoPanel.mapButton.setToggleState (on, juce::dontSendNotification);
-    lfoPanel.repaint();
-    if (! on)
+    for (int i = 0; i < BassSynth::numLfos; ++i)
+    {
+        lfoPanels[(size_t) i]->mapButton.setToggleState (i == lfo, juce::dontSendNotification);
+        lfoPanels[(size_t) i]->repaint();
+    }
+    if (lfo < 0)
     {
         mapOverlay.setVisible (false);
         return;
     }
-    const bool was = isMapping();
+    const bool was = isMapping() && mapOverlay.lfo == lfo;
+    mapOverlay.lfo = lfo;
     mapOverlay.spots.clear();
     for (const auto& m : mappables)
         if (m.comp->isVisible())
-            mapOverlay.spots.push_back ({ m.comp->getBounds().expanded (3), m.paramId, slotFor (m.paramId) });
-    mapOverlay.passThrough = lfoPanel.getBounds();
+        {
+            juce::StringArray by;
+            for (int i = 0; i < BassSynth::numLfos; ++i)
+                if (slotFor (i, m.paramId) >= 0) by.add (juce::String (i + 1));
+            mapOverlay.spots.push_back ({ m.comp->getBounds().expanded (3), m.paramId, by.joinIntoString (" ") });
+        }
+    mapOverlay.passThrough = lfoColumn;
     mapOverlay.setBounds (getLocalBounds());
     mapOverlay.setVisible (true);
     mapOverlay.toFront (false);
     mapOverlay.grabKeyboardFocus();
-    if (! was) status ("Click the knob the LFO should move (Esc to stop)");
+    mapOverlay.repaint();
+    if (! was) status ("Click the knob LFO " + juce::String (lfo + 1) + " should move (Esc to stop)");
 }
 
 void BassView::updateModulation()
 {
     const auto& synth = proc.getBassSynth();
-    const float out = synth.getLfoOutput();
-    const float depth = s.getRawParameterValue ("bass_lfoDepth")->load() / 100.0f;
     const auto& targets = BassSynth::lfoTargets();
     std::array<float, 64> swing {}, offset {};
-    for (int i = 0; i < BassSynth::lfoSlots; ++i)
+    std::array<int, 64> by {};   // bit per LFO
+    for (int lfo = 0; lfo < BassSynth::numLfos; ++lfo)
     {
-        const int t = juce::roundToInt (s.getRawParameterValue (BassSynth::lfoSlotTargetId (i))->load()) - 1;
-        if (t < 0 || t >= (int) targets.size() || t >= (int) swing.size()) continue;
-        const float sw = BassSynth::lfoSwing (s.getRawParameterValue (BassSynth::lfoSlotAmountId (i))->load());
-        swing[(size_t) t] += std::abs (sw) * depth;
-        offset[(size_t) t] += sw * out;
+        const float out = synth.getLfoOutput (lfo);
+        const float depth = s.getRawParameterValue (BassSynth::lfoParamId (lfo, "Depth"))->load() / 100.0f;
+        for (int i = 0; i < BassSynth::lfoSlots; ++i)
+        {
+            const int t = juce::roundToInt (s.getRawParameterValue (BassSynth::lfoSlotTargetId (lfo, i))->load()) - 1;
+            if (t < 0 || t >= (int) targets.size() || t >= (int) swing.size()) continue;
+            const float sw = BassSynth::lfoSwing (s.getRawParameterValue (BassSynth::lfoSlotAmountId (lfo, i))->load());
+            swing[(size_t) t] += std::abs (sw) * depth;
+            offset[(size_t) t] += sw * out;
+            by[(size_t) t] |= 1 << lfo;
+        }
     }
     for (const auto& m : mappables)
     {
         if (! m.comp->isVisible()) continue;
         const int t = BassSynth::lfoTargetIndex (m.paramId) - 1;
-        const float sw = juce::jmax (swing[(size_t) t], 0.0f), off = offset[(size_t) t];
-        if (auto* k = dynamic_cast<ParamKnob*> (m.comp)) k->setModulation (sw, off);
-        else if (m.comp == &morph) morph.setModulation (sw, off);
+        const auto colour = by[(size_t) t] == 2 ? lfoColour (1) : by[(size_t) t] == 3 ? juce::Colours::white : lfoColour (0);
+        if (auto* k = dynamic_cast<ParamKnob*> (m.comp)) k->setModulation (swing[(size_t) t], offset[(size_t) t], colour);
+        else if (m.comp == &morph) morph.setModulation (swing[(size_t) t], offset[(size_t) t], colour);
     }
 }
 
 void BassView::showFx (bool fx)
 {
-    if (isMapping()) setMapping (false);
+    if (isMapping()) setMapping (-1);
     fxShown = fx;
     synthFx.setSelected (fx ? 1 : 0);
     for (auto* c : synthItems) c->setVisible (! fx);
@@ -774,7 +802,7 @@ void BassView::refresh()
 void BassView::tick()
 {
     if (! fxShown) display.tick();
-    lfoPanel.tick();
+    for (auto* panel : lfoPanels) panel->tick();
     updateModulation();
     const bool sync = s.getRawParameterValue ("bass_delaySync")->load() > 0.5f;
     if (sync != lastSync)
@@ -837,9 +865,15 @@ void BassView::resized()
         bankLabelArea = b.removeFromRight (90);
     }
 
-    // the LFO column, beside both views
-    lfoPanel.setBounds (r.removeFromRight (juce::jlimit (250, 300, r.getWidth() / 4)));
+    // the LFO column (LFO 1 above LFO 2), beside both views
+    lfoColumn = r.removeFromRight (juce::jlimit (250, 300, r.getWidth() / 4));
     r.removeFromRight (gap);
+    {
+        auto col = lfoColumn;
+        lfoPanel1.setBounds (col.removeFromTop ((col.getHeight() - gap) / 2));
+        col.removeFromTop (gap);
+        lfoPanel2.setBounds (col);
+    }
 
     if (! fxShown)
     {
@@ -916,7 +950,7 @@ void BassView::resized()
         layoutKnobs (addSection (r, "Hype"), { &hypeLow, &hypeHigh });
         placeOn (hypeOn2, r);
     }
-    if (isMapping()) setMapping (true);   // re-place the overlay's spots
+    if (isMapping()) setMapping (mapOverlay.lfo);   // re-place the overlay's spots
 }
 
 void BassView::paint (juce::Graphics& g)
@@ -947,17 +981,17 @@ void BassView::paint (juce::Graphics& g)
 }
 
 //==============================================================================
-LfoDisplay::LfoDisplay (SliceLabProcessor& p) : proc (p)
+LfoDisplay::LfoDisplay (SliceLabProcessor& p, int l) : proc (p), lfo (l)
 {
-    setTooltip ("Where the LFO is now. Click to pick its shape");
+    setTooltip ("Where the LFO is now. Click to pick its shape, or scroll to step through the shapes");
     setMouseCursor (juce::MouseCursor::PointingHandCursor);
 }
 
 void LfoDisplay::tick()
 {
     const auto& synth = proc.getBassSynth();
-    const float ph = synth.getLfoPhase(), out = synth.getLfoOutput();
-    const int shape = juce::roundToInt (proc.apvts.getRawParameterValue ("bass_lfoShape")->load());
+    const float ph = synth.getLfoPhase (lfo), out = synth.getLfoOutput (lfo);
+    const int shape = juce::roundToInt (proc.apvts.getRawParameterValue (BassSynth::lfoParamId (lfo, "Shape"))->load());
     if (std::abs (ph - lastPhase) > 0.002f || std::abs (out - lastOut) > 0.002f || shape != lastShape)
     {
         lastPhase = ph;
@@ -974,7 +1008,7 @@ void LfoDisplay::paint (juce::Graphics& g)
     g.fillRoundedRectangle (r, 4.0f);
     g.setColour (theme::divider);
     g.drawRoundedRectangle (r.reduced (0.5f), 4.0f, 1.0f);
-    const auto area = r.reduced (8.0f, 8.0f);
+    const auto area = r.reduced (8.0f, 6.0f);
     g.drawHorizontalLine ((int) area.getCentreY(), area.getX(), area.getRight());
 
     const int shape = lastShape < 0 ? 0 : lastShape;
@@ -987,7 +1021,7 @@ void LfoDisplay::paint (juce::Graphics& g)
         const float x = area.getX() + t * area.getWidth();
         if (i == 0) path.startNewSubPath (x, y); else path.lineTo (x, y);
     }
-    g.setColour (theme::lfo.withAlpha (0.8f));
+    g.setColour (lfoColour (lfo).withAlpha (0.8f));
     g.strokePath (path, juce::PathStrokeType (2.0f));
 
     // now: the dot sits at the phase, at the level actually sent (after depth and fade in)
@@ -996,56 +1030,76 @@ void LfoDisplay::paint (juce::Graphics& g)
     g.setColour (juce::Colours::white);
     g.fillEllipse (x - 4.0f, y - 4.0f, 8.0f, 8.0f);
 
-    g.setColour (theme::textDim);
-    g.setFont (theme::font (12.0f, true));
+    g.setColour (theme::textSoft);
+    g.setFont (theme::font (12.5f, true));
     g.drawText (BassSynth::lfoShapeNames()[shape].toUpperCase() + juce::String::fromUTF8 (" \xe2\x96\xbe"),
-                r.reduced (8.0f, 4.0f), juce::Justification::topRight);
+                r.reduced (8.0f, 3.0f), juce::Justification::topRight);
+}
+
+void LfoDisplay::setShape (int shape)
+{
+    auto* param = proc.apvts.getParameter (BassSynth::lfoParamId (lfo, "Shape"));
+    const SliceLabProcessor::HistoryEdit history (proc);
+    param->beginChangeGesture();
+    param->setValueNotifyingHost (param->convertTo0to1 ((float) shape));
+    param->endChangeGesture();
 }
 
 void LfoDisplay::mouseDown (const juce::MouseEvent&)
 {
     juce::PopupMenu m;
     const auto& names = BassSynth::lfoShapeNames();
-    const int current = juce::roundToInt (proc.apvts.getRawParameterValue ("bass_lfoShape")->load());
+    const int current = juce::roundToInt (proc.apvts.getRawParameterValue (BassSynth::lfoParamId (lfo, "Shape"))->load());
     for (int i = 0; i < names.size(); ++i) m.addItem (i + 1, names[i], true, i == current);
     juce::Component::SafePointer<LfoDisplay> safe (this);
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this), [safe] (int r)
     {
-        if (safe == nullptr || r <= 0) return;
-        auto* param = safe->proc.apvts.getParameter ("bass_lfoShape");
-        const SliceLabProcessor::HistoryEdit history (safe->proc);
-        param->beginChangeGesture();
-        param->setValueNotifyingHost (param->convertTo0to1 ((float) (r - 1)));
-        param->endChangeGesture();
+        if (safe != nullptr && r > 0) safe->setShape (r - 1);
     });
 }
 
-//==============================================================================
-LfoPanel::LfoPanel (SliceLabProcessor& p) : proc (p), s (p.apvts), display (p)
+void LfoDisplay::mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& w)
 {
-    for (auto* k : { &shape, &rate, &note, &depth, &phase, &fade }) k->arcColour = theme::lfo;
-    shape.valueText = [] (float v) { return BassSynth::lfoShapeNames()[juce::roundToInt (v)]; };
+    const float d = (std::abs (w.deltaY) > std::abs (w.deltaX) ? w.deltaY : -w.deltaX) * (w.isReversed ? -1.0f : 1.0f);
+    int step = 0;
+    if (! w.isSmooth) step = d > 0.0f ? -1 : d < 0.0f ? 1 : 0;
+    else
+    {
+        wheelAccum += d;
+        if (wheelAccum > 0.25f) { step = -1; wheelAccum = 0.0f; }
+        if (wheelAccum < -0.25f) { step = 1; wheelAccum = 0.0f; }
+    }
+    if (step == 0) return;
+    const int count = BassSynth::lfoShapeNames().size();
+    const int current = juce::roundToInt (proc.apvts.getRawParameterValue (BassSynth::lfoParamId (lfo, "Shape"))->load());
+    setShape ((current + step + count) % count);
+}
+
+//==============================================================================
+LfoPanel::LfoPanel (SliceLabProcessor& p, int l) : proc (p), s (p.apvts), lfo (l)
+{
+    for (auto* k : { &rate, &note, &depth, &phase, &fade }) k->arcColour = lfoColour (lfo);
     note.valueText = [] (float v) { return BassSynth::lfoNoteNames()[juce::roundToInt (v)]; };
-    shape.setTooltip ("LFO shape: Sine, Triangle, Saw up, Saw down, Square, Random (steps) or Wander (smooth random)");
+    fade.setLabel ("Fade");
     rate.setTooltip ("How fast the LFO cycles, in Hz");
     note.setTooltip ("How long one LFO cycle lasts, as a note length at the tempo");
-    depth.setTooltip ("Scales everything the LFO moves at once");
+    depth.setTooltip ("Scales everything this LFO moves at once");
     phase.setTooltip ("Where in its cycle the LFO starts");
     fade.setTooltip ("Fades the LFO in over this time after each new note");
     sync.setTooltip ("On: the rate is a note length at the tempo, locked to Live's beat while Live plays. Off: in Hz");
     retrig.setTooltip ("On: every new note restarts the LFO cycle. Off: it runs freely");
     mapButton.setClickingTogglesState (false);
     mapButton.getProperties().set ("redToggle", true);
-    mapButton.setTooltip ("Map the LFO: click this, then click any knob on the Bass page (Synth or FX). "
+    mapButton.setTooltip ("Map this LFO: click this, then click any knob on the Bass page (Synth or FX). "
                           "Esc or Map again to stop. Right-click a knob to map or unmap it too.");
 
-    for (auto* c : std::initializer_list<juce::Component*> { &display, &shape, &rate, &note, &depth, &phase, &fade, &sync, &retrig, &mapButton })
+    for (auto* c : std::initializer_list<juce::Component*> { &display, &rate, &note, &depth, &phase, &fade, &sync, &retrig, &mapButton })
         addAndMakeVisible (c);
 
     for (int i = 0; i < BassSynth::lfoSlots; ++i)
     {
-        amounts.push_back (std::make_unique<ParamKnob> (s, BassSynth::lfoSlotAmountId (i), "", ParamKnob::Style::slider));
-        amounts.back()->arcColour = theme::lfo;
+        amounts.push_back (std::make_unique<ParamKnob> (s, BassSynth::lfoSlotAmountId (lfo, i), "", ParamKnob::Style::slider));
+        amounts.back()->arcColour = lfoColour (lfo);
         amounts.back()->setTooltip ("How far the LFO moves this: right = with the LFO, left = against it. Double-click for 50%");
         addChildComponent (*amounts.back());
         auto& x = removeButtons[(size_t) i];
@@ -1061,7 +1115,7 @@ LfoPanel::LfoPanel (SliceLabProcessor& p) : proc (p), s (p.apvts), display (p)
 void LfoPanel::tick()
 {
     display.tick();
-    const bool syncOn = s.getRawParameterValue ("bass_lfoSync")->load() > 0.5f;
+    const bool syncOn = s.getRawParameterValue (id ("Sync"))->load() > 0.5f;
     if (syncOn != lastSync || firstTick)
     {
         lastSync = syncOn;
@@ -1073,7 +1127,7 @@ void LfoPanel::tick()
     const auto& targets = BassSynth::lfoTargets();
     for (int i = 0; i < BassSynth::lfoSlots; ++i)
     {
-        const int t = juce::roundToInt (s.getRawParameterValue (BassSynth::lfoSlotTargetId (i))->load());
+        const int t = juce::roundToInt (s.getRawParameterValue (BassSynth::lfoSlotTargetId (lfo, i))->load());
         if (t == shownTargets[(size_t) i]) continue;
         shownTargets[(size_t) i] = t;
         changed = true;
@@ -1088,66 +1142,64 @@ void LfoPanel::tick()
 void LfoPanel::resized()
 {
     auto r = getLocalBounds();
-    titleArea = r.removeFromTop (26).reduced (10, 0);
-    mapButton.setBounds (titleArea.getRight() - 64, 4, 64, 20);
-    r = r.reduced (10, 0).withTrimmedBottom (8);
+    auto header = r.removeFromTop (26).reduced (10, 0);
+    mapButton.setBounds (header.removeFromRight (54).withSizeKeepingCentre (54, 20));
+    header.removeFromRight (6);
+    retrig.setBounds (header.removeFromRight (60).withSizeKeepingCentre (60, 20));
+    header.removeFromRight (6);
+    sync.setBounds (header.removeFromRight (52).withSizeKeepingCentre (52, 20));
+    titleArea = header;
+    r = r.reduced (10, 0).withTrimmedBottom (6);
 
-    display.setBounds (r.removeFromTop (juce::jlimit (60, 96, r.getHeight() / 6)));
-    r.removeFromTop (6);
-    const int knobH = juce::jlimit (70, 100, r.getHeight() / 5);
-    auto layout = [] (juce::Rectangle<int> row, std::initializer_list<juce::Component*> items)
-    {
-        const int w = row.getWidth() / (int) items.size();
-        for (auto* c : items) c->setBounds (row.removeFromLeft (w).reduced (2, 0));
-    };
-    auto row1 = r.removeFromTop (knobH);
-    layout (row1, { &shape, &rate, &depth });
-    note.setBounds (rate.getBounds());
-    r.removeFromTop (4);
-    auto row2 = r.removeFromTop (knobH);
-    auto toggles = row2.removeFromRight (row2.getWidth() / 3).reduced (4, 0);
-    layout (row2, { &phase, &fade });
-    const int th = 22;
-    auto tcol = toggles.withSizeKeepingCentre (toggles.getWidth(), th * 2 + 8);
-    sync.setBounds (tcol.removeFromTop (th));
-    tcol.removeFromTop (8);
-    retrig.setBounds (tcol.removeFromTop (th));
-
-    r.removeFromTop (8);
-    targetsTitle = r.removeFromTop (22);
-    hintArea = r;
-    const int rowH = juce::jmin (46, r.getHeight() / BassSynth::lfoSlots);
+    // what it moves: up to 4 rows at the bottom
+    const int rowH = 30;
+    auto list = r.removeFromBottom (18 + rowH * BassSynth::lfoSlots);
+    r.removeFromBottom (4);
+    targetsTitle = list.removeFromTop (18);
+    hintArea = list;
     for (int i = 0; i < BassSynth::lfoSlots; ++i)
     {
         if (! amounts[(size_t) i]->isVisible()) continue;
-        auto row = r.removeFromTop (rowH);
-        removeButtons[(size_t) i].setBounds (row.removeFromRight (24).withSizeKeepingCentre (24, 22));
+        auto row = list.removeFromTop (rowH);
+        removeButtons[(size_t) i].setBounds (row.removeFromRight (22).withSizeKeepingCentre (22, 20));
         row.removeFromRight (6);
-        amounts[(size_t) i]->setBounds (row.reduced (0, 4));
+        amounts[(size_t) i]->setBounds (row.reduced (0, 1));
     }
+
+    // knobs under the screen
+    auto knobs = r.removeFromBottom (juce::jlimit (64, 92, r.getHeight() / 2));
+    r.removeFromBottom (4);
+    display.setBounds (r);
+    const int w = knobs.getWidth() / 4;
+    for (auto* c : std::initializer_list<juce::Component*> { &rate, &depth, &phase, &fade })
+        c->setBounds (knobs.removeFromLeft (w).reduced (1, 0));
+    note.setBounds (rate.getBounds());
 }
 
 void LfoPanel::paint (juce::Graphics& g)
 {
     const auto area = getLocalBounds().toFloat();
+    const bool mapping = mapButton.getToggleState();
     g.setColour (theme::header);
     g.fillRoundedRectangle (area, 5.0f);
-    g.setColour (mapButton.getToggleState() ? theme::lfo : theme::divider);
-    g.drawRoundedRectangle (area.reduced (0.5f), 5.0f, mapButton.getToggleState() ? 1.5f : 1.0f);
+    g.setColour (mapping ? lfoColour (lfo) : theme::divider);
+    g.drawRoundedRectangle (area.reduced (0.5f), 5.0f, mapping ? 1.5f : 1.0f);
+    g.setColour (lfoColour (lfo));
+    g.fillEllipse (titleArea.getX() + 0.0f, titleArea.getCentreY() - 4.0f, 8.0f, 8.0f);
     g.setColour (theme::textSoft);
     g.setFont (theme::font (14.0f, true));
-    g.drawText ("LFO", titleArea, juce::Justification::centredLeft);
+    g.drawText ("LFO " + juce::String (lfo + 1), titleArea.withTrimmedLeft (14), juce::Justification::centredLeft);
 
     g.setColour (theme::textDim);
-    g.setFont (theme::font (13.0f, true));
+    g.setFont (theme::font (12.5f, true));
     g.drawText ("MOVES", targetsTitle, juce::Justification::centredLeft);
     bool any = false;
     for (auto& a : amounts) any = any || a->isVisible();
     if (! any)
     {
-        g.setFont (theme::font (14.0f));
-        g.drawFittedText ("Nothing yet. Press Map, then click a knob to have the LFO move it (up to 4).",
-                          hintArea.withHeight (60), juce::Justification::topLeft, 3);
+        g.setFont (theme::font (13.5f));
+        g.drawFittedText ("Nothing yet. Press Map, then click a knob (up to 4).", hintArea.withHeight (40),
+                          juce::Justification::topLeft, 2);
     }
 }
 
@@ -1180,6 +1232,7 @@ bool LfoMapOverlay::keyPressed (const juce::KeyPress& k)
 
 void LfoMapOverlay::paint (juce::Graphics& g)
 {
+    const auto colour = lfoColour (lfo);
     juce::RectangleList<int> dim (getLocalBounds());
     dim.subtract (passThrough);
     for (auto& sp : spots) dim.subtract (sp.area);
@@ -1192,23 +1245,26 @@ void LfoMapOverlay::paint (juce::Graphics& g)
         const auto a = sp.area.toFloat().reduced (1.0f);
         if ((int) i == hover)
         {
-            g.setColour (theme::lfo.withAlpha (0.18f));
+            g.setColour (colour.withAlpha (0.18f));
             g.fillRoundedRectangle (a, 4.0f);
         }
-        g.setColour (theme::lfo.withAlpha (sp.slot >= 0 || (int) i == hover ? 1.0f : 0.6f));
+        g.setColour (colour.withAlpha (sp.lfos.isNotEmpty() || (int) i == hover ? 1.0f : 0.6f));
         g.drawRoundedRectangle (a, 4.0f, (int) i == hover ? 2.0f : 1.2f);
-        if (sp.slot >= 0)
+        if (sp.lfos.isNotEmpty())
         {
-            const auto badge = juce::Rectangle<float> (a.getRight() - 9.0f, a.getY() - 7.0f, 16.0f, 16.0f);
-            g.fillEllipse (badge);
+            // which LFOs already move it
+            const float w = sp.lfos.length() > 1 ? 30.0f : 16.0f;
+            const auto badge = juce::Rectangle<float> (a.getRight() - w + 7.0f, a.getY() - 7.0f, w, 16.0f);
+            g.setColour (sp.lfos == "2" ? lfoColour (1) : sp.lfos == "1" ? lfoColour (0) : juce::Colours::white);
+            g.fillRoundedRectangle (badge, 8.0f);
             g.setColour (theme::paleText);
             g.setFont (theme::font (11.0f, true));
-            g.drawText (juce::String (sp.slot + 1), badge, juce::Justification::centred);
+            g.drawText (sp.lfos, badge, juce::Justification::centred);
         }
     }
 
     auto banner = getLocalBounds().removeFromTop (26).withTrimmedRight (passThrough.getWidth() + 8).reduced (10, 2);
-    g.setColour (theme::lfo);
+    g.setColour (colour);
     g.setFont (theme::font (14.0f, true));
-    g.drawText ("MAPPING THE LFO: CLICK A KNOB (ESC TO STOP)", banner, juce::Justification::centredRight);
+    g.drawText ("MAPPING LFO " + juce::String (lfo + 1) + ": CLICK A KNOB (ESC TO STOP)", banner, juce::Justification::centredRight);
 }
