@@ -79,7 +79,7 @@ void DataField::paint (juce::Graphics& g)
     if (activeField == this && enabled)
     {
         g.setColour (theme::orange);
-        g.drawRoundedRectangle (r, 3.0f, 1.5f);
+        g.drawRoundedRectangle (r, theme::corner (3.0f), 1.5f);
     }
 
     auto inner = r.reduced (8.0f, 3.0f);
@@ -96,7 +96,7 @@ void DataField::paint (juce::Graphics& g)
         drawDropArrow (g, valueArea.removeFromRight (14.0f), enabled ? theme::textSoft : theme::textDim);
 
     g.setFont (theme::font (h));
-    g.setColour (enabled ? juce::Colours::white : theme::textDim);
+    g.setColour (enabled ? theme::bright : theme::textDim);
     g.drawFittedText (getText(), valueArea.toNearestInt(), juce::Justification::centredLeft, 1, 0.8f);
 
     if (! choices.isEmpty())
@@ -269,7 +269,7 @@ void SegmentedControl::paint (juce::Graphics& g)
         if (i == selected)
         {
             g.setColour (theme::pale);
-            g.fillRoundedRectangle (cell.reduced (1.0f, 2.0f), 3.0f);
+            g.fillRoundedRectangle (cell.reduced (1.0f, 2.0f), theme::corner (3.0f));
             g.setColour (theme::paleText);
         }
         else
@@ -303,7 +303,7 @@ void ModeTab::paintButton (juce::Graphics& g, bool highlighted, bool)
         g.fillRect (r.getX() + 4, r.getY(), r.getWidth() - 8, 3);
     }
     g.setFont (theme::font (17.0f, true));
-    g.setColour (on ? juce::Colours::white : highlighted ? theme::text : theme::textSoft);
+    g.setColour (on ? theme::bright : highlighted ? theme::text : theme::textSoft);
     g.drawText (getButtonText().toUpperCase(), r.withTrimmedTop (3), juce::Justification::centred);
 }
 
@@ -319,7 +319,7 @@ void SampleBox::paint (juce::Graphics& g)
     const auto r = getLocalBounds().toFloat().reduced (1.0f);
     if (isMouseOver()) { g.setColour (theme::red.withAlpha (0.08f)); g.fillRect (r); }
     g.setColour (theme::red);
-    g.drawRoundedRectangle (r, 2.0f, 1.5f);
+    g.drawRoundedRectangle (r, theme::corner (2.0f), 1.5f);
 
     auto inner = r.reduced (9.0f, 3.0f);
     g.setFont (theme::font (11.5f));
@@ -328,7 +328,7 @@ void SampleBox::paint (juce::Graphics& g)
 
     drawDropArrow (g, inner.removeFromRight (14.0f), theme::text);
     g.setFont (theme::font (juce::jmin (21.0f, inner.getHeight())));
-    g.setColour (name.isEmpty() ? theme::textDim : juce::Colours::white);
+    g.setColour (name.isEmpty() ? theme::textDim : theme::bright);
     g.drawText (name.isEmpty() ? placeholder : name,
                 inner, juce::Justification::centredLeft, true);
 }
@@ -409,7 +409,7 @@ void Dial::paint (juce::Graphics& g)
     g.drawEllipse (c.x - rKnob, c.y - rKnob, rKnob * 2, rKnob * 2, 1.0f);
 
     const float pr = rKnob - 3.0f;
-    g.setColour (on ? juce::Colours::white : theme::textDim);
+    g.setColour (on ? theme::bright : theme::textDim);
     g.drawLine (c.x, c.y, c.x + pr * std::sin (angle), c.y - pr * std::cos (angle), 3.0f);
 }
 

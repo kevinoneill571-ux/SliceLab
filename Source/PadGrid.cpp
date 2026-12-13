@@ -111,9 +111,54 @@ void PadGrid::releaseHeld()
 void PadGrid::resized()
 {
     auto r = getLocalBounds().reduced (12, 10);
-    bankArea = r.removeFromLeft (92);
-    legendArea = r.removeFromRight (180);
-    r.reduce (16, 0);
+    tall = getHeight() > getWidth();
+    const int keysH = 18 + 46 + 6 + 54 + 22;   // the last line names the track on the Tracks page
+
+    if (tall)
+    {
+        // banks on top: title, two rows of four, then the key to the bank lights in one row
+        bankArea = r.removeFromTop (20 + 2 * 26 + 6 + 12 + 20);
+        r.removeFromTop (12);
+
+        // under the pads: the PAD LIGHTS key and PADS CUT on the left, the keyboard on the right
+        legendArea = r.removeFromBottom (juce::jmax (20 + 3 * 22 + 10 + 46, keysH));
+        r.removeFromBottom (12);
+        auto left = legendArea.withWidth ((legendArea.getWidth() - 21) / 2);
+        auto right = legendArea.withLeft (left.getRight() + 21);
+        lightsArea = left.withHeight (20 + 3 * 22);
+        padsCut.setBounds (left.withTrimmedTop (20 + 3 * 22 + 10).withHeight (46));
+        const float divX = (float) left.getRight() + 10.5f;
+        legendDivider = { divX, (float) legendArea.getY(), divX, (float) legendArea.getBottom() };
+        keysTitleArea = right.removeFromTop (18);
+        auto row = right.removeFromTop (46);
+        learn.setBounds (row.removeFromRight (66).reduced (0, 6));
+        row.removeFromRight (6);
+        lowKey.setBounds (row);
+        right.removeFromTop (6);
+        keyboardHintArea = right;
+    }
+    else
+    {
+        bankArea = r.removeFromLeft (92);
+        legendArea = r.removeFromRight (180);
+        r.reduce (16, 0);
+
+        // legend: PAD LIGHTS (20 + 3 x 22), divider, KEYBOARD title, LOW KEY + LEARN, hints
+        lightsArea = legendArea.withHeight (20 + 3 * 22);
+        auto lg = legendArea.withTrimmedTop (20 + 3 * 22 + 6);
+        legendDivider = { (float) lg.getX(), (float) lg.getY(), (float) lg.getRight(), (float) lg.getY() };
+        lg.removeFromTop (8);
+        keysTitleArea = lg.removeFromTop (18);
+        auto row = lg.removeFromTop (46);
+        learn.setBounds (row.removeFromRight (66).reduced (0, 6));
+        row.removeFromRight (6);
+        lowKey.setBounds (row);
+        lg.removeFromTop (6);
+        keyboardHintArea = lg;
+
+        // PADS CUT under the bank key (title 20, four rows of banks, 12, three key rows of 20)
+        padsCut.setBounds (bankArea.getX(), bankArea.getY() + 20 + 4 * 32 + 12 + 3 * 20 + 14, bankArea.getWidth(), 46);
+    }
 
     // square pads with a label under each, as large as fits
     cell = juce::jmin ((r.getWidth() - 3 * gapX) / 4, (r.getHeight() - 4 * labelH - 3 * gapY) / 4);
@@ -121,26 +166,14 @@ void PadGrid::resized()
     const int gridW = 4 * cell + 3 * gapX;
     const int gridH = 4 * (cell + labelH) + 3 * gapY;
     gridArea = r.withSizeKeepingCentre (gridW, gridH);
-
-    // legend: PAD LIGHTS (20 + 3 x 22), divider, KEYBOARD title, LOW KEY + LEARN, hints
-    auto lg = legendArea.withTrimmedTop (20 + 3 * 22 + 14);
-    lg.removeFromTop (18);
-    auto row = lg.removeFromTop (46);
-    learn.setBounds (row.removeFromRight (66).reduced (0, 6));
-    row.removeFromRight (6);
-    lowKey.setBounds (row);
-    lg.removeFromTop (6);
-    keyboardHintArea = lg;
-
-    // PADS CUT under the bank key (title 20, four rows of banks, 12, three key rows of 20)
-    padsCut.setBounds (bankArea.getX(), bankArea.getY() + 20 + 4 * 32 + 12 + 3 * 20 + 14, bankArea.getWidth(), 46);
 }
 
 juce::Rectangle<int> PadGrid::bankBounds (int bank) const
 {
     const auto banks = bankArea.withTrimmedTop (20);
-    const int bw = (banks.getWidth() - 6) / 2, bh = 26;
-    return { banks.getX() + (bank % 2) * (bw + 6), banks.getY() + (bank / 2) * (bh + 6), bw, bh };
+    const int cols = tall ? 4 : 2;
+    const int bw = (banks.getWidth() - 6 * (cols - 1)) / cols, bh = 26;
+    return { banks.getX() + (bank % cols) * (bw + 6), banks.getY() + (bank / cols) * (bh + 6), bw, bh };
 }
 
 juce::Rectangle<int> PadGrid::padBounds (int pad) const
@@ -189,43 +222,47 @@ void PadGrid::paintBanks (juce::Graphics& g)
         {
             fill = fill.interpolatedWith (theme::bankHit, hit);
             edge = edge.interpolatedWith (theme::bankHit, hit);
-            text = text.interpolatedWith (juce::Colours::white, hit);
+            text = text.interpolatedWith (theme::bright, hit);
         }
 
         g.setColour (fill);
-        g.fillRoundedRectangle (r, 3.0f);
+        g.fillRoundedRectangle (r, theme::corner (3.0f));
         g.setColour (edge);
-        g.drawRoundedRectangle (r, 3.0f, showing || hit > 0.0f ? 1.6f : 1.0f);
+        g.drawRoundedRectangle (r, theme::corner (3.0f), showing || hit > 0.0f ? 1.6f : 1.0f);
         g.setColour (text);
         g.setFont (theme::font (15.0f, true));
         g.drawText (juce::String::charToString ((juce::juce_wchar) ('A' + b)), r, juce::Justification::centred);
 
         if (bankHasSamples (b))
         {
-            g.setColour (juce::Colours::white);
+            g.setColour (theme::bright);
             g.fillEllipse (r.getRight() - 9.0f, r.getY() + 3.0f, 6.0f, 6.0f);
         }
     }
 
     // key to the bank lights
     auto key = bankArea.withTrimmedTop (bankBounds (numBanks - 1).getBottom() - bankArea.getY() + 12);
+    int keyCol = 0;
     g.setFont (theme::font (13.0f));
     auto keyRow = [&] (const char* txt, auto drawMark)
     {
-        auto row = key.removeFromTop (20);
+        // one row across when tall, otherwise one under another
+        juce::Rectangle<int> row;
+        if (tall) { const int w3 = key.getWidth() / 3; row = { key.getX() + keyCol++ * w3, key.getY(), w3, 20 }; }
+        else      row = key.removeFromTop (20);
         drawMark (row.removeFromLeft (14).toFloat().withSizeKeepingCentre (10.0f, 10.0f));
         row.removeFromLeft (6);
         g.setColour (theme::textSoft);
         g.drawText (txt, row, juce::Justification::centredLeft);
     };
-    keyRow ("Showing", [&] (juce::Rectangle<float> m) { g.setColour (theme::bankShow); g.drawRoundedRectangle (m, 2.0f, 1.6f); });
-    keyRow ("Key played it", [&] (juce::Rectangle<float> m) { g.setColour (theme::bankHit); g.fillRoundedRectangle (m, 2.0f); });
-    keyRow ("Has samples", [&] (juce::Rectangle<float> m) { g.setColour (juce::Colours::white); g.fillEllipse (m.withSizeKeepingCentre (6.0f, 6.0f)); });
+    keyRow ("Showing", [&] (juce::Rectangle<float> m) { g.setColour (theme::bankShow); g.drawRoundedRectangle (m, theme::corner (2.0f), 1.6f); });
+    keyRow ("Key played it", [&] (juce::Rectangle<float> m) { g.setColour (theme::bankHit); g.fillRoundedRectangle (m, theme::corner (2.0f)); });
+    keyRow ("Has samples", [&] (juce::Rectangle<float> m) { g.setColour (theme::bright); g.fillEllipse (m.withSizeKeepingCentre (6.0f, 6.0f)); });
 }
 
 void PadGrid::paintLegend (juce::Graphics& g)
 {
-    auto lg = legendArea;
+    auto lg = lightsArea;
     g.setFont (theme::font (12.0f));
     g.setColour (theme::textDim);
     g.drawText ("PAD LIGHTS", lg.removeFromTop (20), juce::Justification::centredLeft);
@@ -237,19 +274,17 @@ void PadGrid::paintLegend (juce::Graphics& g)
     {
         auto row = lg.removeFromTop (22);
         g.setColour (col);
-        g.drawRoundedRectangle (row.removeFromLeft (14).withSizeKeepingCentre (12, 12).toFloat(), 3.0f, 2.0f);
+        g.drawRoundedRectangle (row.removeFromLeft (14).withSizeKeepingCentre (12, 12).toFloat(), theme::corner (3.0f), 2.0f);
         row.removeFromLeft (8);
         g.setColour (theme::textSoft);
         g.drawText (txt, row, juce::Justification::centredLeft);
     }
 
-    lg.removeFromTop (6);
     g.setColour (theme::divider);
-    g.drawHorizontalLine (lg.getY(), (float) lg.getX(), (float) lg.getRight());
-    lg.removeFromTop (8);
+    g.drawLine (legendDivider, 1.0f);
     g.setFont (theme::font (12.0f));
     g.setColour (theme::textDim);
-    g.drawText ("KEYBOARD", lg.removeFromTop (18), juce::Justification::centredLeft);
+    g.drawText ("KEYBOARD", keysTitleArea, juce::Justification::centredLeft);
 
     auto hint = keyboardHintArea;
     g.setFont (theme::font (13.0f));
@@ -298,13 +333,13 @@ void PadGrid::paint (juce::Graphics& g)
             for (int k = 4; k >= 1; --k)
             {
                 g.setColour (led.withAlpha (0.07f * (5 - k) * (0.6f + 0.4f * f)));
-                g.drawRoundedRectangle (r.expanded ((float) k), 7.0f + (float) k, 2.0f);
+                g.drawRoundedRectangle (r.expanded ((float) k), theme::corner (7.0f + (float) k), 2.0f);
             }
 
         g.setColour (theme::padBody);
-        g.fillRoundedRectangle (r, 6.0f);
+        g.fillRoundedRectangle (r, theme::corner (6.0f));
         g.setColour (exists || isSel ? led : led.withMultipliedAlpha (0.75f));
-        g.drawRoundedRectangle (r.reduced (1.0f), 6.0f, exists ? 2.2f : 1.6f);
+        g.drawRoundedRectangle (r.reduced (1.0f), theme::corner (6.0f), exists ? 2.2f : 1.6f);
 
         const auto inner = r.reduced (8.0f, 6.0f);
         const int note = proc.getRootNote() + index;

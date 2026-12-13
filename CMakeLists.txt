@@ -84,6 +84,7 @@ set(SLICELAB_ALL_SOURCES
     Source/WaveformView.cpp
     Source/PadGrid.cpp
     Source/Widgets.cpp
+    Source/Skins.cpp
     Source/Panels.cpp
     Source/TrackView.cpp
     Source/TuneStrip.cpp

@@ -96,7 +96,7 @@ void ExportPanel::GridRow::paint (juce::Graphics& g)
     g.drawText (barsText (barsRange.getLength()), right.removeFromRight (76), juce::Justification::centredRight);
     auto lane = r.reduced (8, 10).toFloat();
     g.setColour (theme::control);
-    g.fillRoundedRectangle (lane, 2.0f);
+    g.fillRoundedRectangle (lane, theme::corner (2.0f));
     const auto& song = owner.proc.getSequencer().song;
     if (row >= (int) song.rows.size() || barsRange.isEmpty()) return;
     const float barW = lane.getWidth() / (float) barsRange.getLength();
@@ -107,7 +107,7 @@ void ExportPanel::GridRow::paint (juce::Graphics& g)
         const auto rect = juce::Rectangle<float> (lane.getX() + (float) (a - barsRange.getStart()) * barW, lane.getY(),
                                                   (float) (e - a) * barW, lane.getHeight()).reduced (0.5f, 0.0f);
         g.setColour (colour.withAlpha (on ? 0.85f : 0.3f));
-        g.fillRoundedRectangle (rect, 2.0f);
+        g.fillRoundedRectangle (rect, theme::corner (2.0f));
     }
 }
 
@@ -142,9 +142,9 @@ void ExportPanel::DragFiles::paint (juce::Graphics& g)
     const bool on = ! paths.isEmpty();
     auto r = getLocalBounds().toFloat().reduced (0.5f);
     g.setColour (theme::control);
-    g.fillRoundedRectangle (r, 5.0f);
+    g.fillRoundedRectangle (r, theme::corner (5.0f));
     g.setColour (on ? theme::marker : theme::outline);
-    g.drawRoundedRectangle (r, 5.0f, 1.0f);
+    g.drawRoundedRectangle (r, theme::corner (5.0f), 1.0f);
     g.setColour (on ? theme::text : theme::textDim);
     g.setFont (theme::font (15.0f, true));
     g.drawText (juce::String::fromUTF8 ("\xe2\xa0\xbf  ") + (on ? "Drag " + juce::String (paths.size()) + (paths.size() == 1 ? " file" : " files") + " into Live"
@@ -594,14 +594,14 @@ void ExportPanel::paint (juce::Graphics& g)
 {
     g.fillAll (juce::Colours::black.withAlpha (0.6f));
     g.setColour (theme::screen);
-    g.fillRoundedRectangle (box.toFloat(), 8.0f);
+    g.fillRoundedRectangle (box.toFloat(), theme::corner (8.0f));
     g.setColour (theme::header);
-    g.fillRoundedRectangle (titleArea.toFloat(), 8.0f);
+    g.fillRoundedRectangle (titleArea.toFloat(), theme::corner (8.0f));
     g.fillRect (titleArea.withTrimmedTop (titleArea.getHeight() / 2));
     g.setColour (theme::bar);
     g.fillRect (bottomArea);
     g.setColour (theme::outline);
-    g.drawRoundedRectangle (box.toFloat().reduced (0.5f), 8.0f, 1.0f);
+    g.drawRoundedRectangle (box.toFloat().reduced (0.5f), theme::corner (8.0f), 1.0f);
 
     g.setColour (theme::text);
     g.setFont (theme::font (20.0f, true));

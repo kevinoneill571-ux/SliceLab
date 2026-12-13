@@ -150,6 +150,7 @@ public:
         mark). Double-click still goes back to the home value. */
     void setSweepFromMinimum (bool b) { sweepFromMinimum = b; repaint(); }
     void setArcColour (juce::Colour c) { arcColour = c; repaint(); }
+    void lookAndFeelChanged() override { arcColour = theme::remap (arcColour); }
 
 private:
     double snap (double v) const;

@@ -542,21 +542,21 @@ void StepCells::paint (juce::Graphics& g)
             const bool inPat = step < patLen;
             const int c = pat.cutoff[(size_t) step];
             g.setColour (inPat ? ((i / 4) % 2 == 0 ? theme::control : theme::control.brighter (0.08f)) : theme::bar);
-            g.fillRoundedRectangle (r, 3.0f);
+            g.fillRoundedRectangle (r, theme::corner (3.0f));
             if (inPat && c >= 0)
             {
                 g.setColour (theme::orange.withAlpha (0.85f));
-                g.fillRoundedRectangle (r.reduced (3.0f).withTrimmedTop ((r.getHeight() - 6.0f) * (1.0f - (float) c / 255.0f)), 2.0f);
-                g.setColour (juce::Colours::white);
+                g.fillRoundedRectangle (r.reduced (3.0f).withTrimmedTop ((r.getHeight() - 6.0f) * (1.0f - (float) c / 255.0f)), theme::corner (2.0f));
+                g.setColour (theme::bright);
                 g.setFont (theme::font (juce::jmin (13.0f, r.getHeight() * 0.3f), true));
                 g.drawText (juce::String (c), r.reduced (2.0f), juce::Justification::centredTop, false);
             }
             g.setColour (theme::outline.withAlpha (inPat ? 1.0f : 0.4f));
-            g.drawRoundedRectangle (r.reduced (0.5f), 3.0f, 1.0f);
+            g.drawRoundedRectangle (r.reduced (0.5f), theme::corner (3.0f), 1.0f);
             if (playStep >= 0 && step == playStep % patLen && inPat)
             {
-                g.setColour (juce::Colours::white);
-                g.drawRoundedRectangle (r.reduced (1.0f), 3.0f, 2.0f);
+                g.setColour (theme::bright);
+                g.drawRoundedRectangle (r.reduced (1.0f), theme::corner (3.0f), 2.0f);
             }
             if (showNumbers && ! stacked)
             {
@@ -576,20 +576,20 @@ void StepCells::paint (juce::Graphics& g)
                     break;
                 }
         g.setColour (fill);
-        g.fillRoundedRectangle (r, 3.0f);
+        g.fillRoundedRectangle (r, theme::corner (3.0f));
         g.setColour (theme::outline.withAlpha (inLane ? 1.0f : 0.4f));
-        g.drawRoundedRectangle (r.reduced (0.5f), 3.0f, 1.0f);
+        g.drawRoundedRectangle (r.reduced (0.5f), theme::corner (3.0f), 1.0f);
 
         // accented hits get an orange bar (in Accent mode, every accented step shows it)
         if (inLane && ! isAccentLane && accented && (st.on || m == EditMode::accent))
         {
             g.setColour (st.on ? theme::orange : theme::orange.withAlpha (0.6f));
-            g.fillRoundedRectangle (r.reduced (4.0f, 0.0f).withHeight (4.0f).translated (0.0f, 4.0f), 2.0f);
+            g.fillRoundedRectangle (r.reduced (4.0f, 0.0f).withHeight (4.0f).translated (0.0f, 4.0f), theme::corner (2.0f));
         }
 
         if (inLane && st.on)
         {
-            g.setColour (juce::Colours::white);
+            g.setColour (theme::bright);
             g.setFont (theme::font (juce::jmin (13.0f, r.getHeight() * 0.38f), true));
             juce::String tags;
             if (isBass)
@@ -614,13 +614,13 @@ void StepCells::paint (juce::Graphics& g)
 
         if (step == playing && inLane)
         {
-            g.setColour (juce::Colours::white);
-            g.drawRoundedRectangle (r.reduced (1.0f), 3.0f, 2.0f);
+            g.setColour (theme::bright);
+            g.drawRoundedRectangle (r.reduced (1.0f), theme::corner (3.0f), 2.0f);
         }
         if (bassPage && step == selectedStep && inLane && st.on)
         {
             g.setColour (theme::orange);
-            g.drawRoundedRectangle (r.reduced (1.0f), 3.0f, 2.0f);
+            g.drawRoundedRectangle (r.reduced (1.0f), theme::corner (3.0f), 2.0f);
         }
 
         cornerNumber (inLane && (st.on || step == playing));
@@ -974,9 +974,9 @@ void BassSteps::resized()
 void BassSteps::paint (juce::Graphics& g)
 {
     g.setColour (theme::header);
-    g.fillRoundedRectangle (getLocalBounds().toFloat(), 5.0f);
+    g.fillRoundedRectangle (getLocalBounds().toFloat(), theme::corner (5.0f));
     g.setColour (theme::divider);
-    g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), 5.0f, 1.0f);
+    g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), theme::corner (5.0f), 1.0f);
 
     const auto& sq = proc.getSequencer();
     const auto parts = seq::partsOf (sq.pattern());
@@ -1379,9 +1379,9 @@ void DrumView::paint (juce::Graphics& g)
     for (const auto& sec : sections)
     {
         g.setColour (theme::header);
-        g.fillRoundedRectangle (sec.area.toFloat(), 5.0f);
+        g.fillRoundedRectangle (sec.area.toFloat(), theme::corner (5.0f));
         g.setColour (theme::divider);
-        g.drawRoundedRectangle (sec.area.toFloat().reduced (0.5f), 5.0f, 1.0f);
+        g.drawRoundedRectangle (sec.area.toFloat().reduced (0.5f), theme::corner (5.0f), 1.0f);
         g.setColour (theme::textSoft);
         g.setFont (theme::font (14.0f, true));
         g.drawText (sec.title.toUpperCase(), sec.area.reduced (10, 0).withHeight (26), juce::Justification::centredLeft);
@@ -1685,7 +1685,7 @@ void SequencerView::resized()
 void SequencerView::paint (juce::Graphics& g)
 {
     g.setColour (theme::bar);
-    g.fillRoundedRectangle (bottomArea.toFloat(), 5.0f);
+    g.fillRoundedRectangle (bottomArea.toFloat(), theme::corner (5.0f));
 
     // step numbers above the grid, lined up with the cells
     if (! rows.empty())

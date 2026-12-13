@@ -65,6 +65,12 @@ private:
     juce::TextButton learn { "Learn" };
 
     juce::Rectangle<int> bankArea, gridArea, legendArea, keyboardHintArea;
+    // the PAD LIGHTS key, the KEYBOARD title, and the line between them
+    juce::Rectangle<int> lightsArea, keysTitleArea;
+    juce::Line<float> legendDivider;
+    /** Tall: banks above the pads and the keys below (the pads in a column at the right of the
+        window). Otherwise banks on the left and the keys on the right. */
+    bool tall = false;
     int cell = 60, gapX = 16, gapY = 4, labelH = 17;
     std::array<uint32_t, SliceLabProcessor::kMaxSlices> lastCounts {};
     std::array<float, 16> flash {};

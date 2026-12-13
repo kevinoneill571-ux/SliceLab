@@ -97,6 +97,7 @@ private:
     bool releaseTypingPads (bool force);
 
     SliceLabProcessor& proc;
+    theme::StartWithSavedSkin startSkin;   // before anything takes up a colour
     theme::LookAndFeel lnf;
     juce::TooltipWindow tooltips { this, 700 };
 
@@ -118,6 +119,7 @@ private:
     void showQuantizeMenu();
     void refreshTempoField();
     juce::Label toolbarTarget;
+    theme::SkinPicker skinPicker;
     DataField master { "Master" };
     DataField tempo { "Tempo" };   // standalone app only: there's no Live to give the tempo
     juce::TextButton exportButton { "Export" };

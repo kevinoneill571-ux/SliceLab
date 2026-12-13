@@ -6093,6 +6093,30 @@ int main()
         CHECK (slices.getValue() == 2, "the count stops at 2");
     }
 
+    {
+        std::cout << "\nSkins\n";
+        const auto studioRed = theme::red;
+        CHECK (theme::skins().size() == 7 && theme::skins()[0].name == "Studio Dark", "seven skins, Studio Dark first");
+        bool allDistinct = true;
+        for (int i = 0; i < (int) theme::skins().size(); ++i)
+        {
+            theme::applySkin (i);
+            std::set<juce::uint32> seen;
+            int n = 0;
+            #define SLICELAB_TEST_COLOUR(name, argb) seen.insert (theme::name.getARGB()); ++n;
+            SLICELAB_THEME_COLOURS (SLICELAB_TEST_COLOUR)
+            #undef SLICELAB_TEST_COLOUR
+            allDistinct = allDistinct && (int) seen.size() == n;
+        }
+        CHECK (allDistinct, "no two colours of a skin are equal, so a skin change can always map one to the next");
+        theme::applySkin (0);
+        CHECK (theme::red == studioRed && theme::corners == 1.0f && theme::fontName == "Avenir Next Condensed",
+               "Studio Dark is the look SliceLab had before skins");
+        theme::applySkin (2);
+        CHECK (theme::corners == 0.0f && theme::fontName == "Menlo", "Phosphor is square and monospaced");
+        theme::applySkin (0);
+    }
+
     std::cout << (failures == 0 ? "\nALL PASSED\n" : "\nFAILURES: " + std::to_string (failures) + "\n");
     return failures == 0 ? 0 : 1;
 }

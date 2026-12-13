@@ -142,7 +142,7 @@ void TrackWaveView::paint (juce::Graphics& g)
     }
 
     // playheads of this track's voices
-    g.setColour (juce::Colours::white);
+    g.setColour (theme::bright);
     for (size_t v = 0; v < proc.voicePlayheads.size(); ++v)
     {
         if (proc.voiceSources[v].load (std::memory_order_relaxed) != proc.currentTrack) continue;
