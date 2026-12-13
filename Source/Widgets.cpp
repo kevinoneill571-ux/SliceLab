@@ -161,6 +161,11 @@ void DataField::mouseDoubleClick (const juce::MouseEvent&)
 void DataField::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
     if (! isEnabled()) return;
+    if (wheelNeedsClick && activeField != this)
+    {
+        Component::mouseWheelMove (e, w);   // not selected yet: let the page scroll
+        return;
+    }
     makeActive();
 
     double step = wheelStep;
@@ -172,10 +177,20 @@ void DataField::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWhee
     }
     if (e.mods.isShiftDown() && interval > 0.0) step = interval;
 
-    wheelAccum += (std::abs (w.deltaY) > std::abs (w.deltaX) ? w.deltaY : -w.deltaX) * (w.isReversed ? -1.0f : 1.0f);
+    const float delta = (std::abs (w.deltaY) > std::abs (w.deltaX) ? w.deltaY : -w.deltaX) * (w.isReversed ? -1.0f : 1.0f);
     int ticks = 0;
-    while (wheelAccum >= 0.12)  { ++ticks; wheelAccum -= 0.12; }
-    while (wheelAccum <= -0.12) { --ticks; wheelAccum += 0.12; }
+    if (! w.isSmooth)
+    {
+        // a mouse wheel: one notch is one step, however small the reported delta
+        ticks = delta > 0.0f ? 1 : delta < 0.0f ? -1 : 0;
+        wheelAccum = 0.0;
+    }
+    else
+    {
+        wheelAccum += delta;
+        while (wheelAccum >= 0.12)  { ++ticks; wheelAccum -= 0.12; }
+        while (wheelAccum <= -0.12) { --ticks; wheelAccum += 0.12; }
+    }
     if (ticks != 0) setValue (value + ticks * step, true);
 }
 
@@ -430,9 +445,19 @@ void Dial::mouseDoubleClick (const juce::MouseEvent&)
 void Dial::mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& w)
 {
     if (! isEnabled()) return;
-    wheelAccum += (std::abs (w.deltaY) > std::abs (w.deltaX) ? w.deltaY : -w.deltaX) * (w.isReversed ? -1.0f : 1.0f);
+    const float delta = (std::abs (w.deltaY) > std::abs (w.deltaX) ? w.deltaY : -w.deltaX) * (w.isReversed ? -1.0f : 1.0f);
     int ticks = 0;
-    while (wheelAccum >= 0.12)  { ++ticks; wheelAccum -= 0.12; }
-    while (wheelAccum <= -0.12) { --ticks; wheelAccum += 0.12; }
+    if (! w.isSmooth)
+    {
+        // a mouse wheel: one notch is one step, however small the reported delta
+        ticks = delta > 0.0f ? 1 : delta < 0.0f ? -1 : 0;
+        wheelAccum = 0.0;
+    }
+    else
+    {
+        wheelAccum += delta;
+        while (wheelAccum >= 0.12)  { ++ticks; wheelAccum -= 0.12; }
+        while (wheelAccum <= -0.12) { --ticks; wheelAccum += 0.12; }
+    }
     if (ticks != 0) setValue (juce::jlimit (minValue, maxValue, value + ticks * step), true);
 }

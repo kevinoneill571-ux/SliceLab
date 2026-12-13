@@ -26,6 +26,10 @@ public:
     void setDragScale (double unitsPerPixel) { dragScale = unitsPerPixel; }
     /** Units per scroll step (0 = automatic). */
     void setWheelStep (double units) { wheelStep = units; }
+    /** When true the wheel only changes the value after the field has been clicked
+        (selected); before that, scrolling passes through to the page. */
+    void setWheelNeedsClick (bool b) { wheelNeedsClick = b; }
+    bool isActive() const noexcept { return activeField == this; }
 
     std::function<juce::String (double)> textFromValue;
     std::function<double (const juce::String&)> valueFromText;
@@ -53,7 +57,7 @@ private:
     juce::StringArray choices;
     double value = 0.0, minValue = 0.0, maxValue = 1.0, interval = 0.0;
     double dragScale = 0.0, wheelStep = 0.0, dragStartValue = 0.0, wheelAccum = 0.0;
-    bool dragging = false, moved = false;
+    bool dragging = false, moved = false, wheelNeedsClick = false;
     std::unique_ptr<juce::TextEditor> editor;
 };
 

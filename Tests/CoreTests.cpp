@@ -5299,6 +5299,44 @@ int main()
         }
     }
 
+    {
+        std::cout << "\nNumber of Slices field\n";
+        juce::Component page;
+        DataField other ("Other"), slices ("Number of Slices");
+        slices.setRange (2, 128, 1);
+        slices.setWheelStep (1.0);
+        slices.setWheelNeedsClick (true);
+        slices.setValue (16);
+        page.setBounds (0, 0, 400, 60);
+        other.setBounds (0, 0, 190, 60);
+        slices.setBounds (200, 0, 190, 60);
+        page.addAndMakeVisible (other);
+        page.addAndMakeVisible (slices);
+
+        const auto event = [&] (juce::Component& c)
+        {
+            const juce::Point<float> point { 10.0f, 10.0f };
+            const auto time = juce::Time::getCurrentTime();
+            return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), point,
+                                     juce::ModifierKeys::leftButtonModifier, {}, {}, {}, {}, {},
+                                     &c, &c, time, point, time, 1, false);
+        };
+        const auto notch = [] (float dy) { juce::MouseWheelDetails w {}; w.deltaY = dy; w.isSmooth = false; return w; };
+
+        other.mouseDown (event (other));   // another field is selected
+        slices.mouseWheelMove (event (slices), notch (0.05f));
+        CHECK (slices.getValue() == 16, "scrolling before clicking leaves the slice count alone");
+        slices.mouseDown (event (slices));
+        slices.mouseUp (event (slices));
+        slices.mouseWheelMove (event (slices), notch (0.05f));
+        slices.mouseWheelMove (event (slices), notch (0.05f));
+        CHECK (slices.getValue() == 18, "after a click, each small wheel notch adds one slice");
+        slices.mouseWheelMove (event (slices), notch (-0.3f));
+        CHECK (slices.getValue() == 17, "scrolling down takes one slice away per notch");
+        for (int i = 0; i < 200; ++i) slices.mouseWheelMove (event (slices), notch (-0.1f));
+        CHECK (slices.getValue() == 2, "the count stops at 2");
+    }
+
     std::cout << (failures == 0 ? "\nALL PASSED\n" : "\nFAILURES: " + std::to_string (failures) + "\n");
     return failures == 0 ? 0 : 1;
 }
