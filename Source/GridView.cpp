@@ -144,7 +144,7 @@ GridView::GridView (SliceLabProcessor& p) : proc (p), comboLook (std::make_uniqu
         styleKey (*b);
         addAndMakeVisible (b);
     }
-    loopBtn.setTooltip ("Loop the bars marked on the ruler (drag across the bar numbers to mark them) when SliceLab plays by itself");
+    loopBtn.setTooltip ("Loop the bars marked on the ruler (drag across the bar numbers to mark them), whether SliceLab plays by itself or with Live");
     msBtn.setTooltip ("Show or hide each track's Mute and Solo buttons");
     copyBtn.setTooltip ("Copy the selected block");
     pasteBtn.setTooltip ("Paste: click free bars on the copied block's track to drop copies there. Click Paste again to stop.");

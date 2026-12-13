@@ -26,6 +26,8 @@ namespace theme
     const juce::Colour waveSel    { 0xff3f95ab };   // selected slice
     const juce::Colour wave       { 0xffc4f1fb };
     const juce::Colour marker     { 0xff63e463 };   // slice lines and tags
+    const juce::Colour lfo        { 0xff38d6e0 };   // the Bass LFO 1 and what it moves
+    const juce::Colour lfo2       { 0xffb48cff };   // the Bass LFO 2
     const juce::Colour green      { 0xff3fbf5a };   // the master Play button
     const juce::Colour greenText  { 0xff0f2a14 };
     const juce::Colour markerText { 0xff10300f };

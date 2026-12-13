@@ -1458,6 +1458,59 @@ int main()
             CHECK (sq.isRunning() && ! workAfter, "leaving the Drums page puts the Grid's own Drums row back");
         }
 
+        std::cout << "Grid loop\n";
+        {
+            // a 1-bar drum pattern in bar 1 of the Grid, a 2-bar loop over bars 1-2: the kick comes every 2 bars
+            SliceLabProcessor p;
+            p.setPlayConfigDetails (0, 2, SR, 512);
+            p.prepareToPlay (SR, 512);
+            auto& sq = p.getSequencerUnlocked();
+            p.editSequencer ([] (seq::Sequencer& s)
+            {
+                for (auto& ln : s.patterns[1].lanes) ln.clear();
+                s.patterns[1].lanes[1].steps[0].on = true;
+                s.syncRows ([] (int) { return true; }, {});
+                for (auto& row : s.song.rows)
+                    if (row.kind == seq::RowKind::drums) row.blocks = { { 1, 0, 1 } };
+                s.song.loop = true;
+                s.song.loopStart = 0;
+                s.song.loopEnd = 1;
+                s.songMode = true;
+            }, false);
+            const int barSamples = (int) (SR * 2.0);   // 120 bpm
+            auto kicks = [&] (bool live)
+            {
+                std::array<seq::Event, 64> events {};
+                int hits = 0;
+                double ppq = 0.0;
+                for (int done = 0; done < barSamples * 6 - 1024; done += 512)
+                {
+                    const int n = sq.process (512, SR, 120, live, ppq, events.data(), 64);
+                    hits += n;
+                    ppq += 512.0 / SR * 2.0;
+                }
+                return hits;
+            };
+            sq.playFromToolbar (seq::Sequencer::toolbarGrid);
+            const int own = kicks (false);
+            sq.stop();
+            CHECK (own == 3, "playing by itself, the Grid loop repeats bars 1-2 (" + std::to_string (own) + " kicks in 6 bars)");
+            const int withLive = kicks (true);
+            CHECK (withLive == 3, "while Live plays, the Grid loop repeats too (" + std::to_string (withLive) + " kicks in 6 bars)");
+            p.editSequencer ([] (seq::Sequencer& s)
+            {
+                for (auto& row : s.song.rows)
+                    if (row.kind == seq::RowKind::drums) row.blocks = { { 1, 2, 1 } };
+                s.song.loopStart = 2;
+                s.song.loopEnd = 3;
+            }, false);
+            const int later = kicks (true);
+            CHECK (later == 2, "Live starting before a later loop plays up to it, then round it (" + std::to_string (later) + ")");
+            p.editSequencer ([] (seq::Sequencer& s) { s.song.loop = false; }, false);
+            const int straight = kicks (true);
+            CHECK (straight == 1, "with Loop off, Live plays the Grid straight through (" + std::to_string (straight) + ")");
+        }
+
         std::cout << "Saved drum pattern settings\n";
         for (const bool hybrid : { false, true })
         {
@@ -1719,6 +1772,205 @@ int main()
                     CHECK (sq.patterns[(size_t) take].lanes.front().hits.back().step == 6 || sq.patterns[(size_t) take].lanes.front().hits.back().step == 8,
                            "a coarser grid snaps to eighths");
                 }
+            }
+        }
+
+        std::cout << "Record, edit on the Sequencer page, arrange on the Grid\n";
+        {
+            SliceLabProcessor p;
+            p.setPlayConfigDetails (0, 2, SR, 512);
+            p.prepareToPlay (SR, 512);
+            juce::String error;
+            if (p.loadFile (tmp, error))
+            {
+                p.applyEdit ([] (SampleData& d) { d.slices = slicesFromBoundaries ({ d.numSamples() / 4, d.numSamples() / 2 }, d.numSamples()); });
+                p.sliceToNewTrack (error);
+            }
+            if (p.getNumTracks() == 1)
+            {
+                p.currentTrack = 0;
+                p.viewMode = 1;
+                auto& sq = p.getSequencerUnlocked();
+                sq.countInBars = 1;
+                sq.takeBars = 4;
+                sq.setInternalPlay (true);
+                juce::AudioBuffer<float> io (2, 512);
+                auto run = [&] (int blocks) { for (int i = 0; i < blocks; ++i) { juce::MidiBuffer none; p.processBlock (io, none); p.drainRecordedHits(); } };
+                run (2);
+                const int take = p.startRecordingTake (error, seq::RecordingSource { seq::LaneKind::trackPad, p.getTrack (0).uid });
+                sq.recording = true;
+                for (int i = 0; i < 400 && sq.getTakeState() != seq::TakeState::recording; ++i) run (1);
+                p.uiNoteOn (0, 0, 1.0f); run (20); p.uiNoteOff (0, 0);
+                p.uiNoteOn (0, 1, 1.0f); run (20); p.uiNoteOff (0, 1);
+                for (int i = 0; i < 1400 && sq.getTakeState() != seq::TakeState::idle; ++i) run (1);
+                run (8);   // Rec finished the take; the pattern keeps playing
+
+                // the Patterns page: drag the first note from step 1 to step 5
+                {
+                    p.viewMode = 7;
+                    std::unique_ptr<juce::AudioProcessorEditor> pe (p.createEditor());
+                    pe->setSize (1100, 880);
+                    const auto& l0 = sq.patterns[(size_t) take].lanes.front();
+                    int first = -1;
+                    for (int i = 0; i < 16 && first < 0; ++i) if (l0.steps[(size_t) i].on) first = i;
+                    p.editSequencer ([take, first] (seq::Sequencer& s) { s.moveStep (take, first, 4); });
+                }
+
+                // the Sequencer page: click step 13 of its first row on
+                p.viewMode = 5;
+                std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+                ed->setSize (1100, 880);
+                std::vector<StepCells*> cells;
+                std::function<void (juce::Component&)> findCells = [&] (juce::Component& c)
+                {
+                    for (auto* ch : c.getChildren())
+                    {
+                        if (auto* sc = dynamic_cast<StepCells*> (ch); sc != nullptr && sc->isVisible() && sc->getWidth() > 0) cells.push_back (sc);
+                        findCells (*ch);
+                    }
+                };
+                for (auto* c : ed->getChildren()) if (dynamic_cast<SequencerView*> (c) != nullptr) findCells (*c);
+                const auto before = sq.patterns;
+                const int shownBefore = sq.current.load();
+                if (! cells.empty())
+                {
+                    auto* sc = cells.front();
+                    const juce::Point<float> pt { sc->getWidth() * (12.5f / 16.0f), sc->getHeight() * 0.5f };
+                    const auto time = juce::Time::getCurrentTime();
+                    const juce::MouseEvent ev (juce::Desktop::getInstance().getMainMouseSource(), pt, juce::ModifierKeys::leftButtonModifier,
+                                               {}, {}, {}, {}, {}, sc, sc, time, pt, time, 1, false);
+                    sc->mouseDown (ev);
+                    sc->mouseUp (ev);
+                }
+                run (40);
+                std::string changed;
+                for (int i = 0; i < sq.patternCount(); ++i)
+                {
+                    bool same = before[(size_t) i].lanes.size() == sq.patterns[(size_t) i].lanes.size();
+                    for (size_t l = 0; same && l < before[(size_t) i].lanes.size(); ++l)
+                        same = before[(size_t) i].lanes[l].steps == sq.patterns[(size_t) i].lanes[l].steps;
+                    if (! same) changed += " P" + std::to_string (i + 1);
+                }
+                CHECK (! cells.empty() && changed == " P" + std::to_string (take + 1), "the Sequencer page edits the take's pattern");
+
+                // the Grid: place the pattern on the track's row and play it
+                ed.reset();
+                p.viewMode = SliceLabProcessor::kGridPage;
+                ed.reset (p.createEditor());
+                ed->setSize (1100, 880);
+                int trackRow = -1;
+                for (int r = 0; r < (int) sq.song.rows.size(); ++r) if (sq.song.rows[(size_t) r].kind == seq::RowKind::track) trackRow = r;
+                if (trackRow >= 0)
+                    p.editSequencer ([trackRow, take] (seq::Sequencer& s)
+                    {
+                        s.song.rows[(size_t) trackRow].blocks.push_back ({ take, 0, seq::patternBars (s.patterns[(size_t) take]) });
+                    });
+                p.setToolbarPlayback (seq::Sequencer::toolbarGrid, true);
+                run (40);
+                sq.stop();
+                sq.playFromToolbar (seq::Sequencer::toolbarGrid);
+                std::array<seq::Event, 64> events {};
+                int laneZeroAtStart = 0, laneZeroLater = 0;
+                for (int done = 0; done < (int) (SR * 8.0); done += 512)
+                {
+                    const int n = sq.process (512, SR, 120, false, 0, events.data(), 64);
+                    for (int e = 0; e < n; ++e)
+                        if (events[(size_t) e].lane == 0)
+                            ++((done + events[(size_t) e].offset) < (int) (SR * 0.1) ? laneZeroAtStart : laneZeroLater);
+                }
+                sq.stop();
+                const auto& l0 = sq.patterns[(size_t) take].lanes.front();
+                CHECK (! l0.steps[0].on && l0.steps[4].on && l0.steps[12].on, "the moved note and the clicked-in step stay in the pattern after the Grid plays");
+                CHECK (laneZeroAtStart == 0 && laneZeroLater >= 2, "the Grid block plays the edited pattern, not the take as recorded ("
+                       + std::to_string (laneZeroAtStart) + " at the old step, " + std::to_string (laneZeroLater) + " later)");
+            }
+        }
+
+        std::cout << "The Grid keeps playing on every page\n";
+        {
+            struct FakeLive : juce::AudioPlayHead
+            {
+                double bpm = 120.0; bool playing = false; double ppq = 0.0;
+                juce::Optional<PositionInfo> getPosition() const override
+                {
+                    PositionInfo info;
+                    info.setBpm (bpm);
+                    info.setIsPlaying (playing);
+                    info.setPpqPosition (ppq);
+                    return info;
+                }
+            } live;
+            for (const bool withLive : { false, true })
+            {
+                SliceLabProcessor p;
+                p.setPlayConfigDetails (0, 2, SR, 512);
+                p.prepareToPlay (SR, 512);
+                if (withLive) p.setPlayHead (&live);
+                live.playing = false; live.ppq = 0.0;
+                // a bass pattern with a note on every beat, on the Grid for 2 bars, looped
+                p.editSequencer ([] (seq::Sequencer& s)
+                {
+                    auto& pat = s.patterns[0];
+                    pat = seq::Pattern{};
+                    seq::Lane bass;
+                    bass.kind = seq::LaneKind::bass;
+                    for (int i = 0; i < 16; i += 4) { bass.steps[(size_t) i].on = true; bass.steps[(size_t) i].note = 48; bass.steps[(size_t) i].ties = 2; }
+                    pat.lanes.push_back (bass);
+                    s.syncRows ([] (int) { return true; }, {});
+                    for (auto& r : s.song.rows)
+                        if (r.kind == seq::RowKind::bass) r.blocks.push_back ({ 0, 0, 2 });
+                    s.song.loop = true;
+                    s.song.loopStart = 0;
+                    s.song.loopEnd = 1;
+                    s.current = 1;   // the pattern on screen elsewhere is an empty one
+                });
+                p.viewMode = SliceLabProcessor::kGridPage;
+                std::unique_ptr<juce::AudioProcessorEditor> editor (p.createEditor());
+                editor->setSize (1100, 880);
+                SegmentedControl* pages = nullptr;
+                for (auto* child : editor->getChildren())
+                    if (auto* control = dynamic_cast<SegmentedControl*> (child); control && control->getSelected() == 8) pages = control;
+                CHECK (pages != nullptr, "found the page selector on the Grid page");
+                if (pages == nullptr) continue;
+                juce::AudioBuffer<float> io (2, 512);
+                auto loudness = [&] (int blocks)
+                {
+                    float peak = 0.0f;
+                    for (int i = 0; i < blocks; ++i)
+                    {
+                        juce::MidiBuffer none;
+                        p.processBlock (io, none);
+                        peak = juce::jmax (peak, io.getMagnitude (0, 512));
+                        if (live.playing) live.ppq += 512.0 / SR * live.bpm / 60.0;
+                    }
+                    return peak;
+                };
+                if (withLive) live.playing = true;
+                else p.setToolbarPlayback (seq::Sequencer::toolbarGrid, true);
+                const std::string how = withLive ? "with Live playing" : "from SliceLab's Play";
+                CHECK (loudness (100) > 0.01f, "the Grid plays " + how);
+                const char* names[] = { "Sampler", "Dig", "Edit", "Tracks", "Bass", "Drums", "Sequencer", "Patterns", "Grid" };
+                for (const int page : { 5, 0, 2, 3, 4, 6, 7, 1, 8, 5 })
+                {
+                    pages->setSelected (page, true);
+                    CHECK (loudness (100) > 0.01f, std::string ("the Grid keeps playing on the ") + names[page] + " page " + how);
+                }
+                // stopped, the other pages go back to playing their own pattern with Live
+                if (withLive)
+                {
+                    live.playing = false;
+                    loudness (4);
+                    pages->setSelected (6, true);
+                    loudness (4);
+                    CHECK (! p.getSequencer().playsSong(), "once Live stops, the Sequencer page plays its pattern again");
+                }
+                else
+                {
+                    p.setToolbarPlayback (seq::Sequencer::toolbarGrid, false);
+                    loudness (200);
+                    CHECK (loudness (20) < 0.001f, "Stop stops the Grid from another page");
+                }
+                p.setPlayHead (nullptr);
             }
         }
 
@@ -3179,6 +3431,110 @@ int main()
             dir.deleteRecursively();
         }
 
+        // LFO
+        {
+            SliceLabProcessor p;
+            fresh (p);
+            bool allExist = true;
+            for (const auto& t : BassSynth::lfoTargets()) allExist = allExist && p.apvts.getParameter (t.id) != nullptr;
+            CHECK (allExist && BassSynth::lfoTargets().size() >= 40, "every LFO target is a bass parameter");
+
+            // a slow square LFO on Level: loud for half a cycle, quiet for the other half
+            setParam (p, "bass_lfoSync", 0.0f);
+            setParam (p, "bass_lfoRate", 1.0f);
+            setParam (p, "bass_lfoShape", 4.0f);
+            setParam (p, "bass_lfoRetrig", 1.0f);
+            auto hold = [] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOn (16, 36, 1.0f), 0); };
+            const auto plain = run (p, 86, hold);
+            const float plainRatio = rmsOf (plain, 5, 30) / juce::jmax (1.0e-6f, rmsOf (plain, 50, 30));
+            p.bassUiNote (36, 0.0f); run (p, 40, nullptr);
+
+            setParam (p, "bass_lfoTarget1", (float) BassSynth::lfoTargetIndex ("bass_level"));
+            setParam (p, "bass_lfoAmount1", 100.0f);
+            const auto moved = run (p, 86, [] (int k, juce::MidiBuffer& m)
+            {
+                if (k == 0) m.addEvent (juce::MidiMessage::noteOff (16, 36), 0);
+                if (k == 1) m.addEvent (juce::MidiMessage::noteOn (16, 36, 1.0f), 0);
+            });
+            const float movedRatio = rmsOf (moved, 6, 30) / juce::jmax (1.0e-6f, rmsOf (moved, 51, 30));
+            CHECK (plainRatio > 0.8f && plainRatio < 1.25f, "unmapped, the LFO leaves the sound alone (" + std::to_string (plainRatio) + ")");
+            CHECK (movedRatio > 8.0f, "mapped to Level, a square LFO makes it loud then quiet (" + std::to_string (movedRatio) + ")");
+            CHECK (std::abs (getParam (p, "bass_level")) < 0.001f, "the Level knob itself stays where it was");
+
+            setParam (p, "bass_lfoAmount1", -100.0f);
+            const auto flipped = run (p, 86, [] (int k, juce::MidiBuffer& m)
+            {
+                if (k == 0) m.addEvent (juce::MidiMessage::noteOff (16, 36), 0);
+                if (k == 1) m.addEvent (juce::MidiMessage::noteOn (16, 36, 1.0f), 0);
+            });
+            CHECK (rmsOf (flipped, 6, 30) < rmsOf (flipped, 51, 30) * 0.125f, "a negative amount moves it the other way");
+            CHECK (p.getBassSynth().getLfoPhase (0) > 0.9f || p.getBassSynth().getLfoPhase (0) < 0.1f, "Retrig restarts the cycle with each note");
+
+            setParam (p, "bass_lfoDepth", 0.0f);
+            const auto none = run (p, 86, [] (int k, juce::MidiBuffer& m)
+            {
+                if (k == 0) m.addEvent (juce::MidiMessage::noteOff (16, 36), 0);
+                if (k == 1) m.addEvent (juce::MidiMessage::noteOn (16, 36, 1.0f), 0);
+            });
+            const float noneRatio = rmsOf (none, 6, 30) / juce::jmax (1.0e-6f, rmsOf (none, 51, 30));
+            CHECK (noneRatio > 0.8f && noneRatio < 1.25f, "Depth 0 stops the LFO moving anything");
+
+            // LFO 2 on its own does the same
+            setParam (p, "bass_lfoTarget1", 0.0f);
+            setParam (p, "bass_lfo2Sync", 0.0f);
+            setParam (p, "bass_lfo2Rate", 1.0f);
+            setParam (p, "bass_lfo2Shape", 4.0f);
+            setParam (p, "bass_lfo2Retrig", 1.0f);
+            setParam (p, "bass_lfo2Target1", (float) BassSynth::lfoTargetIndex ("bass_level"));
+            setParam (p, "bass_lfo2Amount1", 100.0f);
+            const auto second = run (p, 86, [] (int k, juce::MidiBuffer& m)
+            {
+                if (k == 0) m.addEvent (juce::MidiMessage::noteOff (16, 36), 0);
+                if (k == 1) m.addEvent (juce::MidiMessage::noteOn (16, 36, 1.0f), 0);
+            });
+            const float secondRatio = rmsOf (second, 6, 30) / juce::jmax (1.0e-6f, rmsOf (second, 51, 30));
+            CHECK (secondRatio > 8.0f, "LFO 2 moves its own target (" + std::to_string (secondRatio) + ")");
+            setParam (p, "bass_lfo2Target1", 0.0f);
+
+            // mapping from the page: first free slot, undo takes it back, unmapping clears it
+            setParam (p, "bass_lfoTarget1", 0.0f);
+            p.viewMode = SliceLabProcessor::kBassPage;
+            std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+            BassView* bv = nullptr;
+            for (auto* c : ed->getChildren()) if ((bv = dynamic_cast<BassView*> (c)) != nullptr) break;
+            CHECK (bv != nullptr, "the Bass page is there");
+            if (bv != nullptr)
+            {
+                setParam (p, "bass_lfoAmount1", -20.0f);
+                CHECK (bv->mapToLfo (0, "bass_cutoff") && juce::roundToInt (getParam (p, "bass_lfoTarget1")) == BassSynth::lfoTargetIndex ("bass_cutoff")
+                       && std::abs (getParam (p, "bass_lfoAmount1") - 50.0f) < 0.01f, "Map puts LP cutoff in slot 1 at 50%");
+                bv->mapToLfo (0, "bass_reso");
+                CHECK (juce::roundToInt (getParam (p, "bass_lfoTarget2")) == BassSynth::lfoTargetIndex ("bass_reso"), "the next target goes in slot 2");
+                bv->mapToLfo (0, "bass_cutoff");
+                CHECK (juce::roundToInt (getParam (p, "bass_lfoTarget3")) == 0, "mapping the same knob twice doesn't take another slot");
+                p.undo();
+                CHECK (juce::roundToInt (getParam (p, "bass_lfoTarget2")) == 0 && juce::roundToInt (getParam (p, "bass_lfoTarget1")) > 0, "undo takes a mapping back");
+                bv->unmapLfo (0, "bass_cutoff");
+                CHECK (juce::roundToInt (getParam (p, "bass_lfoTarget1")) == 0, "removing a mapping frees its slot");
+                for (const char* id : { "bass_cutoff", "bass_reso", "bass_drive", "bass_sub" }) bv->mapToLfo (0, id);
+                CHECK (! bv->mapToLfo (0, "bass_fifth"), "only 4 things at once");
+                CHECK (! bv->mapToLfo (0, "bass_chorusOn"), "on/off buttons aren't LFO targets");
+                bv->mapToLfo (1, "bass_cutoff");
+                CHECK (juce::roundToInt (getParam (p, "bass_lfo2Target1")) == BassSynth::lfoTargetIndex ("bass_cutoff")
+                       && juce::roundToInt (getParam (p, "bass_lfoTarget1")) == BassSynth::lfoTargetIndex ("bass_cutoff"),
+                       "LFO 2 has its own slots: it can move a knob LFO 1 already moves");
+                bv->mapToLfo (1, "bass_fifth");
+                CHECK (juce::roundToInt (getParam (p, "bass_lfo2Target2")) == BassSynth::lfoTargetIndex ("bass_fifth"), "LFO 2 takes targets LFO 1 has no room for");
+                bv->unmapLfo (1, "bass_cutoff");
+                CHECK (juce::roundToInt (getParam (p, "bass_lfo2Target1")) == 0 && juce::roundToInt (getParam (p, "bass_lfoTarget1")) > 0,
+                       "removing it from LFO 2 leaves LFO 1's mapping");
+                bv->setMapping (0);
+                CHECK (bv->isMapping(), "Map turns mapping mode on");
+                bv->showFx (true);
+                CHECK (! bv->isMapping(), "switching to FX ends mapping mode");
+            }
+        }
+
         if (auto snapshotPath = juce::SystemStats::getEnvironmentVariable ("SLICELAB_SNAPSHOT", {}); snapshotPath.isNotEmpty())
         {
             SliceLabProcessor sp;
@@ -3197,9 +3553,14 @@ int main()
                 juce::PNGImageFormat().writeImageToStream (img, fos);
                 std::cout << "  wrote snapshot " << f.getFullPathName() << "\n";
             };
+            for (auto* c : ed->getChildren())
+                if (auto* bv = dynamic_cast<BassView*> (c)) { bv->mapToLfo (0, "bass_cutoff"); bv->mapToLfo (0, "bass_delayMix"); bv->mapToLfo (1, "bass_reso"); bv->mapToLfo (1, "bass_cutoff"); bv->tick(); }
             snap ("_bass");
             for (auto* c : ed->getChildren())
-                if (auto* bv = dynamic_cast<BassView*> (c)) bv->showFx (true);
+                if (auto* bv = dynamic_cast<BassView*> (c)) { bv->setMapping (0); }
+            snap ("_bassmap");
+            for (auto* c : ed->getChildren())
+                if (auto* bv = dynamic_cast<BassView*> (c)) { bv->showFx (true); bv->tick(); }
             snap ("_bassfx");
         }
     }
@@ -5297,6 +5658,44 @@ int main()
             CHECK (hrep.contains ("Hybrid machine"), "Hybrid compare names the machine");
             hdir.deleteRecursively();
         }
+    }
+
+    {
+        std::cout << "\nNumber of Slices field\n";
+        juce::Component page;
+        DataField other ("Other"), slices ("Number of Slices");
+        slices.setRange (2, 128, 1);
+        slices.setWheelStep (1.0);
+        slices.setWheelNeedsClick (true);
+        slices.setValue (16);
+        page.setBounds (0, 0, 400, 60);
+        other.setBounds (0, 0, 190, 60);
+        slices.setBounds (200, 0, 190, 60);
+        page.addAndMakeVisible (other);
+        page.addAndMakeVisible (slices);
+
+        const auto event = [&] (juce::Component& c)
+        {
+            const juce::Point<float> point { 10.0f, 10.0f };
+            const auto time = juce::Time::getCurrentTime();
+            return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), point,
+                                     juce::ModifierKeys::leftButtonModifier, {}, {}, {}, {}, {},
+                                     &c, &c, time, point, time, 1, false);
+        };
+        const auto notch = [] (float dy) { juce::MouseWheelDetails w {}; w.deltaY = dy; w.isSmooth = false; return w; };
+
+        other.mouseDown (event (other));   // another field is selected
+        slices.mouseWheelMove (event (slices), notch (0.05f));
+        CHECK (slices.getValue() == 16, "scrolling before clicking leaves the slice count alone");
+        slices.mouseDown (event (slices));
+        slices.mouseUp (event (slices));
+        slices.mouseWheelMove (event (slices), notch (0.05f));
+        slices.mouseWheelMove (event (slices), notch (0.05f));
+        CHECK (slices.getValue() == 18, "after a click, each small wheel notch adds one slice");
+        slices.mouseWheelMove (event (slices), notch (-0.3f));
+        CHECK (slices.getValue() == 17, "scrolling down takes one slice away per notch");
+        for (int i = 0; i < 200; ++i) slices.mouseWheelMove (event (slices), notch (-0.1f));
+        CHECK (slices.getValue() == 2, "the count stops at 2");
     }
 
     std::cout << (failures == 0 ? "\nALL PASSED\n" : "\nFAILURES: " + std::to_string (failures) + "\n");

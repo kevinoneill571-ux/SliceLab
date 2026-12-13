@@ -72,6 +72,8 @@ public:
     bool showNumbers = false;
     bool drumEditing = false;
     std::function<void()> onNoPatternSlot;
+    /** An edit had to start a new pattern (one instrument per pattern): from the one on screen to this one. */
+    std::function<void (int from, int to)> onMovedPattern;
     int numCells() const noexcept { return 16 * juce::jmax (1, (int) pages.size()); }
     int stepOf (int cell) const noexcept { return pages[(size_t) juce::jlimit (0, (int) pages.size() - 1, cell / 16)] * 16 + cell % 16; }
 
@@ -170,6 +172,7 @@ class SequencerView : public juce::Component
 public:
     explicit SequencerView (SliceLabProcessor&);
     std::function<void (const juce::String&, bool)> onStatus;
+    void reportMovedPattern (int from, int to);
 
     void paint (juce::Graphics&) override;
     void resized() override;

@@ -1049,13 +1049,20 @@ int Sequencer::process (int numSamples, double sr, double bpm, bool hostPlaying,
         return count;
     }
 
-    // the song: when SliceLab plays it by itself, the loop wraps it and it stops at the end
+    // the song: the loop wraps it (when SliceLab plays it by itself, it stops at the end)
     const double songEnd = song.lengthBars() * kBeatsPerBar;
     const int loopA = juce::jlimit (0, kMaxSongBars - 1, song.loopStart);
     const int loopB = juce::jlimit (loopA, kMaxSongBars - 1, song.loopEnd);
     const double l0 = loopA * kBeatsPerBar, l1 = (loopB + 1) * kBeatsPerBar;
-    const bool wrap = ! hostPlaying && song.loop;
-    if (wrap && (start >= l1 || start < l0)) { start = l0; end = start + numSamples * bps; }
+    const bool wrap = song.loop;
+    if (wrap && ! hostPlaying && (start >= l1 || start < l0)) { start = l0; end = start + numSamples * bps; }
+    if (wrap && hostPlaying && start >= l1)
+    {
+        // Live keeps counting on: from Live's position, play into the loop and round it again and
+        // again (starting before the loop plays up to it first, like a loop brace in Live)
+        start = l0 + std::fmod (start - l0, l1 - l0);
+        end = start + numSamples * bps;
+    }
     if (! hostPlaying && ! song.loop && start >= songEnd)
     {
         stop();
@@ -1104,7 +1111,7 @@ int Sequencer::process (int numSamples, double sr, double bpm, bool hostPlaying,
         playWindow (start, l1, 0);
         const double restStart = l0;
         playWindow (restStart, restStart + (numSamples - split) * bps, split);
-        internalPpq = restStart + (numSamples - split) * bps;
+        if (! hostPlaying) internalPpq = restStart + (numSamples - split) * bps;
     }
     else
     {

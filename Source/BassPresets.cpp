@@ -44,6 +44,9 @@ namespace
             { "Gritty Clip", { { "bass_wave", 2.0f }, { "bass_driveType", 1.0f }, { "bass_drive", 70.0f }, { "bass_cutoff", 1500.0f },
                                { "bass_hypeOn", 1.0f }, { "bass_hypeHigh", 30.0f }, { "bass_hypeLow", 20.0f },
                                { "bass_level", -4.0f } } },
+            { "LFO Wobble", { { "bass_wave", 1.0f }, { "bass_cutoff", 450.0f }, { "bass_reso", 55.0f }, { "bass_filterEnv", 10.0f },
+                          { "bass_drive", 25.0f }, { "bass_lfoSync", 1.0f }, { "bass_lfoNote", 11.0f },
+                          { "bass_lfoTarget1", 1.0f }, { "bass_lfoAmount1", 60.0f } } },
             { "Glide Lead", { { "bass_wave", 1.0f }, { "bass_glide", 260.0f }, { "bass_retrig", 0.0f }, { "bass_cutoff", 1400.0f },
                               { "bass_reso", 40.0f }, { "bass_fifth", 25.0f }, { "bass_delayOn", 1.0f }, { "bass_delayMix", 20.0f } } },
         };

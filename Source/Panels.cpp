@@ -72,6 +72,9 @@ ChopPanel::ChopPanel (SliceLabProcessor& p, WaveformView& w) : proc (p), wave (w
     minLength.textFromValue = [] (double v) { return juce::String ((int) v) + " ms"; };
     regions.setRange (2, 128, 1);
     regions.setDragScale (0.25);
+    regions.setWheelStep (1.0);
+    regions.setWheelNeedsClick (true);
+    regions.setTooltip ("Number of equal slices. Click it, then scroll the mouse wheel to change it (or drag up and down, or double-click to type)");
     bpm.setRange (40, 250, 0.01);
     bpm.setDragScale (0.1);
     bpm.setWheelStep (1.0);

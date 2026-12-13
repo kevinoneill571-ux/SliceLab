@@ -246,6 +246,7 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     livePlaying.store (hostPlaying, std::memory_order_relaxed);
     playingBpm.store (playBpm, std::memory_order_relaxed);
     bass.setTempo (playBpm);
+    bass.setSongPosition (hostPpq, hostPlaying);
     float* outL = buffer.getWritePointer (0);
     // (the standalone app's buffer can have more channels than outputs: the extra ones are inputs)
     const int numOuts = juce::jlimit (1, buffer.getNumChannels(), getTotalNumOutputChannels());
@@ -697,7 +698,8 @@ void SliceLabProcessor::setDrumWorkMode (bool on)
     if (sequencer.drumWorkMode.load() == on) return;
     const juce::SpinLock::ScopedLockType lock (dataLock);
     // the working pattern only plays on the Drums page: leaving it (or coming to it) stops pattern playback
-    if (sequencer.toolbarTarget() == 0 && sequencer.isInternalPlay() && sequencer.getTakeState() == seq::TakeState::idle)
+    // (the Grid, though, keeps playing: the working pattern plays along with it)
+    if (sequencer.toolbarTarget() == 0 && sequencer.isInternalPlay() && sequencer.getTakeState() == seq::TakeState::idle && ! sequencer.playsSong())
         sequencer.setInternalPlay (false);
     if (on) matchDrumWorkToGridLoop();
     sequencer.drumWorkMode = on;
