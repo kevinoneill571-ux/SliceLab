@@ -364,9 +364,17 @@ void SliceLabEditor::resized()
     auto r = getLocalBounds().reduced (10);
     screenArea = r;
 
+    // Row heights. The touch layout takes about 150 units from the sample display (it keeps about
+    // 40% of the height on the Pi's screen) and gives them to the rows you press.
+    const int headerH  = touchLayout ? 76 : 58;
+    const int historyH = touchLayout ? 58 : 46;
+    const int barH     = touchLayout ? 64 : 46;
+    const int panelH   = touchLayout ? 208 : 132;
+    const int tuneH    = touchLayout ? 100 : 76;
+
     auto s = screenArea;
-    headerArea = s.removeFromTop (58);
-    historyArea = s.removeFromTop (46);
+    headerArea = s.removeFromTop (headerH);
+    historyArea = s.removeFromTop (historyH);
     auto historyControls = historyArea.reduced (10, 6);
     redoButton.setBounds (historyControls.removeFromRight (57));
     historyControls.removeFromRight (6);
@@ -398,7 +406,7 @@ void SliceLabEditor::resized()
     seqView.setBounds (s);
     gridView.setBounds (s);
     patternsView.setBounds (s);
-    barArea = s.removeFromBottom (46);
+    barArea = s.removeFromBottom (barH);
     // the pads in a column at the right (the Bass, Drums, Sequencer ... pages have the whole window)
     if (fullPage()) padArea = {};
     else
@@ -406,11 +414,11 @@ void SliceLabEditor::resized()
         padArea = s.removeFromRight (juce::jlimit (340, 440, (int) (getWidth() * 0.3))).reduced (0, 8).withTrimmedRight (8);
         s.removeFromRight (2);
     }
-    panelArea = s.removeFromBottom (132);
+    panelArea = s.removeFromBottom (panelH);
     trackWave.setBounds (s);
     samplerScreen.setBounds (s);
     library.setBounds (s);
-    tuneStrip.setBounds (s.removeFromBottom (76));
+    tuneStrip.setBounds (s.removeFromBottom (tuneH));
     wave.setBounds (s);
 
     exportPanel.setBounds (getLocalBounds());

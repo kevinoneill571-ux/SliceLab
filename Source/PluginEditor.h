@@ -37,6 +37,12 @@ public:
     void paint (juce::Graphics&) override;
     void paintOverChildren (juce::Graphics&) override;
     void resized() override;
+
+    /** For a touch screen: the sample display gives up height so the page tabs, the toolbar, the
+        bottom bar and the controls panel get taller and easier to hit. Off: the desktop layout. */
+    void setTouchLayout (bool on) { if (std::exchange (touchLayout, on) != on) resized(); }
+    bool isTouchLayout() const noexcept { return touchLayout; }
+
     bool keyPressed (const juce::KeyPress&) override;
     bool keyStateChanged (bool isKeyDown) override;
     void focusOfChildComponentChanged (FocusChangeType) override;
@@ -186,6 +192,7 @@ private:
     PadGrid pads;
 
     juce::Rectangle<int> screenArea, headerArea, historyArea, barArea, panelArea, zoomArea, padArea;
+    bool touchLayout = false;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::File lastFolder;
     bool dragHover = false;

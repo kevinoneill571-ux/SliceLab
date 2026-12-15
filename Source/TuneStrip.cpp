@@ -102,7 +102,7 @@ void TuneStrip::resized()
     dividerArea = r.removeFromLeft (1);
     r.removeFromLeft (12);
 
-    const int dialSize = juce::jmin (r.getHeight(), 68);
+    const int dialSize = juce::jmin (r.getHeight(), 88);   // (68 in the desktop layout)
     pitchDial.setBounds (r.removeFromLeft (dialSize).withSizeKeepingCentre (dialSize, dialSize));
     r.removeFromLeft (6);
     pitchText = r.removeFromLeft (80);
@@ -111,9 +111,10 @@ void TuneStrip::resized()
     r.removeFromLeft (6);
     tempoText = r.removeFromLeft (96);
     r.removeFromLeft (10);
-    preserve.setBounds (r.removeFromLeft (120).withSizeKeepingCentre (120, 34));
+    // (34 and 30 tall in the desktop layout's strip; taller in the touch layout's)
+    preserve.setBounds (r.removeFromLeft (120).withSizeKeepingCentre (120, r.getHeight() / 2));
 
-    reset.setBounds (r.removeFromRight (70).withSizeKeepingCentre (70, 30));
+    reset.setBounds (r.removeFromRight (70).withSizeKeepingCentre (70, juce::roundToInt ((float) r.getHeight() * 0.44f)));
     r.removeFromRight (12);
     nowArea = r.removeFromRight (juce::jmin (130, r.getWidth()));
 }
