@@ -120,6 +120,10 @@ target_compile_definitions(SliceLabEngine PUBLIC
     JUCE_VST3_CAN_REPLACE_VST2=0
     JUCE_DISPLAY_SPLASH_SCREEN=0
     SLICELAB_VERSION="${PROJECT_VERSION}" SLICELAB_BUILD="${SLICELAB_BUILD}")
+# GCC fuses multiplies and adds across statements by default (on arm64, which the Pi is), so two
+# code paths that should give the same samples can differ in the last bit. Clang, on a Mac, only
+# fuses within one expression. Off for SliceLab's own code keeps the results the same everywhere.
+target_compile_options(SliceLabEngine PUBLIC $<$<CXX_COMPILER_ID:GNU>:-ffp-contract=off>)
 target_link_libraries(SliceLabEngine PRIVATE
     juce::juce_recommended_config_flags
     juce::juce_recommended_warning_flags)
