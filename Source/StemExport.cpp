@@ -311,7 +311,7 @@ namespace
                 }
                 if (auto* w = writers[(size_t) k].get())
                     if (! w->writeFromFloatArrays (ch, 2, n)) return fail ("Couldn't write the stems (is the disk full?).");
-                if (pk > tailFloor && k != mixIndex) sounding = true;
+                if (pk > tailFloor && (k != mixIndex || wanted.size() == 1)) sounding = true;   // the mix counts when it is all there is
             }
             pos += n;
             if (pos > len)
@@ -431,7 +431,7 @@ Result renderPattern (SliceLabProcessor& p, const Settings& s, const std::array<
                 b->copyFrom (0, (int) pos, l, n);
                 b->copyFrom (1, (int) pos, rr, n);
             }
-            if (pk > tailFloor && k != mixIndex) sounding = true;
+            if (pk > tailFloor && (k != mixIndex || wanted.size() == 1)) sounding = true;   // the mix counts when it is all there is
         }
         pos += n;
         if (pos > len)

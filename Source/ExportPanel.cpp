@@ -160,8 +160,14 @@ void ExportPanel::DragFiles::mouseDrag (const juce::MouseEvent&)
 }
 
 //==============================================================================
-ExportPanel::ExportPanel (SliceLabProcessor& p) : proc (p)
+ExportPanel::ExportPanel (SliceLabProcessor& p, SliceLabHostOptions hostOptions) : proc (p), host (std::move (hostOptions))
 {
+    whatField.setChoices ({ "Stems", "Main mix", "Stems and mix" });
+    whatField.setTooltip ("Stems: each ticked track as its own file. Main mix: the ticked tracks mixed into one file, "
+                          "as you hear them. Or both.");
+    whatField.onChange = [this] { updateControls(); savePrefs(); };
+    addChildComponent (whatField);
+
     close.setTooltip ("Close (an export keeps going)");
     close.onClick = [this] { setVisible (false); if (onClose) onClose(); };
     addAndMakeVisible (close);
@@ -271,8 +277,8 @@ void ExportPanel::open()
     rate.setValue (juce::jlimit (0, (int) std::size (fixedRates) - 1, (int) pr.getProperty ("rate", 0)));
     depth.setValue (juce::jlimit (0, 1, (int) pr.getProperty ("depth", 0)));
     mixToggle.setToggleState (pr.getProperty ("mix", false), juce::dontSendNotification);
-    folderButton.setButtonText ("Folder: " + chosenFolder().getFullPathName().replace (
-                                    juce::File::getSpecialLocation (juce::File::userHomeDirectory).getFullPathName(), "~"));
+    whatField.setValue (juce::jlimit (0, 2, (int) pr.getProperty ("what", 0)));
+    showFolder();
     rebuildList();
     setVisible (true);
     toFront (true);
@@ -350,8 +356,29 @@ juce::File ExportPanel::chosenFolder() const
     return juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("SliceLab Exports");
 }
 
+void ExportPanel::showFolder()
+{
+    folderButton.setButtonText ("Folder: " + chosenFolder().getFullPathName().replace (
+                                    juce::File::getSpecialLocation (juce::File::userHomeDirectory).getFullPathName(), "~"));
+}
+
+int ExportPanel::what() const noexcept
+{
+    return host.exportMainMix ? juce::jlimit (0, 2, juce::roundToInt (whatField.getValue())) : (int) whatStems;
+}
+
 void ExportPanel::chooseFolder()
 {
+    if (host.chooseExportFolder)
+    {
+        host.chooseExportFolder ([safe = juce::Component::SafePointer<ExportPanel> (this)] (const juce::File& folder)
+        {
+            if (safe == nullptr || folder == juce::File()) return;
+            safe->proc.exportPrefs.setProperty ("folder", folder.getFullPathName(), nullptr);
+            safe->showFolder();
+        });
+        return;
+    }
     auto start = chosenFolder();
     if (! start.isDirectory()) start = start.getParentDirectory();
     chooser = std::make_unique<juce::FileChooser> ("Choose where exports go", start);
@@ -360,8 +387,7 @@ void ExportPanel::chooseFolder()
     {
         if (safe == nullptr || fc.getResult() == juce::File()) return;
         safe->proc.exportPrefs.setProperty ("folder", fc.getResult().getFullPathName(), nullptr);
-        safe->folderButton.setButtonText ("Folder: " + safe->chosenFolder().getFullPathName().replace (
-                                              juce::File::getSpecialLocation (juce::File::userHomeDirectory).getFullPathName(), "~"));
+        safe->showFolder();
     });
 }
 
@@ -383,6 +409,7 @@ void ExportPanel::savePrefs()
     pr.setProperty ("rate", juce::roundToInt (rate.getValue()), nullptr);
     pr.setProperty ("depth", juce::roundToInt (depth.getValue()), nullptr);
     pr.setProperty ("mix", mixToggle.getToggleState(), nullptr);
+    if (host.exportMainMix) pr.setProperty ("what", juce::roundToInt (whatField.getValue()), nullptr);
 }
 
 void ExportPanel::updateControls()
@@ -397,6 +424,9 @@ void ExportPanel::updateControls()
     drums.setVisible (! grid);
     tempo.setVisible (! rec);
     mixToggle.setVisible (! grid);
+    whatField.setVisible (grid && host.exportMainMix);
+    dragFiles.setVisible (! host.exportMainMix);
+    reveal.setVisible (! host.exportMainMix);
     for (auto* b : { &allButton, &noneButton }) b->setVisible (grid && ! gridRows.empty());
     back.setVisible (! grid);
     rate.setEnabled (! rec);
@@ -408,7 +438,9 @@ void ExportPanel::updateControls()
     {
         const int n = tickedRows();
         goButton.setButtonText (job != nullptr ? juce::String ("Cancel")
-                                               : n == 0 ? juce::String ("Export") : "Export " + juce::String (n) + (n == 1 ? " track" : " tracks"));
+                                : n == 0 ? juce::String ("Export")
+                                : what() == whatMix ? juce::String ("Export the mix")
+                                : "Export " + juce::String (n) + (n == 1 ? " track" : " tracks") + (what() == whatBoth ? " + mix" : ""));
         goButton.setEnabled (job != nullptr || n > 0);
     }
     else
@@ -475,13 +507,14 @@ stems::Settings ExportPanel::makeSettings() const
         s.songBars = juce::jmax (1, range.getLength());
         s.songEnds = juce::jlimit (0, 2, juce::roundToInt (gridEnds.getValue()));
         s.drumsPerVoice = drumsSplit;
-        s.mix = false;
+        s.mix = what() != whatStems;
         s.skip.fill (true);
         for (const auto& r : gridRows)
         {
             if (! r->tick.getToggleState()) continue;
             s.songRows.push_back (r->row);
-            for (const int k : stems::rowStems (proc, r->row, drumsSplit)) s.skip[(size_t) k] = false;
+            if (what() != whatMix)   // the main mix alone: the ticked tracks play, only the mix is written
+                for (const int k : stems::rowStems (proc, r->row, drumsSplit)) s.skip[(size_t) k] = false;
         }
         return s;
     }
@@ -553,7 +586,8 @@ void ExportPanel::showResult (const stems::Result& r)
         return;
     }
     juce::String text = juce::String (r.files.size()) + (r.files.size() == 1 ? " file" : " files") + " in \"" + r.folder.getFileName() + "\"";
-    if (r.files.size() > 1) text << ". Hold Cmd as you drop them on Live for a track each";
+    if (r.files.size() > 1 && ! host.exportMainMix) text << ". Hold Cmd as you drop them on Live for a track each";
+    if (host.exportWritten) host.exportWritten (r.folder);
     if (r.clipped) text << ". Some went over 0 dB and clipped in 24-bit: turn Master down or use 32-bit float.";
     if (r.error.isNotEmpty()) text << ". " << r.error;
     setStatus (text, r.clipped || r.error.isNotEmpty());
@@ -649,6 +683,7 @@ void ExportPanel::resized()
     auto place = [&fields] (DataField& f, int w) { if (f.isVisible()) { f.setBounds (fields.removeFromLeft (w).reduced (0, 2)); fields.removeFromLeft (12); } };
     if (view == gridView)
     {
+        place (whatField, 170);
         place (length, 230);
         place (tempo, 110);
         place (gridEnds, 150);
@@ -694,9 +729,12 @@ void ExportPanel::resized()
     folderButton.setBounds (bottom.reduced (0, 6));
 
     results = results.reduced (0, 10);
-    dragFiles.setBounds (results.removeFromLeft (230));
-    results.removeFromLeft (10);
-    reveal.setBounds (results.removeFromLeft (130));
-    results.removeFromLeft (14);
+    if (dragFiles.isVisible())
+    {
+        dragFiles.setBounds (results.removeFromLeft (230));
+        results.removeFromLeft (10);
+        reveal.setBounds (results.removeFromLeft (130));
+        results.removeFromLeft (14);
+    }
     status.setBounds (results);
 }

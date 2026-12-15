@@ -18,6 +18,7 @@
 #include "../Source/StemExport.h"
 #include "../Source/ExportPanel.h"
 #include "../Source/DrumView.h"
+#include "../Source/PluginEditor.h"
 #if SLICELAB_WITH_DIG
  #include "../Source/DigPage.h"
 #endif
@@ -5646,6 +5647,20 @@ int main()
                 CHECK (d.getNumSamples() == 96000 && d.getMagnitude (0, 0, 2000) > 0.01f,
                        "loop-ready: exactly the bars, starting on the beat (" + std::to_string (d.getNumSamples()) + ")");
             }
+            {
+                // SliceBox's "Main mix": the ticked tracks play, only the mix is written, and it rings out
+                auto g = gridSettings ({ drumsRow, chopsRow }, 0, 0, stems::Settings::endsRingOut);
+                g.mix = true;
+                g.skip.fill (true);
+                auto c = sp.createRenderCopy();
+                const auto res = stems::renderPattern (*c, g, nm);
+                const auto m = res.files.size() == 1 ? readWav (res.files[0]) : juce::AudioBuffer<float>();
+                CHECK (res.files.size() == 1 && res.files[0].getFileName().containsIgnoreCase ("mix"),
+                       "the main mix alone: one file (" + std::to_string (res.files.size()) + ") " + res.error.toStdString());
+                CHECK (m.getNumSamples() > 4 * 96000 && m.getMagnitude (0, 3 * 96000, 96000) > 0.01f,
+                       "it's the whole song, with the drums in bar 4, and its tail rings out ("
+                         + std::to_string (m.getNumSamples()) + " samples)");
+            }
         }
         tmp.deleteRecursively();
     }
@@ -6103,6 +6118,82 @@ int main()
         CHECK (slices.getValue() == 17, "scrolling down takes one slice away per notch");
         for (int i = 0; i < 200; ++i) slices.mouseWheelMove (event (slices), notch (-0.1f));
         CHECK (slices.getValue() == 2, "the count stops at 2");
+    }
+
+    {
+        std::cout << "\nHost options (SliceBox)\n";
+        auto findButton = [] (juce::Component& c, const juce::String& text) -> juce::Button*
+        {
+            for (auto* child : c.getChildren())
+                if (auto* b = dynamic_cast<juce::Button*> (child); b != nullptr && b->getButtonText() == text) return b;
+            return nullptr;
+        };
+        {
+            SliceLabProcessor p;
+            std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+            auto* import = findButton (*ed, "Import");
+            CHECK (import == nullptr || ! import->isVisible(), "the plugin has no Import button");
+        }
+        {
+            const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("SliceLabImport-" + juce::Uuid().toString());
+            dir.createDirectory();
+            const auto wavFile = dir.getChildFile ("Card loop.wav");
+            {
+                const auto audio = makeSine (220.0, 22050);
+                auto stream = std::unique_ptr<juce::OutputStream> (wavFile.createOutputStream());
+                auto writer = juce::WavAudioFormat().createWriterFor (stream, juce::AudioFormatWriterOptions{}
+                    .withSampleRate (SR).withNumChannels (1).withBitsPerSample (24));
+                writer->writeFromAudioSampleBuffer (audio, 0, audio.getNumSamples());
+            }
+            SliceLabProcessor p;
+            p.prepareToPlay (SR, 512);
+            p.viewMode = 2;   // the Sampler page
+            int asked = 0;
+            SliceLabHostOptions o;
+            o.importSamples = [&] (SliceLabHostOptions::AddSamples add) { ++asked; add ({ wavFile }); };
+            o.recordSamplesFromToolbar = true;
+            const int before = p.getNumLibraryPrograms();
+            SliceLabEditor ed (p, o);
+            ed.setSize (1340, 800);
+            auto* import = findButton (ed, "Import");
+            CHECK (import != nullptr && import->isVisible(), "with importSamples, Import sits beside Export");
+            if (import != nullptr) import->onClick();
+            CHECK (asked == 1 && p.getNumLibraryPrograms() == before && p.getData().numSamples() == 22050 && p.viewMode.load() == 0,
+                   "Import puts the picked sample in the empty program and opens the Edit page");
+            if (import != nullptr) import->onClick();
+            CHECK (p.getNumLibraryPrograms() == before + 1, "a second import adds a program ("
+                     + std::to_string (p.getNumLibraryPrograms()) + ")");
+
+            SegmentedControl* pages = nullptr;
+            for (auto* child : ed.getChildren())
+                if (pages == nullptr) pages = dynamic_cast<SegmentedControl*> (child);
+            if (pages != nullptr) pages->setSelected (pageButton (0), true);   // the Sampler page
+            juce::AudioBuffer<float> io (2, 512);
+            juce::MidiBuffer none;
+            auto* rec = findButton (ed, "Rec");
+            CHECK (rec != nullptr && rec->isEnabled(), "on the Sampler page, Rec is on");
+            if (rec != nullptr)
+            {
+                rec->onClick();
+                for (int k = 0; k < 4; ++k) { io.clear(); p.processBlock (io, none); }
+                CHECK (p.getRecState() == SliceLabProcessor::RecState::recording && p.getRecLength() > 0
+                       && p.getSequencer().getTakeState() == seq::TakeState::idle,
+                       "Rec on the Sampler page records audio, not a pattern");
+                rec->onClick();
+                io.clear(); p.processBlock (io, none);
+                CHECK (p.getRecState() == SliceLabProcessor::RecState::done, "Rec again stops the take");
+            }
+            dir.deleteRecursively();
+        }
+        {
+            SliceLabProcessor p;
+            p.prepareToPlay (SR, 512);
+            p.viewMode = 2;
+            SliceLabEditor ed (p);
+            auto* rec = findButton (ed, "Rec");
+            if (rec != nullptr && rec->isEnabled()) rec->onClick();
+            CHECK (p.getRecState() == SliceLabProcessor::RecState::idle, "without the option, Rec on the Sampler page doesn't sample");
+        }
     }
 
     {
