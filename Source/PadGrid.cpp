@@ -21,12 +21,15 @@ PadGrid::PadGrid (SliceLabProcessor& p) : proc (p)
     lowKey.onChange = [this] { proc.setRootNote ((int) lowKey.getValue()); repaint(); };
     addAndMakeVisible (lowKey);
 
-    makePill (learn, "Press, then play the lowest key on your MIDI keyboard: that key becomes pad A01");
+    makePill (learn, "Press, then hit the lowest pad or key on your MIDI controller: it becomes pad A01. "
+                     "Typing keys don't count: they already play pads 1-16");
     learn.onClick = [this]
     {
         if (learn.getToggleState()) proc.startLowKeyLearn();
         else                        proc.cancelLowKeyLearn();
         learn.setButtonText (learn.getToggleState() ? "Press key" : "Learn");
+        learnHintUntil = 0;
+        repaint();
     };
     addAndMakeVisible (learn);
 
@@ -53,6 +56,12 @@ void PadGrid::setBank (int bank)
     proc.padBank = juce::jlimit (0, numBanks - 1, bank);
     bankFlash[(size_t) proc.padBank] = 0.0f;
     flash.fill (0.0f);
+    repaint();
+}
+
+void PadGrid::showLearnNeedsMidi()
+{
+    learnHintUntil = juce::Time::getMillisecondCounter() + 3000;
     repaint();
 }
 
@@ -291,10 +300,15 @@ void PadGrid::paintLegend (juce::Graphics& g)
     g.setColour (theme::textSoft);
     const auto root = proc.getRootNote();
     auto noteName = [] (int n) { return n <= 127 ? juce::MidiMessage::getMidiNoteName (n, true, true, 3) : juce::String ("-"); };
+    auto lines = hint.removeFromTop (54);
     g.drawFittedText ("Keys 1-16: bank A (" + noteName (root) + "-" + noteName (root + 15) + ")\n"
-                      "Keys 17-32: bank B, and so on\n"
-                      "Press LEARN, then your lowest key",
-                      hint.removeFromTop (54), juce::Justification::topLeft, 3);
+                      "Keys 17-32: bank B, and so on",
+                      lines.removeFromTop (36), juce::Justification::topLeft, 2);
+    // while LEARN waits, a typing key gets a reminder that it listens for MIDI only
+    const bool needsMidi = juce::Time::getMillisecondCounter() < learnHintUntil;
+    if (needsMidi) g.setColour (theme::red);
+    g.drawFittedText (needsMidi ? "Learn needs a MIDI pad, not typing keys" : "Press LEARN, then your lowest key",
+                      lines, juce::Justification::topLeft, 1);
 
     if (isTrack())
     {
@@ -451,9 +465,17 @@ void PadGrid::tick()
     for (auto& f : bankFlash)
         if (f > 0.0f) { f = juce::jmax (0.0f, f - 0.035f); needsRepaint = true; }
 
+    // the "needs MIDI" hint goes away by itself
+    if (learnHintUntil != 0 && juce::Time::getMillisecondCounter() >= learnHintUntil)
+    {
+        learnHintUntil = 0;
+        needsRepaint = true;
+    }
+
     // LEARN turns itself off once a key has been pressed
     if (learn.getToggleState() && ! proc.isLearningLowKey())
     {
+        learnHintUntil = 0;
         learn.setToggleState (false, juce::dontSendNotification);
         learn.setButtonText ("Learn");
         lowKey.setValue (proc.getRootNote());

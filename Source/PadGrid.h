@@ -43,6 +43,9 @@ public:
     /** Re-reads the low key (call when the processor's data changes). */
     void refresh();
 
+    /** A typing key was pressed while LEARN waits: say for a few seconds that it needs MIDI. */
+    void showLearnNeedsMidi();
+
 private:
     static constexpr int numBanks = 8;
 
@@ -77,4 +80,5 @@ private:
     std::array<float, numBanks> bankFlash {};
     int source = SliceLabProcessor::kEditorSource;
     int heldSource = 0, heldIndex = -1;
+    uint32_t learnHintUntil = 0;   // ms counter; the "needs MIDI" hint shows until then
 };
