@@ -57,6 +57,15 @@ void PadGrid::setBank (int bank)
     bankFlash[(size_t) proc.padBank] = 0.0f;
     flash.fill (0.0f);
     repaint();
+    if (bankBar != nullptr) bankBar->repaint();
+}
+
+void PadGrid::setBankBar (PadBankBar* bar)
+{
+    if (bar == bankBar) return;
+    bankBar = bar;
+    resized();
+    repaint();
 }
 
 void PadGrid::showLearnNeedsMidi()
@@ -90,6 +99,7 @@ void PadGrid::setSource (int s)
     flash.fill (0.0f);
     bankFlash.fill (0.0f);
     repaint();
+    if (bankBar != nullptr) bankBar->repaint();
 }
 
 bool PadGrid::padExists (int index) const
@@ -126,8 +136,13 @@ void PadGrid::resized()
     if (tall)
     {
         // banks on top: title, two rows of four, then the key to the bank lights in one row
-        bankArea = r.removeFromTop (20 + 2 * 26 + 6 + 12 + 20);
-        r.removeFromTop (12);
+        // (unless they're in a bank bar elsewhere: then the pads have the room)
+        if (bankBar != nullptr) bankArea = {};
+        else
+        {
+            bankArea = r.removeFromTop (20 + 2 * 26 + 6 + 12 + 20);
+            r.removeFromTop (12);
+        }
 
         // under the pads: the PAD LIGHTS key and PADS CUT on the left, the keyboard on the right
         legendArea = r.removeFromBottom (juce::jmax (20 + 3 * 22 + 10 + 46, keysH));
@@ -208,6 +223,37 @@ int PadGrid::bankAt (juce::Point<int> pt) const
 }
 
 //==============================================================================
+void PadGrid::paintBankButton (juce::Graphics& g, juce::Rectangle<float> r, int bank, bool showing, float hit, bool hasSamples)
+{
+    juce::Colour fill = theme::control, edge = theme::outline, text = theme::text;
+    if (showing)
+    {
+        fill = theme::bankShow.withAlpha (0.14f);
+        edge = theme::bankShow;
+        text = theme::bankShow;
+    }
+    if (hit > 0.0f)
+    {
+        fill = fill.interpolatedWith (theme::bankHit, hit);
+        edge = edge.interpolatedWith (theme::bankHit, hit);
+        text = text.interpolatedWith (theme::bright, hit);
+    }
+
+    g.setColour (fill);
+    g.fillRoundedRectangle (r, theme::corner (3.0f));
+    g.setColour (edge);
+    g.drawRoundedRectangle (r, theme::corner (3.0f), showing || hit > 0.0f ? 1.6f : 1.0f);
+    g.setColour (text);
+    g.setFont (theme::font (juce::jlimit (15.0f, 20.0f, r.getHeight() * 0.45f), true));
+    g.drawText (juce::String::charToString ((juce::juce_wchar) ('A' + bank)), r, juce::Justification::centred);
+
+    if (hasSamples)
+    {
+        g.setColour (theme::bright);
+        g.fillEllipse (r.getRight() - 9.0f, r.getY() + 3.0f, 6.0f, 6.0f);
+    }
+}
+
 void PadGrid::paintBanks (juce::Graphics& g)
 {
     g.setFont (theme::font (12.0f));
@@ -215,39 +261,8 @@ void PadGrid::paintBanks (juce::Graphics& g)
     g.drawText ("PAD BANK", bankArea.withHeight (16), juce::Justification::centredLeft);
 
     for (int b = 0; b < numBanks; ++b)
-    {
-        const auto r = bankBounds (b).toFloat().reduced (0.5f);
-        const bool showing = b == proc.padBank;
-        const float hit = bankFlash[(size_t) b];
-
-        juce::Colour fill = theme::control, edge = theme::outline, text = theme::text;
-        if (showing)
-        {
-            fill = theme::bankShow.withAlpha (0.14f);
-            edge = theme::bankShow;
-            text = theme::bankShow;
-        }
-        if (hit > 0.0f)
-        {
-            fill = fill.interpolatedWith (theme::bankHit, hit);
-            edge = edge.interpolatedWith (theme::bankHit, hit);
-            text = text.interpolatedWith (theme::bright, hit);
-        }
-
-        g.setColour (fill);
-        g.fillRoundedRectangle (r, theme::corner (3.0f));
-        g.setColour (edge);
-        g.drawRoundedRectangle (r, theme::corner (3.0f), showing || hit > 0.0f ? 1.6f : 1.0f);
-        g.setColour (text);
-        g.setFont (theme::font (15.0f, true));
-        g.drawText (juce::String::charToString ((juce::juce_wchar) ('A' + b)), r, juce::Justification::centred);
-
-        if (bankHasSamples (b))
-        {
-            g.setColour (theme::bright);
-            g.fillEllipse (r.getRight() - 9.0f, r.getY() + 3.0f, 6.0f, 6.0f);
-        }
-    }
+        paintBankButton (g, bankBounds (b).toFloat().reduced (0.5f), b, b == proc.padBank,
+                         bankFlash[(size_t) b], bankHasSamples (b));
 
     // key to the bank lights
     auto key = bankArea.withTrimmedTop (bankBounds (numBanks - 1).getBottom() - bankArea.getY() + 12);
@@ -327,7 +342,7 @@ void PadGrid::paint (juce::Graphics& g)
     const auto& slices = proc.getData().slices;
     const int selected = selectedIndex();
 
-    paintBanks (g);
+    if (bankBar == nullptr) paintBanks (g);
 
     for (int pad = 0; pad < 16; ++pad)
     {
@@ -398,7 +413,7 @@ void PadGrid::paint (juce::Graphics& g)
 //==============================================================================
 void PadGrid::mouseDown (const juce::MouseEvent& e)
 {
-    if (const int b = bankAt (e.getPosition()); b >= 0)
+    if (const int b = bankBar == nullptr ? bankAt (e.getPosition()) : -1; b >= 0)
     {
         setBank (b);
         return;
@@ -482,5 +497,36 @@ void PadGrid::tick()
         needsRepaint = true;
     }
 
-    if (needsRepaint) repaint();
+    if (needsRepaint)
+    {
+        repaint();
+        if (bankBar != nullptr) bankBar->repaint();
+    }
+}
+
+//==============================================================================
+PadBankBar::PadBankBar (PadGrid& g) : grid (g)
+{
+    setTooltip ("Pad bank: green is the bank shown, a white dot means it has samples, "
+                "blue means a key just played a pad in it");
+}
+
+juce::Rectangle<int> PadBankBar::bankBounds (int bank) const
+{
+    const int gap = 6, n = PadGrid::numBanks;
+    const int w = (getWidth() - gap * (n - 1)) / n;
+    return { bank * (w + gap), 0, w, getHeight() };
+}
+
+void PadBankBar::paint (juce::Graphics& g)
+{
+    for (int b = 0; b < PadGrid::numBanks; ++b)
+        PadGrid::paintBankButton (g, bankBounds (b).toFloat().reduced (0.5f), b, b == grid.getBank(),
+                                  grid.getBankFlash (b), grid.bankHasSamples (b));
+}
+
+void PadBankBar::mouseDown (const juce::MouseEvent& e)
+{
+    for (int b = 0; b < PadGrid::numBanks; ++b)
+        if (bankBounds (b).contains (e.getPosition())) { grid.setBank (b); return; }
 }

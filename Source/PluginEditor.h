@@ -39,8 +39,10 @@ public:
     void resized() override;
 
     /** For a touch screen: the sample display gives up height so the page tabs, the toolbar, the
-        bottom bar and the controls panel get taller and easier to hit. Off: the desktop layout. */
-    void setTouchLayout (bool on) { if (std::exchange (touchLayout, on) != on) resized(); }
+        bottom bar and the controls panel get taller and easier to hit; the pad bank buttons move
+        into the toolbar (one row), so the pads get bigger, and the toolbar's buttons grow.
+        Off: the desktop layout. */
+    void setTouchLayout (bool on);
     bool isTouchLayout() const noexcept { return touchLayout; }
 
     bool keyPressed (const juce::KeyPress&) override;
@@ -190,6 +192,7 @@ private:
 
     // pads
     PadGrid pads;
+    PadBankBar bankBar { pads };   // the pad banks in the toolbar, in the touch layout
 
     juce::Rectangle<int> screenArea, headerArea, historyArea, barArea, panelArea, zoomArea, padArea;
     bool touchLayout = false;

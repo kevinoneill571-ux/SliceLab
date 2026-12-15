@@ -12,9 +12,13 @@
     a pad in that (hidden) bank. Only clicking a bank button changes which bank is shown.
 
     The grid shows one "source": the sample editor's slices (kEditorSource) or a track's pads. */
+class PadBankBar;
+
 class PadGrid : public juce::Component
 {
 public:
+    static constexpr int numBanks = 8;
+
     explicit PadGrid (SliceLabProcessor&);
     ~PadGrid() override;
 
@@ -28,6 +32,7 @@ public:
 
     /** Shows this bank (0 = A). */
     void setBank (int bank);
+    int getBank() const noexcept { return proc.padBank.load(); }
 
     /** kEditorSource for the sample editor, or a track index. */
     void setSource (int source);
@@ -46,8 +51,18 @@ public:
     /** A typing key was pressed while LEARN waits: say for a few seconds that it needs MIDI. */
     void showLearnNeedsMidi();
 
+    /** Shows the bank buttons in `bar` (in the toolbar, say) instead of above the pads, so the
+        pads get their room; nullptr puts them back. */
+    void setBankBar (PadBankBar* bar);
+
+    bool bankHasSamples (int bank) const;
+    /** How brightly bank's button shows a key played a pad in it (1 just now, fading to 0). */
+    float getBankFlash (int bank) const { return bankFlash[(size_t) bank]; }
+
+    /** Draws one bank button (also used by PadBankBar). */
+    static void paintBankButton (juce::Graphics&, juce::Rectangle<float>, int bank, bool showing, float hit, bool hasSamples);
+
 private:
-    static constexpr int numBanks = 8;
 
     int padAt (juce::Point<int>) const;   // 0..15 or -1
     int bankAt (juce::Point<int>) const;  // 0..7 or -1
@@ -55,7 +70,6 @@ private:
     juce::Rectangle<int> bankBounds (int bank) const;
     bool isTrack() const noexcept { return source >= 0 && source < proc.getNumTracks(); }
     bool padExists (int index) const;
-    bool bankHasSamples (int bank) const;
     int  selectedIndex() const;
     void releaseHeld();
     void resetCounts();
@@ -80,5 +94,23 @@ private:
     std::array<float, numBanks> bankFlash {};
     int source = SliceLabProcessor::kEditorSource;
     int heldSource = 0, heldIndex = -1;
+    PadBankBar* bankBar = nullptr;   // set: the bank buttons are there, not here
     uint32_t learnHintUntil = 0;   // ms counter; the "needs MIDI" hint shows until then
+};
+
+/** The pad bank buttons A-H in one row, for a toolbar: they work as the ones above the pads do
+    (PadGrid::setBankBar moves them here). Green = the bank shown, white dot = it has samples,
+    blue = a key just played a pad in it. */
+class PadBankBar : public juce::Component,
+                   public juce::SettableTooltipClient
+{
+public:
+    explicit PadBankBar (PadGrid&);
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+
+    juce::Rectangle<int> bankBounds (int bank) const;
+
+private:
+    PadGrid& grid;
 };

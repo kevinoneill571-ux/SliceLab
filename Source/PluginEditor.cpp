@@ -53,7 +53,9 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p, SliceLabHostOptions hostOp
     redoButton.onClick = [this] { applyHistoryEdit (true); };
     addAndMakeVisible (undoButton);
     addAndMakeVisible (redoButton);
-    addAndMakeVisible (skinPicker);
+    addChildComponent (skinPicker);
+    skinPicker.setVisible (host.showSkinPicker);
+    addChildComponent (bankBar);
 
     toolbarPlay.onClick = [this] { toolbarPlayback (true); };
     toolbarStop.onClick = [this] { toolbarPlayback (false); };
@@ -359,6 +361,13 @@ void SliceLabEditor::paint (juce::Graphics& g)
     g.fillRoundedRectangle (padArea.toFloat(), theme::corner (6.0f));
 }
 
+void SliceLabEditor::setTouchLayout (bool on)
+{
+    if (std::exchange (touchLayout, on) == on) return;
+    pads.setBankBar (on ? &bankBar : nullptr);
+    resized();
+}
+
 void SliceLabEditor::resized()
 {
     auto r = getLocalBounds().reduced (10);
@@ -376,22 +385,32 @@ void SliceLabEditor::resized()
     headerArea = s.removeFromTop (headerH);
     historyArea = s.removeFromTop (historyH);
     auto historyControls = historyArea.reduced (10, 6);
-    redoButton.setBounds (historyControls.removeFromRight (57));
+    // the touch layout's buttons are wider (and taller, with the row)
+    const auto tw = [this] (int desktop, int touch) { return touchLayout ? touch : desktop; };
+    redoButton.setBounds (historyControls.removeFromRight (tw (57, 74)));
     historyControls.removeFromRight (6);
-    undoButton.setBounds (historyControls.removeFromRight (57));
+    undoButton.setBounds (historyControls.removeFromRight (tw (57, 74)));
     historyControls.removeFromRight (14);
-    toolbarRecordSetup.setBounds (historyControls.removeFromRight (28));
+    toolbarRecordSetup.setBounds (historyControls.removeFromRight (tw (28, 36)));
     historyControls.removeFromRight (3);
-    toolbarRecord.setBounds (historyControls.removeFromRight (58));
+    toolbarRecord.setBounds (historyControls.removeFromRight (tw (58, 78)));
     historyControls.removeFromRight (8);
-    toolbarStop.setBounds (historyControls.removeFromRight (62));
+    toolbarStop.setBounds (historyControls.removeFromRight (tw (62, 78)));
     historyControls.removeFromRight (6);
-    toolbarPlay.setBounds (historyControls.removeFromRight (62));
+    toolbarPlay.setBounds (historyControls.removeFromRight (tw (62, 78)));
     historyControls.removeFromRight (14);
-    toolbarQuantize.setBounds (historyControls.removeFromRight (124));
+    toolbarQuantize.setBounds (historyControls.removeFromRight (tw (124, 140)));
     historyControls.removeFromRight (8);
-    toolbarTarget.setBounds (historyControls.removeFromRight (260));
-    skinPicker.setBounds (historyControls.removeFromLeft (juce::jmin (230, juce::jmax (0, historyControls.getWidth() - 10))));
+    toolbarTarget.setBounds (historyControls.removeFromRight (tw (260, 210)));
+    historyControls.removeFromRight (14);
+    if (skinPicker.isVisible())
+    {
+        skinPicker.setBounds (historyControls.removeFromLeft (juce::jmin (230, juce::jmax (0, historyControls.getWidth() - 10))));
+        historyControls.removeFromLeft (14);
+    }
+    // the pad banks, on the pages with pads
+    bankBar.setVisible (touchLayout && ! fullPage());
+    bankBar.setBounds (historyControls.removeFromLeft (juce::jmin (historyControls.getWidth(), 8 * 64 + 7 * 6)));
 
     if (drumMode() || seqMode())
     {
@@ -519,8 +538,11 @@ void SliceLabEditor::resized()
             b.removeFromLeft (4);
         }
         b.removeFromLeft (8);
-        crateDigger.setBounds (b.removeFromLeft (98));
-        b.removeFromLeft (8);
+        if (crateDigger.isVisible())
+        {
+            crateDigger.setBounds (b.removeFromLeft (98));
+            b.removeFromLeft (8);
+        }
 
         sliceToTrack.setBounds (b.removeFromRight (150));
         b.removeFromRight (8);
@@ -619,6 +641,7 @@ void SliceLabEditor::setViewMode (int mode)
                                 (juce::Component*) &slicePlus, (juce::Component*) &sliceToTrack,
                                 (juce::Component*) &libraryButton, (juce::Component*) &crateDigger })
         c->setVisible (ed);
+    crateDigger.setVisible (ed && host.showCrateDigger);
     trimSample.setVisible (ed && currentTab == Tab::trim);
     library.setVisible (ed && libraryButton.getToggleState());
     for (juce::Component* c : { (juce::Component*) &trackWave, (juce::Component*) &trackPanel,

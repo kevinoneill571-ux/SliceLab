@@ -34,6 +34,13 @@ struct SliceLabHostOptions
         a touch screen, where a finger needs more room than a mouse pointer. */
     int minimumMenuItemHeight = 0;
 
+    /** Off: no Crate-Digger button on the Edit page (for a host without Crate-Digger). */
+    bool showCrateDigger = true;
+
+    /** Off: no skin picker in the toolbar (the host offers the skins somewhere else, with
+        theme::skins() and theme::reskin()). */
+    bool showSkinPicker = true;
+
     /** Where the app's own audio interface settings are, as the Sampler page names them. */
     juce::String audioSettingsName = "Options > Audio/MIDI Settings";
 };
