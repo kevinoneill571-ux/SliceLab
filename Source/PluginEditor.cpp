@@ -377,7 +377,7 @@ void SliceLabEditor::resized()
     // 40% of the height on the Pi's screen) and gives them to the rows you press.
     const int headerH  = touchLayout ? 76 : 58;
     const int historyH = touchLayout ? 58 : 46;
-    const int barH     = touchLayout ? 64 : 46;
+    const int barH     = touchLayout ? 78 : 46;
     const int panelH   = touchLayout ? 208 : 132;
     const int tuneH    = touchLayout ? 100 : 76;
 
