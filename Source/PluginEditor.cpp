@@ -8,6 +8,7 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p, SliceLabHostOptions hostOp
       library (p), samplerScreen (p), samplerPanel (p), bassView (p), drumView (p), seqView (p), gridView (p), patternsView (p),
       transport (p), pads (p)
 {
+    lnf.minimumMenuItemHeight = host.minimumMenuItemHeight;
     setLookAndFeel (&lnf);
 
     // ---- header

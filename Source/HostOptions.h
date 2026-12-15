@@ -30,6 +30,10 @@ struct SliceLabHostOptions
         Record does; Rec again stops. (Elsewhere Rec records patterns, as always.) */
     bool recordSamplesFromToolbar = false;
 
+    /** At least this tall, the items of SliceLab's popup menus and its combo boxes' lists (0: as they are). For
+        a touch screen, where a finger needs more room than a mouse pointer. */
+    int minimumMenuItemHeight = 0;
+
     /** Where the app's own audio interface settings are, as the Sampler page names them. */
     juce::String audioSettingsName = "Options > Audio/MIDI Settings";
 };

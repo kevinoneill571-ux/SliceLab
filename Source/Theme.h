@@ -217,6 +217,16 @@ namespace theme
         }
 
         juce::Font getPopupMenuFont() override { return font (16.0f); }
+
+        /** Menu items at least this tall (a host option, for touch screens); 0: as they are. */
+        int minimumMenuItemHeight = 0;
+
+        void getIdealPopupMenuItemSize (const juce::String& text, bool isSeparator, int standardHeight,
+                                        int& width, int& height) override
+        {
+            LookAndFeel_V4::getIdealPopupMenuItemSize (text, isSeparator, standardHeight, width, height);
+            if (! isSeparator) height = juce::jmax (height, minimumMenuItemHeight);
+        }
         juce::Font getLabelFont (juce::Label& l) override { return l.getFont(); }
     };
 
