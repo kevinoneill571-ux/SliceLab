@@ -415,6 +415,15 @@ public:
     int getSequencerVersion() const noexcept { return seqVersion.load(); }
     /** Writes what Rec caught into the pattern (the processor's timer does this every 20 ms). */
     void drainRecordedHits();
+
+    /** Erase (as on an MPC): while it is held and the sequencer plays a pattern, each pad or key you
+        hold clears its own steps from that pattern as the playhead passes them (a pad clicked on
+        screen clears the step it lands on). Pads still sound, and nothing is recorded. One hold is
+        one undo step. Message thread; SliceBox's panel holds it with Shift + Tap Tempo. */
+    void setErase (bool held);
+    bool isErasing() const noexcept { return eraseHeld.load (std::memory_order_relaxed); }
+    /** Clears what Erase asked for (the timer does this too). */
+    void drainErased();
     /** Track index for a uid, -1 = gone. */
     int trackIndexForUid (int uid) const noexcept;
 
@@ -645,6 +654,20 @@ private:
     static constexpr int kBassSource = -50;                // pendingOffs for sequencer bass notes
     juce::AbstractFifo recFifo { 512 };
     std::array<seq::RecordedHit, 512> recHits;
+
+    // Erase. The pads held down (audio thread), each erasing its lane's step as the playhead reaches it.
+    struct ErasePad { seq::LaneKind kind = seq::LaneKind::drum; int index = 0, trackUid = 0, channel = 0, note = -1, lastStep = -1; };
+    std::array<ErasePad, 16> erasePads;
+    int numErasePads = 0;
+    int eraseChannel = 0, eraseNote = -1;      // the note being handled, to match its note-off (-1: a one-off)
+    std::atomic<bool> eraseHeld { false };
+    juce::AbstractFifo eraseFifo { 512 };
+    std::array<seq::EraseRequest, 512> eraseRequests;
+    juce::ValueTree eraseHistoryStart;
+    void holdErasePad (seq::LaneKind, int index, int trackUid);
+    void releaseErasePad (int channel, int note);
+    bool queueErase (ErasePad&);
+    void endEraseHistory();
     int midiOffset = 0;                                    // sample of the MIDI event being handled
     int clickLeft = 0;                                     // Rec's metronome click (audio thread)
     double clickPhase = 0.0, clickInc = 0.0;

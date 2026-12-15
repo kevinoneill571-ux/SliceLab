@@ -90,6 +90,9 @@ On every page, they sit at the right end of the banner directly below the naviga
 Next to them are the master transport buttons: green **Play** plays the Grid arrangement as arranged (an empty Grid
 plays nothing), **Stop** stops whatever is playing, and red **Rec** records a new pattern for the page that's open.
 A short note beside them says what Play and Rec will do on this page.
+**Erase** (as on an MPC; no button yet: SliceBox's control panel holds it with Shift + Tap Tempo, through
+`setErase`): while it's held and a pattern plays, each pad or key you hold clears its own steps as the
+playhead passes them. Pads still sound and nothing is recorded; one hold is one Undo.
 A drag is one edit. Use the buttons or Cmd+Z and Cmd+Shift+Z (up to 16 edits per instance).
 Preview, navigation, and writes to files do not create history entries.
 
