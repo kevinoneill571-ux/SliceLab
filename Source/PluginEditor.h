@@ -21,6 +21,7 @@
 #include "PatternsView.h"
 #include "Widgets.h"
 #include "Theme.h"
+#include "HostOptions.h"
 
 /** MPC-style layout: the sample screen on top (header, waveform, tab panel, bottom bar)
     and the pad section below it. */
@@ -30,7 +31,7 @@ class SliceLabEditor : public juce::AudioProcessorEditor,
                        private juce::Timer
 {
 public:
-    explicit SliceLabEditor (SliceLabProcessor&);
+    explicit SliceLabEditor (SliceLabProcessor&, SliceLabHostOptions = {});
     ~SliceLabEditor() override;
 
     void paint (juce::Graphics&) override;
@@ -102,6 +103,7 @@ private:
     bool releaseTypingPads (bool force);
 
     SliceLabProcessor& proc;
+    const SliceLabHostOptions host;   // extras for SliceBox; all off in the plugin
     theme::StartWithSavedSkin startSkin;   // before anything takes up a colour
     theme::LookAndFeel lnf;
     juce::TooltipWindow tooltips { this, 700 };
@@ -133,7 +135,12 @@ private:
     DataField master { "Master" };
     DataField tempo { "Tempo" };   // standalone app only: there's no Live to give the tempo
     juce::TextButton exportButton { "Export" };
-    ExportPanel exportPanel { proc };
+    juce::TextButton importButton { "Import" };   // only when the host sets importSamples
+    ExportPanel exportPanel { proc, host };
+    /** Adds samples as programs and opens the Edit page (Import's result). */
+    void addImportedSamples (const juce::Array<juce::File>&);
+    /** On the Sampler page with recordSamplesFromToolbar: Rec starts and stops a take. */
+    bool toolbarRecordsSamples() const noexcept;
     std::unique_ptr<juce::ParameterAttachment> masterAttachment;
 
     // screen

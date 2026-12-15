@@ -547,6 +547,7 @@ codesign --force --deep -s - "$A/Standalone/SliceLab.app" && ditto "$A/Standalon
 - `Source/HybridDrums.*`: the Drums page's Hybrid machine (circuit models from the schematic; the hi-hat and cymbal samples are synthesised at start-up)
 - `Source/Sequencer.*`: patterns, lanes and steps, the song (rows of pattern blocks), recording, and the engine that plays them in time with Live
 - `Source/StemExport.*`: stem export (offline pattern and song render, recording from Live, WAV files); `ExportPanel.*`: its panel
+- `Source/HostOptions.h`: extras an app that shows SliceLab's editor can turn on (SliceBox's Import button, SD-card export, Rec on the Sampler page); all off in the plugin
 - `Source/PluginMain.cpp`: the plugin's entry point (`createPluginFilter`), kept out of the libraries
 - `Source/PluginProcessor.*`: 32-voice slice sampler, MIDI-channel routing to tracks, undo, state save/load, `.slicetrack` files
 - `Source/WaveformView.*`, `PadGrid.*`, `Panels.*` (CHOP / TRIM / PAD / PROCESS tabs), `SamplerView.*` (Sampler page), `BassView.*` (Bass page), `DrumView.*` (Drums and Sequencer pages), `GridView.*` (Grid page), `PatternsView.*` (Patterns page), `TrackView.*` (tracks view waveform and panel), `TuneStrip.*` (key / tempo / pitch strip), `LibraryPanel.*` (sample library list), `Widgets.*` (MPC-style fields and buttons), `Theme.h`, `PluginEditor.*`: UI

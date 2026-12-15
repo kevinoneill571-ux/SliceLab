@@ -2,8 +2,8 @@
 
 using namespace slicelab;
 
-SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
-    : AudioProcessorEditor (p), proc (p),
+SliceLabEditor::SliceLabEditor (SliceLabProcessor& p, SliceLabHostOptions hostOptions)
+    : AudioProcessorEditor (p), proc (p), host (std::move (hostOptions)),
       wave (p), tuneStrip (p), chopPanel (p, wave), trimPanel (p, wave), slicePanel (p), processPanel (p, wave), trackWave (p), trackPanel (p),
       library (p), samplerScreen (p), samplerPanel (p), bassView (p), drumView (p), seqView (p), gridView (p), patternsView (p),
       transport (p), pads (p)
@@ -110,6 +110,15 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
     exportButton.onClick = [this] { exportPanel.open(); };
     exportButton.getProperties().set ("redToggle", true);   // red while recording stems
     addAndMakeVisible (exportButton);
+    importButton.setTooltip ("Add samples from an SD card or USB drive: each becomes a program");
+    importButton.onClick = [this]
+    {
+        if (host.importSamples)
+            host.importSamples ([safe = juce::Component::SafePointer<SliceLabEditor> (this)] (const juce::Array<juce::File>& files)
+                                { if (safe != nullptr) safe->addImportedSamples (files); });
+    };
+    addChildComponent (importButton);
+    importButton.setVisible (host.importSamples != nullptr);
 
     // ---- screen
     addAndMakeVisible (wave);
@@ -126,6 +135,8 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
 
     addChildComponent (samplerScreen);
     addChildComponent (samplerPanel);
+    samplerPanel.setAudioSettingsName (host.audioSettingsName);
+    samplerScreen.audioSettingsName = host.audioSettingsName;
     samplerScreen.onThresholdChanged = [this] { samplerPanel.refresh(); };
     samplerPanel.onStatus = [this] (const juce::String& s, bool err) { setStatus (s, err); };
     samplerPanel.onKept = [this] (int idx)
@@ -421,6 +432,11 @@ void SliceLabEditor::resized()
     }
     exportButton.setBounds (h.removeFromRight (76).reduced (0, 7));
     h.removeFromRight (10);
+    if (importButton.isVisible())
+    {
+        importButton.setBounds (h.removeFromRight (76).reduced (0, 7));
+        h.removeFromRight (10);
+    }
     if (gridMode() || patternsMode())
     {
         placeMaster();
@@ -569,6 +585,7 @@ void SliceLabEditor::setViewMode (int mode)
     digPage.setVisible (showingDig);
    #endif
     exportButton.setVisible (! showingDig);
+    importButton.setVisible (host.importSamples != nullptr && ! showingDig);
     master.setVisible (! showingDig);
     tempo.setVisible (! showingDig);
    #if SLICELAB_WITH_DIG
@@ -844,6 +861,22 @@ void SliceLabEditor::refreshToolbarPlayback()
                                      : bassMode() ? "Record a Bass pattern"
                                      : drumMode() ? "Save the working pattern (its steps and the knobs as they are) as a new pattern. Nothing starts playing."
                                                   : "Record a pattern for the selected track");
+    if (toolbarRecordsSamples())
+    {
+        const auto st = proc.getRecState();
+        const bool sampling = st == SliceLabProcessor::RecState::recording || st == SliceLabProcessor::RecState::armed;
+        // no interface inputs (and not resampling SliceLab's own output): nothing to record
+        const bool noInput = proc.isStandaloneApp() && proc.sampler.source == SliceLabProcessor::RecSource::sidechain
+                          && proc.getNumAudioInputs() == 0 && ! sampling;
+        recLine = sampling ? "Rec: recording the input" : noInput ? "Rec: no audio input" : "Rec: records the audio input";
+        toolbarTarget.setText (playLine + "\n" + recLine, juce::dontSendNotification);
+        toolbarRecord.setButtonText ("Rec");
+        toolbarRecord.setToggleState (sampling, juce::dontSendNotification);
+        toolbarRecord.setEnabled (! noInput);
+        toolbarRecord.setTooltip (sampling ? "Stop recording"
+                                  : noInput ? "No audio input: pick your audio interface in " + host.audioSettingsName
+                                            : "Record from the audio input");
+    }
 }
 
 void SliceLabEditor::toolbarPlayback (bool play)
@@ -865,9 +898,33 @@ void SliceLabEditor::toolbarPlayback (bool play)
     refreshToolbarPlayback();
 }
 
+bool SliceLabEditor::toolbarRecordsSamples() const noexcept
+{
+    return host.recordSamplesFromToolbar && samplerMode()
+        && proc.getSequencer().getTakeState() == seq::TakeState::idle;
+}
+
+void SliceLabEditor::addImportedSamples (const juce::Array<juce::File>& files)
+{
+    if (files.isEmpty()) return;
+    setViewMode (0);
+    library.addFiles (files);   // each becomes a program; it says what it added
+    programChanged();
+}
+
 void SliceLabEditor::toggleToolbarRecord()
 {
     auto& sequencer = proc.getSequencerUnlocked();
+    if (toolbarRecordsSamples())
+    {
+        // the Sampler page: Rec records from the audio input, as the page's Record button does
+        const auto st = proc.getRecState();
+        if (st == SliceLabProcessor::RecState::recording || st == SliceLabProcessor::RecState::armed) proc.stopRecording();
+        else proc.startRecording();
+        samplerPanel.refresh();
+        refreshToolbarPlayback();
+        return;
+    }
     if (sequencer.getTakeState() != seq::TakeState::idle)
         sequencer.stopTake();
     else if (drumMode())
