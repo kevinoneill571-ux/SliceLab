@@ -1,6 +1,5 @@
 #include "PluginProcessor.h"
 #include "StemExport.h"
-#include "PluginEditor.h"
 #include "SampleOps.h"
 #include <cstring>
 #include <cmath>
@@ -3125,15 +3124,4 @@ void SliceLabProcessor::restoreStateTree (const juce::ValueTree& root, bool hist
 
     publish (std::move (d), true);
     if (history) requestRender (true);
-}
-
-//==============================================================================
-juce::AudioProcessorEditor* SliceLabProcessor::createEditor()
-{
-    return new SliceLabEditor (*this);
-}
-
-juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
-{
-    return new SliceLabProcessor();
 }

@@ -18,7 +18,9 @@
 #include "../Source/StemExport.h"
 #include "../Source/ExportPanel.h"
 #include "../Source/DrumView.h"
-#include "../Source/DigPage.h"
+#if SLICELAB_WITH_DIG
+ #include "../Source/DigPage.h"
+#endif
 #include <cmath>
 #include <algorithm>
 #include <iostream>
@@ -30,6 +32,10 @@ static int failures = 0;
                               else { std::cout << "  FAIL " << msg << "\n"; ++failures; } } while (0)
 
 static constexpr double SR = 44100.0;
+
+/** The page selector's button for the button number written in these tests, which count the Dig
+    button (Sampler 0, Dig 1, Edit 2 ... Grid 8). A build without Dig has no Dig button. */
+static int pageButton (int withDig) { return SLICELAB_WITH_DIG || withDig < 1 ? withDig : withDig - 1; }
 
 static juce::AudioBuffer<float> makeDrumLoop (const std::vector<int>& hits, int length)
 {
@@ -134,6 +140,7 @@ int main()
         CHECK (fewer.size() < found.size(), "longer min-slice gives fewer slices (" + std::to_string (fewer.size()) + ")");
     }
 
+   #if SLICELAB_WITH_DIG
     std::cout << "Dig page\n";
     {
         const auto index = DigPage::resource ("/");
@@ -185,6 +192,8 @@ int main()
         const auto full = dig.receiveSample (R"({"version":1,"title":"Tone"})", b64);
         CHECK (full.getProperty ("says", {}).toString() == "The program library is full.", "SliceLab's reason reaches the page");
     }
+
+   #endif
 
     std::cout << "Crate-Digger import\n";
     {
@@ -641,7 +650,7 @@ int main()
                     // Dig (page 1) opens a web view, which needs a display, so it is left out here.
                     for (const int page : { 0, 3, 4, 5, 6, 7, 8, 2 })
                     {
-                        navigation->setSelected (page, true);
+                        navigation->setSelected (pageButton (page), true);
                         CHECK (undo->isVisible() && redo->isVisible()
                                && undo->getBounds() == undoBounds && redo->getBounds() == redoBounds,
                                "Undo and Redo stay anchored on page " + std::to_string (page));
@@ -761,8 +770,10 @@ int main()
             textTarget->textDropped (url, 10, 10);
             CHECK (t.getData().numSamples() == 44100, "dropping a file:// URL loads it");
             CHECK (! textTarget->isInterestedInTextDrag ("hello"), "ignores plain text drags");
-            CHECK (t.isAudioFileExtension (juce::File ("/x/Kick.AIF")) && t.isAudioFileExtension (juce::File ("/x/a.m4a")),
-                   "recognises aif / m4a extensions");
+            CHECK (t.isAudioFileExtension (juce::File ("/x/Kick.AIF")), "recognises aif extensions");
+           #if JUCE_MAC   // m4a is read by Core Audio; JUCE has no m4a reader elsewhere
+            CHECK (t.isAudioFileExtension (juce::File ("/x/a.m4a")), "recognises m4a extensions");
+           #endif
         }
 
         std::cout << "Pitch and tempo in the plugin\n";
@@ -1078,7 +1089,7 @@ int main()
                            "Play on Tracks plays the Grid arrangement, not the selected track");
                     for (int page : { 4, 5 })
                     {
-                        pages->setSelected (page, true);
+                        pages->setSelected (pageButton (page), true);
                         CHECK (playButton->getBounds() == playBounds && stopButton->getBounds() == stopBounds
                                && stopButton->isEnabled() && tp.getSequencer().toolbarTarget() == seq::Sequencer::toolbarGrid,
                                "the Grid keeps playing across Bass and Drums");
@@ -1087,7 +1098,7 @@ int main()
                     tp.processBlock (out, midi);
                     CHECK (! tp.getSequencer().isRunning() && out.getMagnitude (300, 212) < 1.0e-6f,
                            "banner Stop cuts the sequenced audio");
-                    pages->setSelected (5, true);
+                    pages->setSelected (pageButton (5), true);
                     playButton->onClick();
                     tp.processBlock (out, midi);
                     CHECK (tp.getSequencer().getSongBeat() >= 0.0 && tp.getTriggerCount (0, 0) == 2 && tp.getTriggerCount (1, 0) == 0,
@@ -1095,7 +1106,7 @@ int main()
                     stopButton->onClick();
                     tp.processBlock (out, midi);
 
-                    pages->setSelected (8, true);
+                    pages->setSelected (pageButton (8), true);
                     CHECK (playButton->getBounds() == playBounds && stopButton->getBounds() == stopBounds,
                            "Grid uses the same banner buttons");
                     playButton->onClick();
@@ -1193,7 +1204,7 @@ int main()
 
                     juce::MidiBuffer empty;
                     CHECK (! playButton->isEnabled(), "with nothing on the Grid, the master Play is off");
-                    pages->setSelected (4, true);
+                    pages->setSelected (pageButton (4), true);
                     CHECK (rec->isEnabled(), "Bass has access to banner Rec");
                     rec->onClick();
                     CHECK (advance (seq::TakeState::recording), "the Bass take counts in and records");
@@ -1202,7 +1213,7 @@ int main()
                     CHECK (! sq.recordCutoff (80), "a Bass take cannot capture drum cutoff automation");
                     CHECK (advance (seq::TakeState::idle) && sq.isRunning() && sq.toolbarTarget() == 0,
                            "a finished take loops without an explicit Play click");
-                    pages->setSelected (5, true);
+                    pages->setSelected (pageButton (5), true);
                     CHECK (stopButton->isEnabled(), "Stop is enabled while the finished take loops");
                     stopButton->onClick();
                     p.processBlock (io, empty);
@@ -1215,12 +1226,12 @@ int main()
                     stopButton->onClick();
                     p.processBlock (io, empty);
 
-                    pages->setSelected (2, true);
+                    pages->setSelected (pageButton (2), true);
                     p.currentTrack = 0;
                     rec->onClick();
                     CHECK (advance (seq::TakeState::recording), "Edit can arm a take for the selected track");
                     p.currentTrack = 1;
-                    pages->setSelected (3, true);
+                    pages->setSelected (pageButton (3), true);
                     sendMixedHits();
                     CHECK (onlyPart (seq::RowKind::track, first), "the track take stays locked after changing tracks");
                     stopButton->onClick();
@@ -2190,7 +2201,7 @@ int main()
                 editor->setSize (1100, 880);
                 SegmentedControl* pages = nullptr;
                 for (auto* child : editor->getChildren())
-                    if (auto* control = dynamic_cast<SegmentedControl*> (child); control && control->getSelected() == 8) pages = control;
+                    if (auto* control = dynamic_cast<SegmentedControl*> (child); control && control->getSelected() == pageButton (8)) pages = control;
                 CHECK (pages != nullptr, "found the page selector on the Grid page");
                 if (pages == nullptr) continue;
                 juce::AudioBuffer<float> io (2, 512);
@@ -2213,7 +2224,8 @@ int main()
                 const char* names[] = { "Sampler", "Dig", "Edit", "Tracks", "Bass", "Drums", "Sequencer", "Patterns", "Grid" };
                 for (const int page : { 5, 0, 2, 3, 4, 6, 7, 1, 8, 5 })
                 {
-                    pages->setSelected (page, true);
+                    if (! SLICELAB_WITH_DIG && page == 1) continue;
+                    pages->setSelected (pageButton (page), true);
                     CHECK (loudness (100) > 0.01f, std::string ("the Grid keeps playing on the ") + names[page] + " page " + how);
                 }
                 // stopped, the other pages go back to playing their own pattern with Live
@@ -2221,7 +2233,7 @@ int main()
                 {
                     live.playing = false;
                     loudness (4);
-                    pages->setSelected (6, true);
+                    pages->setSelected (pageButton (6), true);
                     loudness (4);
                     CHECK (! p.getSequencer().playsSong(), "once Live stops, the Sequencer page plays its pattern again");
                 }
@@ -2299,21 +2311,21 @@ int main()
 
                 if (pages != nullptr)
                 {
-                    pages->setSelected (2, true);
+                    pages->setSelected (pageButton (2), true);
                     constexpr int edit = SliceLabProcessor::kEditorSource;
                     CHECK (playsBank (edit, 7), "all 16 typing keys play bank H on Edit, including P for H16");
                     midi.addEvent (juce::MidiMessage::noteOn (1, p.getRootNote(), 1.0f), 0);
                     p.processBlock (output, midi);
                     CHECK (p.getTriggerCount (edit, 0) == 1, "incoming MIDI keeps its absolute Low Key mapping in bank H");
                     midi.clear();
-                    pages->setSelected (3, true);
+                    pages->setSelected (pageButton (3), true);
                     p.padBank = 1;
                     p.assignChopToPad (1, b16, -1);
                     CHECK (editor->keyPressed (plainP), "empty B16 consumes P on Tracks");
                     p.processBlock (output, midi);
                     CHECK (p.getTriggerCount (1, b16) == 1 && p.getTriggerCount (1, a16) == 1,
                            "empty B16 cannot fall through to another pad");
-                    pages->setSelected (4, true);
+                    pages->setSelected (pageButton (4), true);
                     CHECK (! editor->keyPressed (plainP), "P remains available to the host outside Edit and Tracks");
                 }
             }
@@ -3104,7 +3116,7 @@ int main()
                 std::unique_ptr<juce::AudioProcessorEditor> editor (p.createEditor());
                 SegmentedControl* pages = nullptr;
                 for (auto* child : editor->getChildren())
-                    if (auto* control = dynamic_cast<SegmentedControl*> (child); control && control->getSelected() == 7)
+                    if (auto* control = dynamic_cast<SegmentedControl*> (child); control && control->getSelected() == pageButton (7))
                         pages = control;
                 CHECK (pages != nullptr, "the editor exposes its page selector");
                 if (pages != nullptr)
@@ -3121,7 +3133,7 @@ int main()
                     };
                     const auto clickOpen = [&] (int index)
                     {
-                        pages->setSelected (7, true);
+                        pages->setSelected (pageButton (7), true);
                         std::vector<juce::Button*> buttons;
                         findOpen (findOpen, *editor, buttons);
                         CHECK (buttons.size() == 3, "all three pattern rows have an Open button");

@@ -10,7 +10,12 @@
 #include "SamplerView.h"
 #include "BassView.h"
 #include "DrumView.h"
-#include "DigPage.h"
+#ifndef SLICELAB_WITH_DIG
+ #define SLICELAB_WITH_DIG 1   // CMake sets it: -DSLICELAB_WITH_DIG=OFF builds without the web view and the Dig page
+#endif
+#if SLICELAB_WITH_DIG
+ #include "DigPage.h"
+#endif
 #include "ExportPanel.h"
 #include "GridView.h"
 #include "PatternsView.h"
@@ -102,10 +107,15 @@ private:
     juce::TooltipWindow tooltips { this, 700 };
 
     // header
-    SegmentedControl viewSwitch { { "Sampler", "Dig", "Edit", "Tracks", "Bass", "Drums", "Sequencer", "Patterns", "Grid" } };
     /** The page (proc.viewMode) each button of viewSwitch shows, left to right. The page numbers
         are saved with the set, so they keep their old values whatever order the buttons are in. */
+   #if SLICELAB_WITH_DIG
+    SegmentedControl viewSwitch { { "Sampler", "Dig", "Edit", "Tracks", "Bass", "Drums", "Sequencer", "Patterns", "Grid" } };
     static constexpr int pageOfButton[] = { 2, kDigPage, 0, 1, 3, 4, 5, 7, 6 };
+   #else
+    SegmentedControl viewSwitch { { "Sampler", "Edit", "Tracks", "Bass", "Drums", "Sequencer", "Patterns", "Grid" } };
+    static constexpr int pageOfButton[] = { 2, 0, 1, 3, 4, 5, 7, 6 };
+   #endif
     static constexpr int numPageButtons = (int) std::size (pageOfButton);
     SampleBox sampleBox;
     juce::TextButton prevArrow { juce::String::fromUTF8 ("\xe2\x97\x80") }, nextArrow { juce::String::fromUTF8 ("\xe2\x96\xb6") };
@@ -127,7 +137,9 @@ private:
     std::unique_ptr<juce::ParameterAttachment> masterAttachment;
 
     // screen
+   #if SLICELAB_WITH_DIG
     DigPage digPage;
+   #endif
     WaveformView wave;
     TuneStrip tuneStrip;
     ChopPanel chopPanel;
