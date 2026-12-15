@@ -1300,12 +1300,17 @@ bool SliceLabEditor::playTypingPad (const juce::KeyPress& key)
 {
     const int code = key.getKeyCode();
     if (code < 'A' || code > 'z' || key.getModifiers().isAnyModifierKeyDown()
-        || dynamic_cast<juce::TextEditor*> (getCurrentlyFocusedComponent()) != nullptr
-        || proc.isLearningLowKey()) return false;
+        || dynamic_cast<juce::TextEditor*> (getCurrentlyFocusedComponent()) != nullptr) return false;
 
     const auto* end = typingPadKeys + typingPadsPerBank;
     const auto* found = std::find (typingPadKeys, end, (char) juce::CharacterFunctions::toUpperCase ((juce::juce_wchar) code));
     if (found == end) return false;
+    if (proc.isLearningLowKey())
+    {
+        // LEARN waits for a MIDI note: a typing key has none, so say so instead of playing a pad
+        pads.showLearnNeedsMidi();
+        return true;
+    }
     const int slot = (int) (found - typingPadKeys);
     auto& held = heldTypingPads[(size_t) slot];
     if (held.index >= 0) return true;  // ignore OS key repeat, even if the bank changes while held
