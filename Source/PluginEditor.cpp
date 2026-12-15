@@ -13,8 +13,10 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p)
     // ---- header
     viewSwitch.onChange = [this] (int b) { setViewMode (pageOfButton[juce::jlimit (0, numPageButtons - 1, b)]); };
     addAndMakeVisible (viewSwitch);
+   #if SLICELAB_WITH_DIG
     addChildComponent (digPage);
     digPage.onSample = [this] (const juce::File& folder) { return loadDigSample (folder); };
+   #endif
 
     sampleBox.onClick = [this] { if (tracksMode()) showTrackMenu(); else openFileChooser(); };
     addAndMakeVisible (sampleBox);
@@ -376,7 +378,9 @@ void SliceLabEditor::resized()
         auto patternControls = s.removeFromTop (46).reduced (10, 0);
         transport.setBounds (patternControls.removeFromLeft (juce::jmin (patternControls.getWidth(), 554)));
     }
+   #if SLICELAB_WITH_DIG
     digPage.setBounds (s);
+   #endif
     bassView.setBounds (s);
     drumView.setBounds (s);
     seqView.setBounds (s);
@@ -556,14 +560,20 @@ void SliceLabEditor::setViewMode (int mode)
     if (mode != page()) releaseTypingPads (true);
     stopPlayButton();
     const bool wasGrid = gridMode();
+   #if SLICELAB_WITH_DIG
     if (showingDig && mode != kDigPage) digPage.pausePreview();
     showingDig = mode == kDigPage;
+   #endif
     if (! showingDig) proc.viewMode = juce::jlimit (0, (int) SliceLabProcessor::kLastPage, mode);
+   #if SLICELAB_WITH_DIG
     digPage.setVisible (showingDig);
+   #endif
     exportButton.setVisible (! showingDig);
     master.setVisible (! showingDig);
     tempo.setVisible (! showingDig);
+   #if SLICELAB_WITH_DIG
     if (showingDig) digPage.open();
+   #endif
     const bool ed = editMode(), tr = tracksMode(), sm = samplerMode(), bm = bassMode(), dm = drumMode(), qm = seqMode(), gm = gridMode();
     // the Grid page plays the song; the Drums and Sequencer pages play the pattern you're editing
     if (wasGrid != gm) proc.getSequencerUnlocked().clearToolbarStop();
@@ -1300,8 +1310,13 @@ namespace
 {
     juce::File cratePending()
     {
-        return juce::File::getSpecialLocation (juce::File::userHomeDirectory)
-            .getChildFile ("Library/Application Support/Crate-Digger/SliceLab/pending");
+        // Where the Crate-Digger app leaves a sample for SliceLab: ~/Library/Application Support on
+        // a Mac, the user's app data folder elsewhere (~/.config on Linux).
+        auto appData = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory);
+       #if JUCE_MAC
+        appData = appData.getChildFile ("Application Support");
+       #endif
+        return appData.getChildFile ("Crate-Digger/SliceLab/pending");
     }
 }
 
@@ -1569,4 +1584,11 @@ void SliceLabEditor::handleDroppedPaths (const juce::StringArray& paths)
         return;
     }
     loadFirstAudioFile (paths);
+}
+
+//==============================================================================
+// The processor's editor is made here, so the engine library (SliceLabEngine) needs nothing from the UI.
+juce::AudioProcessorEditor* SliceLabProcessor::createEditor()
+{
+    return new SliceLabEditor (*this);
 }
