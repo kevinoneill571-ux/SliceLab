@@ -502,6 +502,29 @@ cmake --build build
 build/SliceLabTests_artefacts/Release/SliceLabTests      # engine + processor tests
 ```
 
+### Build options and libraries
+
+The code builds as two static libraries, which the plugin, the tests and
+SliceBox (the hardware version) all link:
+
+- **`SliceLabEngine`**: the processor, chopping, sample edits, analysis, the sequencer and the synths.
+- **`SliceLabUI`**: the editor and its pages. The processor's `createEditor()` is here, so a program
+  that links the engine links the UI too.
+
+The libraries hold only SliceLab's code. Whatever links them also links the JUCE modules
+(`juce::juce_audio_utils` and `juce::juce_dsp`), so JUCE is compiled once, in that program.
+
+CMake options (`-D<option>=ON|OFF`):
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| `SLICELAB_WITH_DIG` | `ON` | The Dig page and its web view. `OFF` drops both (no WebKit needed on Linux); the Crate-Digger menu still works. |
+| `SLICELAB_BUILD_PLUGIN` | `ON` when SliceLab is the top-level project | The VST3, the standalone app, and the AU on a Mac. |
+| `SLICELAB_BUILD_TESTS` | `ON` when SliceLab is the top-level project | `SliceLabTests` and `SliceLabCalibrate`. |
+
+The tests pass with Dig on or off. Settings and the Crate-Digger hand-off folder use the system's
+app data folder: `~/Library/Application Support` on a Mac, `~/.config` on Linux.
+
 Install:
 
 ```bash
@@ -524,6 +547,7 @@ codesign --force --deep -s - "$A/Standalone/SliceLab.app" && ditto "$A/Standalon
 - `Source/HybridDrums.*`: the Drums page's Hybrid machine (circuit models from the schematic; the hi-hat and cymbal samples are synthesised at start-up)
 - `Source/Sequencer.*`: patterns, lanes and steps, the song (rows of pattern blocks), recording, and the engine that plays them in time with Live
 - `Source/StemExport.*`: stem export (offline pattern and song render, recording from Live, WAV files); `ExportPanel.*`: its panel
+- `Source/PluginMain.cpp`: the plugin's entry point (`createPluginFilter`), kept out of the libraries
 - `Source/PluginProcessor.*`: 32-voice slice sampler, MIDI-channel routing to tracks, undo, state save/load, `.slicetrack` files
 - `Source/WaveformView.*`, `PadGrid.*`, `Panels.*` (CHOP / TRIM / PAD / PROCESS tabs), `SamplerView.*` (Sampler page), `BassView.*` (Bass page), `DrumView.*` (Drums and Sequencer pages), `GridView.*` (Grid page), `PatternsView.*` (Patterns page), `TrackView.*` (tracks view waveform and panel), `TuneStrip.*` (key / tempo / pitch strip), `LibraryPanel.*` (sample library list), `Widgets.*` (MPC-style fields and buttons), `Theme.h`, `PluginEditor.*`: UI
 
