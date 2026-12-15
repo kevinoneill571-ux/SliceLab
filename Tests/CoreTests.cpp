@@ -6198,7 +6198,7 @@ int main()
 
     {
         std::cout << "\nSkins\n";
-        const auto studioRed = theme::red;
+        const juce::Colour studioRed (0xffe5203a);   // Studio Dark's red, whatever skin is saved on this machine
         CHECK (theme::skins().size() == 7 && theme::skins()[0].name == "Studio Dark", "seven skins, Studio Dark first");
         bool allDistinct = true;
         for (int i = 0; i < (int) theme::skins().size(); ++i)

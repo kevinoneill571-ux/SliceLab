@@ -157,7 +157,11 @@ namespace
     {
         juce::PropertiesFile::Options o;
         o.applicationName = "SliceLab";
+       #if JUCE_LINUX
+        o.folderName = ".config/SliceLab";   // JUCE would otherwise make ~/SliceLab
+       #else
         o.folderName = "SliceLab";
+       #endif
         o.filenameSuffix = ".settings";
         o.osxLibrarySubFolder = "Application Support";
         return std::make_unique<juce::PropertiesFile> (o);
