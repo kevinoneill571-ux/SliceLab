@@ -209,9 +209,9 @@ void SamplerScreen::paint (juce::Graphics& g)
         g.setColour (theme::textSoft);
         g.setFont (theme::font (15.0f));
         g.drawFittedText (proc.getNumAudioInputs() == 0
-                              ? "No audio inputs.\nPick your audio interface in Options > Audio/MIDI Settings."
+                              ? "No audio inputs.\nPick your audio interface in " + audioSettingsName + "."
                               : "No sound coming in.\n"
-                                "Check the input you picked under INPUT, and in Options > Audio/MIDI Settings untick "
+                                "Check the input you picked under INPUT, and in " + audioSettingsName + " untick "
                                 "Mute audio input (it starts muted the first time).\n"
                                 "Or set INPUT to SliceLab output to record what you play on the pads.",
                           waveArea.reduced (30), juce::Justification::centred, 5);
@@ -293,9 +293,7 @@ SamplerPanel::SamplerPanel (SliceLabProcessor& p) : proc (p)
     }
 
     if (proc.isStandaloneApp())
-        input.setTooltip ("In 1+2 ...: your audio interface's inputs, as stereo pairs or one at a time (mono).\n"
-                          "Pick the interface in Options > Audio/MIDI Settings.\n"
-                          "SliceLab output: resample what SliceLab plays.");
+        setAudioSettingsName (audioSettingsName);
     else
         input.setTooltip ("Sidechain: the audio Live sends to this device's sidechain input.\n"
                           "SliceLab output: resample what SliceLab plays.");
@@ -407,4 +405,13 @@ void SamplerPanel::resized()
     keep.setBounds (row2.removeFromRight (190));
     row2.removeFromRight (8);
     discard.setBounds (row2.removeFromRight (110));
+}
+
+void SamplerPanel::setAudioSettingsName (const juce::String& name)
+{
+    audioSettingsName = name;
+    if (proc.isStandaloneApp())
+        input.setTooltip ("In 1+2 ...: your audio interface's inputs, as stereo pairs or one at a time (mono).\n"
+                          "Pick the interface in " + name + ".\n"
+                          "SliceLab output: resample what SliceLab plays.");
 }

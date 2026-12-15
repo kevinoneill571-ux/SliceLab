@@ -8,6 +8,7 @@
 class SamplerScreen : public juce::Component
 {
 public:
+    juce::String audioSettingsName { "Options > Audio/MIDI Settings" };   // where the app keeps its interface settings
     explicit SamplerScreen (SliceLabProcessor&);
 
     void paint (juce::Graphics&) override;
@@ -40,6 +41,8 @@ class SamplerPanel : public juce::Component
 {
 public:
     explicit SamplerPanel (SliceLabProcessor&);
+    /** Where the app keeps its audio interface settings, for the hints ("Options > Audio/MIDI Settings"). */
+    void setAudioSettingsName (const juce::String&);
     void resized() override;
     void refresh();
     /** Call from the editor's timer: rebuilds Input when the audio interface changes. */
@@ -50,6 +53,7 @@ public:
     std::function<void (int)> onKept;
 
 private:
+    juce::String audioSettingsName { "Options > Audio/MIDI Settings" };
     /** Standalone app: fills Input with the interface's inputs (pairs, then single inputs). */
     void buildInputChoices();
     int inputIndexForSettings() const;

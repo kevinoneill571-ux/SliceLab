@@ -135,6 +135,8 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p, SliceLabHostOptions hostOp
 
     addChildComponent (samplerScreen);
     addChildComponent (samplerPanel);
+    samplerPanel.setAudioSettingsName (host.audioSettingsName);
+    samplerScreen.audioSettingsName = host.audioSettingsName;
     samplerScreen.onThresholdChanged = [this] { samplerPanel.refresh(); };
     samplerPanel.onStatus = [this] (const juce::String& s, bool err) { setStatus (s, err); };
     samplerPanel.onKept = [this] (int idx)
@@ -863,12 +865,17 @@ void SliceLabEditor::refreshToolbarPlayback()
     {
         const auto st = proc.getRecState();
         const bool sampling = st == SliceLabProcessor::RecState::recording || st == SliceLabProcessor::RecState::armed;
-        recLine = sampling ? "Rec: recording the input" : "Rec: records the audio input";
+        // no interface inputs (and not resampling SliceLab's own output): nothing to record
+        const bool noInput = proc.isStandaloneApp() && proc.sampler.source == SliceLabProcessor::RecSource::sidechain
+                          && proc.getNumAudioInputs() == 0 && ! sampling;
+        recLine = sampling ? "Rec: recording the input" : noInput ? "Rec: no audio input" : "Rec: records the audio input";
         toolbarTarget.setText (playLine + "\n" + recLine, juce::dontSendNotification);
         toolbarRecord.setButtonText ("Rec");
         toolbarRecord.setToggleState (sampling, juce::dontSendNotification);
-        toolbarRecord.setEnabled (true);
-        toolbarRecord.setTooltip (sampling ? "Stop recording" : "Record from the audio input");
+        toolbarRecord.setEnabled (! noInput);
+        toolbarRecord.setTooltip (sampling ? "Stop recording"
+                                  : noInput ? "No audio input: pick your audio interface in " + host.audioSettingsName
+                                            : "Record from the audio input");
     }
 }
 
