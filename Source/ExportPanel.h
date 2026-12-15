@@ -3,6 +3,7 @@
 #include "StemExport.h"
 #include "Widgets.h"
 #include "Theme.h"
+#include "HostOptions.h"
 
 /** The Export panel. Opens over the whole window from the header's Export button.
 
@@ -14,7 +15,7 @@ class ExportPanel : public juce::Component,
                     private juce::Timer
 {
 public:
-    explicit ExportPanel (SliceLabProcessor&);
+    explicit ExportPanel (SliceLabProcessor&, SliceLabHostOptions = {});
     ~ExportPanel() override;
 
     /** Shows the panel with up-to-date choices. */
@@ -86,6 +87,11 @@ private:
     juce::Range<int> exportBars() const;   // start bar and end bar (exclusive) of a Grid export
 
     SliceLabProcessor& proc;
+    const SliceLabHostOptions host;
+    /** SliceBox (exportMainMix): what the Grid tracks page writes. */
+    enum What { whatStems = 0, whatMix, whatBoth };
+    int what() const noexcept;
+    void showFolder();
     int view = gridView;
     juce::Rectangle<int> box, titleArea, blurbArea, rulerArea, bottomArea;
     juce::TextButton close { juce::String::fromUTF8 ("\xe2\x9c\x95") };
@@ -95,7 +101,7 @@ private:
     juce::String blurb;
     DataField length { "Length" }, gridEnds { "Last notes" };
     DataField pattern { "Pattern" }, bars { "Bars" }, tempo { "Tempo" }, ends { "Ends" }, drums { "Drums" };
-    DataField rate { "Sample rate" }, depth { "Bit depth" };
+    DataField rate { "Sample rate" }, depth { "Bit depth" }, whatField { "Export" };
     juce::Viewport listView;
     juce::Component listContent;
     std::vector<std::unique_ptr<GridRow>> gridRows;
