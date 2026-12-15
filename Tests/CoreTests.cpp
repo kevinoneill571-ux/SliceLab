@@ -770,8 +770,10 @@ int main()
             textTarget->textDropped (url, 10, 10);
             CHECK (t.getData().numSamples() == 44100, "dropping a file:// URL loads it");
             CHECK (! textTarget->isInterestedInTextDrag ("hello"), "ignores plain text drags");
-            CHECK (t.isAudioFileExtension (juce::File ("/x/Kick.AIF")) && t.isAudioFileExtension (juce::File ("/x/a.m4a")),
-                   "recognises aif / m4a extensions");
+            CHECK (t.isAudioFileExtension (juce::File ("/x/Kick.AIF")), "recognises aif extensions");
+           #if JUCE_MAC   // m4a is read by Core Audio; JUCE has no m4a reader elsewhere
+            CHECK (t.isAudioFileExtension (juce::File ("/x/a.m4a")), "recognises m4a extensions");
+           #endif
         }
 
         std::cout << "Pitch and tempo in the plugin\n";
