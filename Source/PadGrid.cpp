@@ -131,7 +131,11 @@ void PadGrid::resized()
 {
     auto r = getLocalBounds().reduced (12, 10);
     tall = getHeight() > getWidth();
-    const int keysH = 18 + 46 + 6 + 54 + 22;   // the last line names the track on the Tracks page
+    // the touch layout (banks in a bar elsewhere) gives LOW KEY and LEARN a taller row and LEARN
+    // more width
+    const bool touch = bankBar != nullptr;
+    const int keyRowH = touch ? 54 : 46, learnW = touch ? 96 : 66;
+    const int keysH = 18 + keyRowH + 6 + 54 + 22;   // the last line names the track on the Tracks page
 
     if (tall)
     {
@@ -154,8 +158,8 @@ void PadGrid::resized()
         const float divX = (float) left.getRight() + 10.5f;
         legendDivider = { divX, (float) legendArea.getY(), divX, (float) legendArea.getBottom() };
         keysTitleArea = right.removeFromTop (18);
-        auto row = right.removeFromTop (46);
-        learn.setBounds (row.removeFromRight (66).reduced (0, 6));
+        auto row = right.removeFromTop (keyRowH);
+        learn.setBounds (row.removeFromRight (learnW).reduced (0, touch ? 3 : 6));
         row.removeFromRight (6);
         lowKey.setBounds (row);
         right.removeFromTop (6);
