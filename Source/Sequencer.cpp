@@ -827,6 +827,26 @@ bool Sequencer::moveStep (int index, int from, int to)
     return moved;
 }
 
+bool Sequencer::eraseStep (const EraseRequest& e)
+{
+    Pattern* pat = nullptr;
+    if (e.pattern == drumWorkIndex()) { if (drumWorkMode.load()) pat = &drumWork; }
+    else if (e.pattern >= 0 && e.pattern < patternCount()) pat = &patterns[(size_t) e.pattern];
+    if (pat == nullptr || e.step < 0) return false;
+
+    const int len = juce::jlimit (1, kMaxSteps, pat->length);
+    for (auto& l : pat->lanes)
+        if (l.kind == e.kind && (e.kind == LaneKind::bass || (l.index == e.index && (e.kind != LaneKind::trackPad || l.trackUid == e.trackUid))))
+        {
+            const int step = e.step % juce::jlimit (1, kMaxSteps, l.lengthIn (len));
+            const bool had = l.steps[(size_t) step].on || ! l.hitsAt (step).empty();
+            l.steps[(size_t) step] = Step{};
+            std::erase_if (l.hits, [step] (const StepHit& h) { return h.step == step; });
+            return had;
+        }
+    return false;
+}
+
 void Sequencer::applyRecordedHit (const RecordedHit& h)
 {
     auto& pat = patterns[(size_t) patternIndex (h.pattern)];

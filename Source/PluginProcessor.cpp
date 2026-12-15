@@ -335,6 +335,8 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
 
     // pads, drum names and bass notes played from the window (after the sequencer, so Rec knows the beat)
     midiOffset = 0;
+    eraseChannel = 0;
+    eraseNote = -1;
     handleUiEvents();
     if (const uint32_t hits = drumUiHits.exchange (0); hits != 0)
         for (int v = 0; v < DrumSynth::numVoices; ++v)
@@ -383,6 +385,10 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     }
     fireTimedBefore (numSamples);
     if (pos < numSamples) renderAll (pos, numSamples - pos);
+
+    // Erase: the pads still held clear their steps as the playhead reaches them
+    if (! eraseHeld.load (std::memory_order_relaxed)) numErasePads = 0;
+    for (int i = 0; i < numErasePads; ++i) queueErase (erasePads[(size_t) i]);
     sampleClock += numSamples;
     bassNoteShown.store (bass.getCurrentNote(), std::memory_order_relaxed);
 
@@ -436,6 +442,9 @@ void SliceLabProcessor::handleMidi (const juce::MidiMessage& m)
 {
     const int ch = m.getChannel();
     const int note = m.getNoteNumber();
+    eraseChannel = ch;
+    eraseNote = m.isNoteOnOrOff() ? note : -1;
+    if (m.isNoteOff()) releaseErasePad (ch, note);
     const auto takeSource = sequencer.getRecordingSource();
     const bool routedToTake = takeSource && ch == kScreenChannel;
 
@@ -573,6 +582,11 @@ void SliceLabProcessor::handleMidi (const juce::MidiMessage& m)
 
 void SliceLabProcessor::recordHit (seq::LaneKind kind, int index, int uid, int note, bool off, float velocity)
 {
+    if (eraseHeld.load (std::memory_order_relaxed))
+    {
+        if (! off) holdErasePad (kind, index, uid);   // while erasing, pads erase instead of recording
+        return;
+    }
     if (! sequencer.recording.load (std::memory_order_relaxed) || ! sequencer.isRunning() || sequencer.playsSong()) return;
     if (const auto source = sequencer.getRecordingSource(); source
         && (source->kind != kind || (kind == seq::LaneKind::trackPad && source->trackUid != uid))) return;
@@ -774,6 +788,89 @@ void SliceLabProcessor::matchDrumWorkToGridLoop()
         for (int i = old; i < steps; ++i) work.cutoff[(size_t) i] = work.cutoff[(size_t) (i % old)];
     }
     work.length = steps;
+}
+
+void SliceLabProcessor::holdErasePad (seq::LaneKind kind, int index, int uid)
+{
+    ErasePad pad { kind, kind == seq::LaneKind::bass ? 0 : index, uid, eraseChannel, eraseNote, -1 };
+    queueErase (pad);
+    if (pad.note < 0) return;   // a one-off (a drum name clicked on screen): just the step it landed on
+    for (int i = 0; i < numErasePads; ++i)
+        if (const auto& p = erasePads[(size_t) i]; p.channel == pad.channel && p.note == pad.note
+                                                   && p.kind == pad.kind && p.index == pad.index && p.trackUid == pad.trackUid)
+        {
+            erasePads[(size_t) i] = pad;
+            return;
+        }
+    if (numErasePads < (int) erasePads.size()) erasePads[(size_t) numErasePads++] = pad;
+}
+
+void SliceLabProcessor::releaseErasePad (int channel, int note)
+{
+    for (int i = numErasePads; --i >= 0;)   // every lane the note held (a channel several tracks listen on)
+        if (erasePads[(size_t) i].channel == channel && erasePads[(size_t) i].note == note)
+            erasePads[(size_t) i] = erasePads[(size_t) --numErasePads];
+}
+
+bool SliceLabProcessor::queueErase (ErasePad& pad)
+{
+    // only a pattern that is playing: on the Drums page its working pattern, else the pattern on its own
+    const bool work = sequencer.drumWorkMode.load (std::memory_order_relaxed);
+    if (! sequencer.isRunning() || (sequencer.playsSong() && ! work)) return false;
+    const int step = sequencer.getStep();
+    if (step < 0 || step == pad.lastStep) return false;   // once a step
+    const juce::AbstractFifo::ScopedWrite w (eraseFifo, 1);
+    if (w.blockSize1 < 1) return false;
+    pad.lastStep = step;
+    eraseRequests[(size_t) w.startIndex1] = { pad.kind, pad.index, pad.trackUid,
+                                              work ? sequencer.drumWorkIndex() : sequencer.current.load(), step };
+    return true;
+}
+
+void SliceLabProcessor::setErase (bool held)
+{
+    if (held == eraseHeld.load()) return;
+    if (held)
+    {
+        drainRecordedHits();
+        drainErased();
+        endEraseHistory();
+        eraseHistoryStart = makeStateTree (true);
+        eraseHeld.store (true);
+    }
+    else
+    {
+        eraseHeld.store (false);
+        drainErased();
+        endEraseHistory();
+    }
+}
+
+void SliceLabProcessor::drainErased()
+{
+    const int n = eraseFifo.getNumReady();
+    if (n <= 0) return;
+    std::vector<seq::EraseRequest> got;
+    {
+        const juce::AbstractFifo::ScopedRead r (eraseFifo, n);
+        for (int i = 0; i < r.blockSize1; ++i) got.push_back (eraseRequests[(size_t) (r.startIndex1 + i)]);
+        for (int i = 0; i < r.blockSize2; ++i) got.push_back (eraseRequests[(size_t) (r.startIndex2 + i)]);
+    }
+    editSequencer ([&got] (seq::Sequencer& s) { for (const auto& e : got) s.eraseStep (e); }, false);
+}
+
+void SliceLabProcessor::endEraseHistory()
+{
+    if (! eraseHistoryStart.isValid()) return;
+    auto after = makeStateTree (true);
+    if (! eraseHistoryStart.getChildWithName ("SEQUENCER").isEquivalentTo (after.getChildWithName ("SEQUENCER")))
+    {
+        undoHistory.push_back ({ std::move (eraseHistoryStart), std::move (after), -1 });   // -1: no take
+        redoHistory.clear();
+        trimHistory();
+        ++dataVersion;
+    }
+    eraseHistoryStart = juce::ValueTree{};
 }
 
 void SliceLabProcessor::drainRecordedHits()
@@ -1104,6 +1201,8 @@ void SliceLabProcessor::handleUiEvents()
         // Keep typing-key note-offs separate from mouse-held pads and independent of Low Key.
         const int channel = e.typing ? kSeqChannel + 1 : 0;
         const int note = e.typing ? e.index : getRootNote() + e.index;
+        eraseChannel = channel;
+        eraseNote = note;
         if (e.on)
         {
             startVoice (source, e.index, note, channel, e.velocity);
@@ -1111,7 +1210,11 @@ void SliceLabProcessor::handleUiEvents()
             else if (source >= 0 && source < (int) tracks.size())
                 recordHit (seq::LaneKind::trackPad, e.index, tracks[(size_t) source]->uid, 0, false, e.velocity);
         }
-        else releaseVoices (source, note, channel);
+        else
+        {
+            releaseVoices (source, note, channel);
+            releaseErasePad (channel, note);
+        }
     };
     for (int i = 0; i < r.blockSize1; ++i) handle (uiEvents[(size_t) (r.startIndex1 + i)]);
     for (int i = 0; i < r.blockSize2; ++i) handle (uiEvents[(size_t) (r.startIndex2 + i)]);
@@ -1614,6 +1717,9 @@ void SliceLabProcessor::undo()
 {
     if (historyDepth != 0) return;
     drainRecordedHits();
+    drainErased();
+    endEraseHistory();
+    const struct RestartErase { SliceLabProcessor& p; ~RestartErase() { if (p.isErasing()) p.eraseHistoryStart = p.makeStateTree (true); } } restart { *this };
     addLearnedRootToHistory();
     if (undoHistory.empty()) return;
     auto entry = std::move (undoHistory.back());
@@ -1625,7 +1731,11 @@ void SliceLabProcessor::undo()
 
 void SliceLabProcessor::redo()
 {
-    if (redoHistory.empty() || historyDepth != 0) return;
+    if (historyDepth != 0) return;
+    drainErased();
+    endEraseHistory();
+    const struct RestartErase { SliceLabProcessor& p; ~RestartErase() { if (p.isErasing()) p.eraseHistoryStart = p.makeStateTree (true); } } restart { *this };
+    if (redoHistory.empty()) return;
     auto entry = std::move (redoHistory.back());
     redoHistory.pop_back();
     auto current = makeStateTree (true);
@@ -2505,6 +2615,7 @@ void SliceLabProcessor::timerCallback()
     applyPendingProgramChange();
     syncDrumWorkMachine();
     drainRecordedHits();
+    drainErased();
     if (stemRecording != nullptr && stemRecording->getState() == StemCapture::finished)
     {
         stemRecordingResult = std::make_unique<stems::Result> (stemRecording->finish());

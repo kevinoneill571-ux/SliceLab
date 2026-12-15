@@ -198,6 +198,15 @@ namespace seq
         float velocity = 1.0f;
     };
 
+    /** Erase: one lane's step in a pattern, for the message thread to clear. */
+    struct EraseRequest
+    {
+        LaneKind kind = LaneKind::drum;
+        int index = 0, trackUid = 0;  // as a RecordedHit names its lane (bass: the bass lane)
+        int pattern = 0;              // a pattern slot, or drumWorkIndex() for the Drums page's working pattern
+        int step = 0;                 // getStep() when it was asked for: wrapped by the lane's length
+    };
+
     /** A metronome click in the block being played. */
     struct Click { int offset = 0; bool downbeat = false; };
 
@@ -319,6 +328,9 @@ namespace seq
             already on `to` stays, and the moved ones join it. Returns true if anything moved. */
         bool moveStep (int index, int from, int to);
 
+        /** Erase: clears one lane's step (its on/off and every hit in it). False if there was
+            nothing there, or no such pattern or lane. Call under the lock (editSequencer). */
+        bool eraseStep (const EraseRequest&);
         /** Writes a recorded hit into its take pattern at its played position. */
         void applyRecordedHit (const RecordedHit&);
 

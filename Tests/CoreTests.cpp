@@ -1240,6 +1240,99 @@ int main()
             }
         }
 
+        std::cout << "Erase: held pads clear their steps as the playhead passes\n";
+        {
+            // the Sequencer's part: one lane's step, its hits too, wrapped by the lane's length
+            seq::Sequencer s;
+            s.patterns[3].lanes = seq::Sequencer::defaultLanes();
+            auto& kick = s.patterns[3].lanes[1];
+            kick.length = 4;
+            kick.steps[1].on = true;
+            kick.addHit ({ 1, 0.2, 0.0, 1.0f, 36 });
+            s.patterns[3].lanes[2].steps[1].on = true;
+            CHECK (s.eraseStep ({ seq::LaneKind::drum, 0, 0, 3, 9 }) && ! kick.steps[1].on && kick.hitsAt (1).empty()
+                   && s.patterns[3].lanes[2].steps[1].on, "step 9 of a 4-step kick lane is its step 1: cleared, hits and all; the snare keeps its own");
+            CHECK (! s.eraseStep ({ seq::LaneKind::drum, 0, 0, 3, 9 }), "erasing an empty step changes nothing");
+            CHECK (! s.eraseStep ({ seq::LaneKind::chop, 5, 0, 3, 0 }) && ! s.eraseStep ({ seq::LaneKind::drum, 0, 0, 99, 0 })
+                   && ! s.eraseStep ({ seq::LaneKind::drum, 0, 0, s.drumWorkIndex(), 0 }),
+                   "no lane, no pattern, or the working pattern while the Drums page is shut: nothing");
+
+            // the processor's part: Erase held, a pad held while the pattern plays
+            SliceLabProcessor p;
+            p.setPlayConfigDetails (0, 2, SR, 512);
+            p.prepareToPlay (SR, 512);
+            p.viewMode = SliceLabProcessor::kDrumPage;   // every free channel plays the drums, from Low Key up
+            p.editSequencer ([] (seq::Sequencer& q)
+            {
+                q.current = 0;
+                auto& pat = q.patterns[0];
+                pat = seq::Pattern{};
+                pat.lanes = seq::Sequencer::defaultLanes();
+                for (int i = 0; i < 16; ++i) pat.lanes[1].steps[(size_t) i].on = pat.lanes[2].steps[(size_t) i].on = true;
+            }, false);
+            auto& sq = p.getSequencerUnlocked();
+            juce::AudioBuffer<float> io (2, 512);
+            const int kickNote = p.getRootNote();   // pad 1: the kick
+            auto run = [&] (int blocks, juce::MidiBuffer midi = {})
+            {
+                for (int b = 0; b < blocks; ++b) { p.processBlock (io, midi); midi.clear(); }
+                p.drainErased();
+            };
+            auto kicks = [&]
+            {
+                juce::String on;
+                for (int i = 0; i < 16; ++i) on << (sq.pattern().lanes[1].steps[(size_t) i].on ? "x" : ".");
+                return on;
+            };
+            const juce::String full ("xxxxxxxxxxxxxxxx");
+
+            p.setErase (true);
+            juce::MidiBuffer press;
+            press.addEvent (juce::MidiMessage::noteOn (2, kickNote, 1.0f), 0);
+            run (1, press);
+            CHECK (kicks() == full, "stopped, Erase does nothing");
+            p.setErase (false);
+
+            sq.setInternalPlay (true);
+            run (2);
+            const bool couldUndo = p.canUndo();
+            p.setErase (true);
+            const int firstStep = sq.getStep();
+            run (1, press);
+            const double samplesPerStep = SR * 60.0 / p.getPlayingBpm() / 4.0;
+            run ((int) std::ceil (3.5 * samplesPerStep / 512.0));   // hold it for about 3 more steps
+            juce::MidiBuffer release;
+            release.addEvent (juce::MidiMessage::noteOff (2, kickNote), 0);
+            run (1, release);
+            const auto afterHold = kicks();
+            run ((int) std::ceil (3.0 * samplesPerStep / 512.0));   // let go: no more erasing
+            const int cleared = afterHold.removeCharacters ("x").length();
+            CHECK (cleared >= 4 && cleared <= 6 && kicks() == afterHold, "holding the kick pad clears the kick steps it plays through, and stops when let go: " + afterHold);
+            const int pressedOn = (afterHold + afterHold).indexOf (juce::String::repeatedString (".", cleared)) % 16;
+            CHECK (pressedOn >= 0 && (pressedOn == firstStep % 16 || pressedOn == (firstStep + 1) % 16),
+                   "in one run, from the step it was pressed on (" + juce::String (firstStep % 16) + ")");
+            bool snaresKept = true;
+            for (int i = 0; i < 16; ++i) snaresKept = snaresKept && sq.pattern().lanes[2].steps[(size_t) i].on;
+            CHECK (snaresKept, "the snare, not held, keeps all its steps");
+
+            p.setErase (false);
+            CHECK (p.canUndo() && ! couldUndo, "letting go of Erase makes one undo step");
+            p.undo();
+            CHECK (kicks() == full && ! p.canUndo(), "Undo puts every erased step back at once");
+
+            sq.setInternalPlay (true);   // (Undo stops playback)
+            run (2);
+            p.setErase (true);
+            juce::MidiBuffer rec;
+            rec.addEvent (juce::MidiMessage::noteOn (2, kickNote + 1, 1.0f), 0);   // the snare
+            run (1, rec);
+            p.setErase (false);
+            int snares = 0;
+            for (int i = 0; i < 16; ++i) snares += sq.pattern().lanes[2].steps[(size_t) i].on ? 1 : 0;
+            CHECK (kicks() == full && snares == 15 && p.canUndo(), "a tap on another pad clears only its own step (snares left: " + juce::String (snares) + ")");
+            sq.stop();
+        }
+
         std::cout << "Capture programmed drum steps\n";
         {
             SliceLabProcessor p;
