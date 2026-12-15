@@ -29,4 +29,7 @@ struct SliceLabHostOptions
     /** On the Sampler page, the toolbar's Rec records from the audio input, as the page's own
         Record does; Rec again stops. (Elsewhere Rec records patterns, as always.) */
     bool recordSamplesFromToolbar = false;
+
+    /** Where the app's own audio interface settings are, as the Sampler page names them. */
+    juce::String audioSettingsName = "Options > Audio/MIDI Settings";
 };
