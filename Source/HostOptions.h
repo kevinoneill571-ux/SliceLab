@@ -1,0 +1,35 @@
+#pragma once
+
+#include <juce_gui_basics/juce_gui_basics.h>
+
+/** Extras for an app that shows SliceLab's editor itself: SliceBox, the hardware sampler, which
+    has no Finder, no Live to drag files onto, and SD cards and USB drives instead. The plugin and
+    SliceLab's own app use none of them: everything here is off unless the host sets it. */
+struct SliceLabHostOptions
+{
+    /** Takes samples to add to the library: each becomes a program, and the Edit page opens. */
+    using AddSamples = std::function<void (const juce::Array<juce::File>&)>;
+
+    /** Set: an Import button sits beside Export. Pressing it calls this; the host lets you pick
+        samples (from an SD card, say) and hands them to `add`. */
+    std::function<void (AddSamples add)> importSamples;
+
+    /** Set: Export's folder button calls this instead of the system's folder chooser; the host
+        passes the folder it picked to `use`. */
+    std::function<void (std::function<void (const juce::File&)> use)> chooseExportFolder;
+
+    /** Called when an export has written its files, with their folder (to finish writing them
+        to an SD card, say). */
+    std::function<void (const juce::File& folder)> exportWritten;
+
+    /** Export's Grid tracks page offers the stems, the main mix, or both. The "drag onto Live" and
+        "Show in Finder" buttons go. */
+    bool exportMainMix = false;
+
+    /** On the Sampler page, the toolbar's Rec records from the audio input, as the page's own
+        Record does; Rec again stops. (Elsewhere Rec records patterns, as always.) */
+    bool recordSamplesFromToolbar = false;
+
+    /** Where the app's own audio interface settings are, as the Sampler page names them. */
+    juce::String audioSettingsName = "Options > Audio/MIDI Settings";
+};
