@@ -88,6 +88,7 @@ SliceLabProcessor::SliceLabProcessor()
 {
     formatManager.registerBasicFormats();
     masterParam = apvts.getRawParameterValue ("master");
+    limitParam = apvts.getRawParameterValue ("master_limit");
     bass.attach (apvts);
     drums.attach (apvts);
     fltAutoParam = apvts.getRawParameterValue ("drum_flt_auto");
@@ -116,6 +117,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout SliceLabProcessor::createLay
         juce::ParameterID { "master", 1 }, "Master",
         juce::NormalisableRange<float> (kMasterMinDb, 0.0f, 0.1f), kMasterDefaultDb,
         juce::AudioParameterFloatAttributes().withLabel ("dB")));
+    // the output's safety limiter, on by default: off to compare with the unlimited output
+    layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { "master_limit", 1 }, "Master Limiter", true));
     BassSynth::addParameters (layout);
     DrumSynth::addParameters (layout);
     return layout;
@@ -437,7 +440,15 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
 
     // A gentle safety limiter on what's heard (not in stems, exports or resampling): a loud mix never
     // goes past the ceiling. Instant attack, ~150 ms release, stereo-linked; it does nothing below the ceiling.
+    // Master Limiter off skips it, to compare with the unlimited output.
+    if (limitParam->load() < 0.5f)
     {
+        limiterGain = 1.0f;
+        limiterGainShown.store (1.0f, std::memory_order_relaxed);
+    }
+    else
+    {
+        float lowest = 1.0f;
         constexpr float ceiling = 0.891f;   // -1 dBFS
         const float release = 1.0f - std::exp (-1.0f / (0.15f * (float) hostRate));
         auto* const* out = buffer.getArrayOfWritePointers();
@@ -447,9 +458,12 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             for (int c = 0; c < numOuts; ++c) peak = juce::jmax (peak, std::abs (out[c][i]));
             const float target = peak > ceiling ? ceiling / peak : 1.0f;
             limiterGain = target < limiterGain ? target : limiterGain + (target - limiterGain) * release;
+            lowest = juce::jmin (lowest, limiterGain);
             if (limiterGain < 1.0f)
                 for (int c = 0; c < numOuts; ++c) out[c][i] *= limiterGain;
         }
+        if (lowest < limiterGainShown.load (std::memory_order_relaxed))   // the lowest since the screen last looked
+            limiterGainShown.store (lowest, std::memory_order_relaxed);
     }
 
     for (size_t i = 0; i < voices.size(); ++i)

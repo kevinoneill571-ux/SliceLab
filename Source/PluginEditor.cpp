@@ -110,6 +110,16 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p, SliceLabHostOptions hostOp
         }
     };
     masterAttachment->sendInitialUpdate();
+    limitAttachment = std::make_unique<juce::ParameterAttachment> (*proc.apvts.getParameter ("master_limit"),
+                                                                   [this] (float v) { master.setLimiter (v >= 0.5f, master.limiting); });
+    master.onLimitClick = [this]
+    {
+        const SliceLabProcessor::HistoryEdit history (proc);
+        limitAttachment->setValueAsCompleteGesture (master.limiterOn ? 0.0f : 1.0f);
+    };
+    master.setTooltip ("LIMIT: the output's safety limiter (keeps a loud mix under -1 dB). Click to switch it off "
+                       "and compare; it lights while it's limiting. Stems, exports and resampling are never limited.");
+    limitAttachment->sendInitialUpdate();
     addAndMakeVisible (master);
 
     tempo.setRange (20.0, 300.0, 1.0);
@@ -350,23 +360,56 @@ juce::String SliceLabEditor::MasterKnob::text (double db)
     return db <= SliceLabProcessor::kMasterMinDb ? juce::String ("Off") : juce::String (db, 1) + " dB";
 }
 
+void SliceLabEditor::MasterKnob::setLimiter (bool on, bool active)
+{
+    active = on && active;
+    if (on == limiterOn && active == limiting) return;
+    limiterOn = on;
+    limiting = active;
+    repaint (limitArea);
+}
+
+void SliceLabEditor::MasterKnob::mouseUp (const juce::MouseEvent& e)
+{
+    if (limitArea.contains (e.getPosition()) && onLimitClick) onLimitClick();
+}
+
 void SliceLabEditor::MasterKnob::resized()
 {
     auto r = getLocalBounds();
     const int size = juce::jmin (r.getHeight(), 50);
     knob.setBounds (r.removeFromRight (size).withSizeKeepingCentre (size, size));
+    // the readout: MASTER, the level, then the LIMIT switch
+    r.removeFromRight (4);
+    r = r.withSizeKeepingCentre (r.getWidth(), juce::jmin (r.getHeight(), 48));
+    limitArea = r.removeFromBottom (15).withTrimmedLeft (juce::jmax (0, r.getWidth() - 48));
 }
 
 void SliceLabEditor::MasterKnob::paint (juce::Graphics& g)
 {
     auto r = getLocalBounds().withTrimmedRight (knob.getWidth() + 4).toFloat();
-    r = r.withSizeKeepingCentre (r.getWidth(), juce::jmin (r.getHeight(), 36.0f));
-    g.setFont (theme::font (12.5f));
+    r = r.withSizeKeepingCentre (r.getWidth(), juce::jmin (r.getHeight(), 48.0f));
+    r.removeFromBottom (17.0f);   // the LIMIT switch and a gap
+    g.setFont (theme::font (12.0f));
     g.setColour (theme::textDim);
-    g.drawText ("MASTER", r.removeFromTop (15.0f), juce::Justification::centredRight, false);
+    g.drawText ("MASTER", r.removeFromTop (13.0f), juce::Justification::centredRight, false);
     g.setFont (theme::font (16.0f));
     g.setColour (theme::bright);
     g.drawFittedText (text (knob.getValue()), r.toNearestInt(), juce::Justification::centredRight, 1, 0.7f);
+
+    // LIMIT: filled while limiting, outlined when on, dim when off
+    const auto pill = limitArea.toFloat().reduced (0.5f);
+    const auto accent = theme::orange;
+    if (limiting)
+    {
+        g.setColour (accent);
+        g.fillRoundedRectangle (pill, theme::corner (3.0f));
+    }
+    g.setColour (limiterOn ? accent : theme::outline);
+    g.drawRoundedRectangle (pill, theme::corner (3.0f), 1.0f);
+    g.setFont (theme::font (10.5f));
+    g.setColour (limiting ? theme::chassis : limiterOn ? accent : theme::textDim);
+    g.drawText ("LIMIT", limitArea, juce::Justification::centred, false);
 }
 
 void SliceLabEditor::paint (juce::Graphics& g)
@@ -1369,6 +1412,7 @@ void SliceLabEditor::refreshAll()
 
 void SliceLabEditor::timerCallback()
 {
+    master.setLimiter (master.limiterOn, proc.takeLimiterGain() < 0.989f);   // lit while it takes off more than 0.1 dB
     const auto now = juce::Time::getMillisecondCounter();
     if (waitingForCrateSample && now - lastCrateCheck >= 500)
     {

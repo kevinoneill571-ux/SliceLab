@@ -105,8 +105,10 @@ SliceLab also runs as its own app: **SliceLab** in Applications. Everything work
 - **Master** (the knob top right, its level beside it) sets the output level, from **Off** (fully left) up to
   **0 dB** (no boost, so it can't push the mix into your interface). Drag it up or down, or scroll; double-click
   goes back to -12 dB. It starts at **-12 dB** every time, so the first hit isn't full level in your headphones, and
-  a gentle limiter (always on) keeps a loud mix just under full scale (-1 dB). The limiter is on what you hear only: stems,
-  exports and resampling are left as they are.
+  a gentle limiter keeps a loud mix just under full scale (-1 dB). **LIMIT** under the level switches it on (orange)
+  or off (grey), to compare the limited and unlimited output; it fills in while it's limiting. It's on every time
+  SliceLab starts, and the switch is undoable. The limiter is on what you hear only: stems, exports and resampling
+  are left as they are.
 - **Tempo** (next to Master, only in the app) sets the tempo for the sequencer, the Grid song and the bass.
   It's saved with your work. The Play buttons on the Drums, Sequencer and Grid pages run SliceLab's own transport.
 - The Sampler's **Input** lists your interface's inputs: stereo pairs (*In 1+2*, *In 3+4* ...), then each input

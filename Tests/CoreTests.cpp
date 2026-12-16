@@ -3107,6 +3107,18 @@ int main()
             const auto loud = play (m, 20, [] (int k, juce::MidiBuffer& mb) { if (k == 0) mb.addEvent (juce::MidiMessage::noteOn (1, 36, 1.0f), 0); });
             CHECK (loud.getMagnitude (0, loud.getNumSamples()) <= 0.8913f && rms (loud) > 0.4f,
                    "the limiter keeps a +12 dBFS tone under -1 dBFS (" + std::to_string (loud.getMagnitude (0, loud.getNumSamples())) + ")");
+            CHECK (m.takeLimiterGain() < 0.5f && m.takeLimiterGain() == 1.0f,
+                   "the screen sees the limiter working (its lowest gain, then it starts again)");
+            auto* limit = m.apvts.getParameter ("master_limit");
+            CHECK (limit->getValue() >= 0.5f, "the limiter is on by default");
+            limit->setValueNotifyingHost (0.0f);
+            const auto open = play (m, 20, [] (int k, juce::MidiBuffer& mb) { if (k == 0) mb.addEvent (juce::MidiMessage::noteOn (1, 36, 1.0f), 0); });
+            CHECK (open.getMagnitude (0, open.getNumSamples()) > 1.5f && m.takeLimiterGain() == 1.0f,
+                   "Limiter off: the same tone goes past full scale, unlimited, to compare ("
+                   + std::to_string (open.getMagnitude (0, open.getNumSamples())) + ")");
+            limit->setValueNotifyingHost (1.0f);
+            const auto again = play (m, 20, [] (int k, juce::MidiBuffer& mb) { if (k == 0) mb.addEvent (juce::MidiMessage::noteOn (1, 36, 1.0f), 0); });
+            CHECK (again.getMagnitude (0, again.getNumSamples()) <= 0.8913f, "and on again, it's held under -1 dBFS");
             master->setValueNotifyingHost (0.0f);
             play (m, 1, nullptr);   // the gain ramps down over one block
             const auto off = play (m, 4, nullptr);

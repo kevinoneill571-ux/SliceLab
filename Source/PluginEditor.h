@@ -150,14 +150,25 @@ private:
     theme::SkinPicker skinPicker;
     /** Master: a knob from Off (fully left) to 0 dB, with its level written beside it.
         Its home is the safe -12 dB: double-click (or the panel's push) goes back there. */
-    struct MasterKnob : juce::Component
+    struct MasterKnob : juce::Component,
+                        public juce::SettableTooltipClient
     {
         MasterKnob();
         Dial knob;
         static juce::String text (double db);
         void paint (juce::Graphics&) override;
         void resized() override;
+        void mouseUp (const juce::MouseEvent&) override;
+        /** The wheel (or the panel's data wheel, when the readout has the focus) turns the knob. */
+        void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override { knob.mouseWheelMove (e, w); }
+
+        /** The LIMIT switch under the level: the output limiter on or off (to compare), lit while it limits. */
+        std::function<void()> onLimitClick;
+        void setLimiter (bool on, bool active);
+        bool limiterOn = true, limiting = false;
+        juce::Rectangle<int> limitArea;
     };
+    std::unique_ptr<juce::ParameterAttachment> limitAttachment;
     MasterKnob master;
     DataField tempo { "Tempo" };   // standalone app only: there's no Live to give the tempo
     juce::TextButton exportButton { "Export" };

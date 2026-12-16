@@ -26,6 +26,8 @@ public:
     static constexpr int kMaxTracks = 16;
     static constexpr float kMasterMinDb = -60.0f;       // Master's bottom: silence (shown as Off)
     static constexpr float kMasterDefaultDb = -12.0f;   // Master at power-on and when reset: a safe level
+    /** The output limiter's lowest gain since the last call (then starts again): 1 = it didn't limit (or it's off). */
+    float takeLimiterGain() noexcept { return limiterGainShown.exchange (1.0f, std::memory_order_relaxed); }
 
     /** "Source" ids: -1 is the sample editor, 0..kMaxTracks-1 are tracks. */
     static constexpr int kEditorSource = -1;
@@ -664,6 +666,8 @@ private:
     std::array<std::atomic<uint32_t>, (kMaxTracks + 1) * kMaxSlices> triggerCounts {};
 
     std::atomic<float>* masterParam = nullptr;
+    std::atomic<float>* limitParam = nullptr;              // Master Limiter on (1) or off (0)
+    std::atomic<float> limiterGainShown { 1.0f };           // the limiter's lowest gain since the screen last looked
 
     BassSynth bass;
     DrumSynth drums;
