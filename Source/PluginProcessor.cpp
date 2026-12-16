@@ -526,6 +526,10 @@ void SliceLabProcessor::handleMidi (const juce::MidiMessage& m)
                 {
                     drums.trigger (v, m.getVelocity() >= 110);
                     recordHit (seq::LaneKind::drum, v, 0, 0, false, m.getFloatVelocity());
+                    // the Drums page's Rec: into the working pattern, on the nearest step
+                    if (const int step = sequencer.drumOverdubStepAt (midiOffset); step >= 0)
+                        if (const juce::AbstractFifo::ScopedWrite w (overdubFifo, 1); w.blockSize1 > 0)
+                            overdubHits[(size_t) w.startIndex1] = { v, step, m.getVelocity() >= 110 };
                 }
             }
             return;   // drums ignore note-offs
@@ -661,6 +665,70 @@ int SliceLabProcessor::startRecordingTake (juce::String& error, std::optional<se
     }
     if (target < 0) error = "All pattern slots are in use. Free one on the Patterns page to record a new take.";
     return target;
+}
+
+void SliceLabProcessor::startDrumRecording()
+{
+    if (viewMode.load() != kDrumPage || sequencer.isDrumOverdub()) return;
+    drainDrumRecording();
+    overdubHistoryStart = makeStateTree (true);
+    sequencer.startDrumOverdub();
+}
+
+void SliceLabProcessor::stopDrumRecording()
+{
+    sequencer.stopDrumOverdub();
+    drainDrumRecording();
+}
+
+void SliceLabProcessor::drainDrumRecording()
+{
+    if (const int n = overdubFifo.getNumReady(); n > 0)
+    {
+        std::vector<OverdubHit> got;
+        {
+            const juce::AbstractFifo::ScopedRead r (overdubFifo, n);
+            for (int i = 0; i < r.blockSize1; ++i) got.push_back (overdubHits[(size_t) (r.startIndex1 + i)]);
+            for (int i = 0; i < r.blockSize2; ++i) got.push_back (overdubHits[(size_t) (r.startIndex2 + i)]);
+        }
+        editSequencer ([&got] (seq::Sequencer& s)
+        {
+            auto& pat = s.drumWork;
+            auto laneFor = [&pat] (seq::LaneKind kind, int index) -> seq::Lane*
+            {
+                for (auto& l : pat.lanes)
+                    if (l.kind == kind && (kind == seq::LaneKind::accent || l.index == index)) return &l;
+                if (pat.lanes.size() >= (size_t) seq::kMaxLanes) return nullptr;
+                seq::Lane l;
+                l.kind = kind;
+                l.index = kind == seq::LaneKind::accent ? 0 : index;
+                if (kind == seq::LaneKind::accent) { pat.lanes.insert (pat.lanes.begin(), l); return &pat.lanes.front(); }
+                pat.lanes.push_back (l);
+                return &pat.lanes.back();
+            };
+            for (const auto& h : got)
+            {
+                if (h.step < 0 || h.step >= seq::kMaxSteps) continue;
+                if (auto* lane = laneFor (seq::LaneKind::drum, h.voice)) lane->steps[(size_t) h.step].on = true;
+                if (h.accent)
+                    if (auto* accent = laneFor (seq::LaneKind::accent, 0)) accent->steps[(size_t) h.step].on = true;
+            }
+        }, false);
+    }
+    if (! sequencer.isDrumOverdub()) endDrumRecordingHistory();   // the pass ended (Rec, Stop or another page)
+}
+
+void SliceLabProcessor::endDrumRecordingHistory()
+{
+    if (! overdubHistoryStart.isValid()) return;
+    auto after = makeStateTree (true);
+    if (! overdubHistoryStart.getChildWithName ("SEQUENCER").isEquivalentTo (after.getChildWithName ("SEQUENCER")))
+    {
+        undoHistory.push_back ({ std::move (overdubHistoryStart), std::move (after), -1 });
+        redoHistory.clear();
+        trimHistory();
+    }
+    overdubHistoryStart = juce::ValueTree{};
 }
 
 int SliceLabProcessor::captureDrumPattern (juce::String& error)
@@ -1727,6 +1795,11 @@ void SliceLabProcessor::undo()
     drainRecordedHits();
     drainErased();
     endEraseHistory();
+    // Undo while recording drums: what was recorded so far is one step, and recording carries on
+    drainDrumRecording();
+    const bool overdubbing = overdubHistoryStart.isValid();
+    endDrumRecordingHistory();
+    const struct RestartOverdub { SliceLabProcessor& p; bool on; ~RestartOverdub() { if (on && p.sequencer.isDrumOverdub()) p.overdubHistoryStart = p.makeStateTree (true); } } restartOverdub { *this, overdubbing };
     const struct RestartErase { SliceLabProcessor& p; ~RestartErase() { if (p.isErasing()) p.eraseHistoryStart = p.makeStateTree (true); } } restart { *this };
     addLearnedRootToHistory();
     if (undoHistory.empty()) return;

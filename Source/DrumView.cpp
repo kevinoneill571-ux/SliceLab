@@ -293,6 +293,7 @@ void SeqTransport::showWorkMenu()
             }
     }
     juce::PopupMenu m;
+    m.addItem (2, "Save as a new pattern (Shift+Rec)", onSaveWork != nullptr);
     m.addSubMenu ("Load a saved drum pattern", load, load.getNumItems() > 0);
     m.addItem (1, "Clear all steps");
     juce::Component::SafePointer<SeqTransport> safe (this);
@@ -301,6 +302,7 @@ void SeqTransport::showWorkMenu()
         if (safe == nullptr || r <= 0) return;
         if (r >= 100) safe->proc.loadDrumWork (r - 100);
         else if (r == 1) safe->proc.clearDrumWork();
+        else if (r == 2 && safe->onSaveWork) safe->onSaveWork();
         safe->refresh();
     });
 }

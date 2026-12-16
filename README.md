@@ -88,7 +88,9 @@ Slice points follow every edit. **Undo** and **Redo** share one history across S
 including sample and pad edits, programs, tracks, patterns, Grid edits, and sound controls.
 On every page, they sit at the right end of the banner directly below the navigation.
 Next to them are the master transport buttons: green **Play** plays the Grid arrangement as arranged (an empty Grid
-plays nothing), **Stop** stops whatever is playing, and red **Rec** records a new pattern for the page that's open.
+plays nothing), except on the **Drums** and **Bass** pages, where it loops that page's own pattern, so you can start
+a song there and hear the beat or bass line as you build it. **Stop** stops whatever is playing, and red **Rec**
+records a new pattern for the page that's open (on Drums: the pads, into the working pattern).
 A short note beside them says what Play and Rec will do on this page.
 **Erase** (as on an MPC; no button yet: SliceBox's control panel holds it with Shift + Tap Tempo, through
 `setErase`): while it's held and a pattern plays, each pad or key you hold clears its own steps as the
@@ -187,6 +189,8 @@ no pads on screen, but your controller's pads play it.
   bank is shared with the sample pages). The bass also always listens on its own **Bass MIDI ch** (16 by default,
   top right), on any page, so a separate MIDI track in Live set to that channel can play it while the pads play samples
   (if a SliceLab track uses the same channel, the track plays instead).
+- **Writing a bass line from scratch**: the top **Play** loops the Bass pattern, so steps you add in the step row
+  are heard as you add them; the top **Rec** records what you play (after a count-in) as a new Bass pattern.
 - **Octave** (Performance section) moves everything you play down or up, up to 4 octaves each way, and
   the "Pads play" range at the bottom follows it. Live's computer keyboard starts at C3 (the A key):
   set Octave to -2 to play it down at C1. Presets don't change it.
@@ -316,9 +320,16 @@ A step sequencer runs across the whole plugin: it plays the drums, and also **ch
   your arranged samples and bass, and its playhead moves. With the Grid's **Loop** on,
   the working pattern is as long as the loop and the step pages show all of it (a 4-bar loop shows steps 1-64).
   A shorter beat is repeated to fill the loop, so it sounds the same.
-- The top **Rec** on Drums saves the working pattern as a **new pattern** in the next free slot, with the drum machine
+- The top **Play** on Drums loops the working pattern (the strip's own Play does the same).
+- The top **Rec** on Drums **records the pads** into the working pattern as it loops, like overdubbing on an MPC:
+  from a stop it counts in (Rec's count-in bars, with the click) and starts the loop; while it plays it records
+  straight away. Each hit lands on the nearest step, a hit of velocity 110 or more on the Accent lane too, and the
+  loop keeps going, so you can add the kick, then the snare, then the hats. **Rec** again (or Stop, or leaving the
+  page) stops recording. One **Undo** takes back one pass.
+- **Shift+Rec** (or **Save as a new pattern** in the working pattern's menu) saves the working pattern as a
+  **new pattern** in the next free slot, with the drum machine
   (it then shows in that machine's Grid row drop-down, ready to place) and every voice knob (hi-hat Decay, Tune, Tone where available, and Level). Nothing starts or stops, and the working
-  pattern stays as it is. Keep changing it and press Rec again to save the next version as another pattern.
+  pattern stays as it is. Keep changing it and save again for the next version as another pattern.
   Saved patterns play with the knobs they were saved with; to change one, load it, adjust, and save again.
 - For live **takes**, **Rec** records the Bass synth on Bass and the selected track on the other pages.
   On Drums, choose **Record live drum hits** in the menu beside Rec. The source is fixed when you arm
@@ -375,8 +386,8 @@ patterns' blocks to the Hybrid row.
 - Keys along the bottom: **Loop** (loop the marked bars), **Mute / Solo** (shows an M and S button on each row), **Copy** and
   **Paste** (copy a block, then click free bars on the same row to drop copies; click Paste again or press Esc to
   stop), **Delete** (or the Delete key) and **Zoom − / +**. ⌘C and ⌘V work too.
-- The banner's **Play** and **Stop** run the Grid arrangement from every page. The Drums page has its own Play for
-  the working pattern, and the Sequencer page its own pattern audition.
+- The banner's **Play** and **Stop** run the Grid arrangement from every page but Drums and Bass, where Play loops
+  that page's own pattern. The Sequencer page has its own pattern audition.
 - To mix in Live, **EXPORT** renders each Grid track as its own audio file (see below).
 
 ## Export (audio files for Live)

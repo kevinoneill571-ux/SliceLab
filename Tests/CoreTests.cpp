@@ -1102,8 +1102,9 @@ int main()
                     pages->setSelected (pageButton (5), true);
                     playButton->onClick();
                     tp.processBlock (out, midi);
-                    CHECK (tp.getSequencer().getSongBeat() >= 0.0 && tp.getTriggerCount (0, 0) == 2 && tp.getTriggerCount (1, 0) == 0,
-                           "Play on Drums plays the Grid arrangement too");
+                    CHECK (tp.getSequencer().getSongBeat() < 0.0 && tp.getSequencer().isRunning() && tp.getSequencer().toolbarTarget() == 0
+                           && tp.getTriggerCount (0, 0) == 1 && playButton->getToggleState() == false,
+                           "Play on Drums loops its working pattern, not the Grid (even with the Grid empty of drums)");
                     stopButton->onClick();
                     tp.processBlock (out, midi);
 
@@ -1112,7 +1113,7 @@ int main()
                            "Grid uses the same banner buttons");
                     playButton->onClick();
                     tp.processBlock (out, midi);
-                    CHECK (tp.getSequencer().getSongBeat() >= 0.0 && tp.getTriggerCount (0, 0) == 3
+                    CHECK (tp.getSequencer().getSongBeat() >= 0.0 && tp.getTriggerCount (0, 0) == 2
                            && tp.getTriggerCount (1, 0) == 0,
                            "Grid Play emits the arranged pattern without adding the selected track's hits");
                     stopButton->onClick();
@@ -1384,9 +1385,10 @@ int main()
                 if (auto* button = dynamic_cast<juce::Button*> (child); button && button->getButtonText() == "Rec")
                     rec = button;
             CHECK (rec != nullptr, "the Drums page exposes Rec");
-            if (rec)
+            auto* sle = dynamic_cast<SliceLabEditor*> (editor.get());
+            if (rec && sle)
             {
-                rec->onClick();
+                sle->saveDrumPattern();   // Shift+Rec
                 CHECK (sq.drumWorkMode.load() && sq.isInternalPlay() && sq.isRunning()
                        && sq.getTakeState() == seq::TakeState::idle && workTree().isEquivalentTo (sourceBefore),
                        "Drums Rec keeps the working pattern as it was, and it keeps playing");
@@ -1410,7 +1412,7 @@ int main()
 
                 // Rec again saves the next version as another pattern; the first stays as it was
                 p.editSequencer ([] (seq::Sequencer& s) { s.pattern().lanes[2].steps[8].on = true; }, false);
-                rec->onClick();
+                sle->saveDrumPattern();
                 CHECK (sq.patterns[3].lanes[2].steps[8].on && ! sq.patterns[0].lanes[2].steps[8].on && sq.drumWorkFrom.load() == 3,
                        "Rec again saves the changed working pattern as a new pattern, leaving the first alone");
             }
@@ -3404,6 +3406,71 @@ int main()
                 padHit (5);
                 CHECK (! snareStep (5), "out of Step mode the pads play the voices again");
             }
+        }
+
+        // The Drums page's Rec records the pads into the working pattern as it loops: from a stop it
+        // counts in (with the click), then each pad lands on the nearest step; Rec again stops it.
+        {
+            SliceLabProcessor p;
+            p.setPlayConfigDetails (0, 2, SR, 512);
+            p.prepareToPlay (SR, 512);
+            p.setOwnTempo (120.0);
+            p.viewMode = SliceLabProcessor::kDrumPage;
+            p.setDrumWorkMode (true);
+            auto& sq = p.getSequencerUnlocked();
+            sq.countInBars = 1;
+            juce::AudioBuffer<float> buf (2, 512);
+            auto block = [&] (int note = -1, int velocity = 100, int offset = 0)
+            {
+                juce::MidiBuffer midi;
+                if (note >= 0) midi.addEvent (juce::MidiMessage::noteOn (1, note, (juce::uint8) velocity), offset);
+                p.processBlock (buf, midi);
+            };
+            const int snarePad = p.getRootNote() + DrumSynth::snare;
+            const auto workStep = [&] (int voice, int step)
+            {
+                p.drainDrumRecording();
+                const auto& pat = sq.drumWork;
+                const int li = seq_ui::findDrumLane (pat, voice);
+                return li >= 0 && pat.lanes[(size_t) li].steps[(size_t) step].on;
+            };
+            p.startDrumRecording();
+            CHECK (p.isDrumRecording() && sq.isInternalPlay(), "Rec on the Drums page from a stop starts the loop, recording");
+            block();
+            const seq::Click* clicks = nullptr;
+            const bool clicked = sq.getClicks (clicks) > 0 && clicks[0].downbeat;
+            block (snarePad);   // still counting in (a bar of 4 beats is ~86 blocks at 120 BPM)
+            CHECK (clicked && ! workStep (DrumSynth::snare, 0) && ! workStep (DrumSynth::snare, 15),
+                   "it counts in with the click, and pads in the count-in aren't recorded");
+            // play to the loop's step 5 (beat 1: 16th steps, 4 a beat), then hit the snare
+            const double samplesPerBeat = SR * 60.0 / 120.0;
+            const int toStep4 = (int) std::ceil ((4.0 * samplesPerBeat + 1.0 * samplesPerBeat) / 512.0) - 2;
+            for (int i = 0; i < toStep4; ++i) block();
+            block (snarePad, 120);
+            const int stepNow = sq.getStep() % 16;   // the step at the start of the block the hit was in
+            CHECK (stepNow >= 0 && (workStep (DrumSynth::snare, stepNow) || workStep (DrumSynth::snare, (stepNow + 1) % 16)),
+                   "a pad hit while it loops lands on the nearest step (" + std::to_string (stepNow) + ")");
+            const auto& pat = sq.drumWork;
+            const int accent = seq_ui::findAccentLane (pat);
+            CHECK (accent >= 0 && (pat.lanes[(size_t) accent].steps[(size_t) stepNow].on || pat.lanes[(size_t) accent].steps[(size_t) ((stepNow + 1) % 16)].on),
+                   "a hard hit (velocity 110 or more) is accented");
+            p.stopDrumRecording();
+            CHECK (! p.isDrumRecording() && sq.isRunning(), "Rec again stops recording; the loop keeps playing");
+            block (p.getRootNote() + DrumSynth::kick);
+            bool anyKick = false;
+            for (int st = 0; st < 16; ++st) anyKick = anyKick || workStep (DrumSynth::kick, st);
+            CHECK (! anyKick, "pads after it stops aren't recorded");
+            p.undo();
+            CHECK (! workStep (DrumSynth::snare, stepNow) && ! workStep (DrumSynth::snare, (stepNow + 1) % 16),
+                   "one Undo takes back the whole pass");
+            // playing already: Rec records straight away; Stop ends it
+            p.startDrumRecording();
+            block (snarePad);
+            CHECK (p.isDrumRecording(), "Rec while the loop plays records straight away");
+            sq.setInternalPlay (false);
+            block();
+            p.drainDrumRecording();
+            CHECK (! p.isDrumRecording(), "stopping the transport ends the recording");
         }
 
         // An old project with a full bank can split a mixed pattern without losing Grid blocks.

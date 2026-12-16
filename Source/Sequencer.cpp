@@ -153,6 +153,49 @@ void Sequencer::runTake (double hostStart, double hostEnd, double bps, int numSa
     }
 }
 
+void Sequencer::startDrumOverdub() noexcept
+{
+    if (! isRunning() && ! internalPlay.load())
+    {
+        // process() counts in, then it records from the loop's first step
+        overdubStart = 0.0;
+        overdubFromStop = true;
+        drumOverdub = true;
+        setInternalPlay (true);
+    }
+    else
+    {
+        overdubStart = -1.0e9;   // playing already: it records straight away
+        drumOverdub = true;
+    }
+}
+
+int Sequencer::drumOverdubStepAt (int sampleOffset) const noexcept
+{
+    if (! drumOverdub.load (std::memory_order_relaxed) || ! isRunning() || ! drumWorkMode.load (std::memory_order_relaxed))
+        return -1;
+    const double sb = stepBeats (drumWork.stepSize);
+    const double beat = beatAt (sampleOffset);
+    if (beat < overdubStart.load (std::memory_order_relaxed) - 0.5 * sb) return -1;   // counting in (a hit just before step 1 is on it)
+    const int len = juce::jlimit (1, kMaxSteps, drumWork.length);
+    const auto n = (int64_t) std::llround ((beat - workOriginNow) / sb);
+    return (int) (((n % len) + len) % len);
+}
+
+void Sequencer::addOverdubClicks (double start, double end, double, int numSamples) noexcept
+{
+    // every beat of the count-in, and of the recording if Click is on
+    const double recordFrom = overdubStart.load (std::memory_order_relaxed);
+    const bool clickAll = clickWhileRecording.load();
+    for (double b = std::ceil (start - 1.0e-9); b < end && numClicks < (int) clicks.size(); b += 1.0)
+    {
+        if (b >= recordFrom - 1.0e-6 && ! clickAll) continue;
+        const double bar = std::fmod (std::fmod (b, kBeatsPerBar) + kBeatsPerBar, kBeatsPerBar);
+        clicks[(size_t) numClicks++] = { juce::jlimit (0, numSamples - 1, (int) std::lround ((b - start) / blockBeatsPerSample)),
+                                         bar < 1.0e-6 || bar > kBeatsPerBar - 1.0e-6 };
+    }
+}
+
 void Sequencer::setInternalPlay (bool on) noexcept
 {
     toolbarRoute = 0;
@@ -1089,6 +1132,12 @@ int Sequencer::process (int numSamples, double sr, double bpm, bool hostPlaying,
             // a take from a stop starts its count-in bars before the pattern's first step
             if (getTakeState() == TakeState::armed && takeFromStop.load())
                 internalPpq = -juce::jlimit (1, 4, countInBars.load()) * kBeatsPerBar;
+            // so does the Drums page's Rec
+            if (overdubFromStop.exchange (false))
+            {
+                internalPpq = -juce::jlimit (1, 4, countInBars.load()) * kBeatsPerBar;
+                overdubStart = 0.0;
+            }
             ++salt;
         }
         start = internalPpq;
@@ -1097,6 +1146,7 @@ int Sequencer::process (int numSamples, double sr, double bpm, bool hostPlaying,
     else
     {
         if (getTakeState() != TakeState::idle && getTakeState() != TakeState::armed) stopTake();   // stopped mid-take
+        if (! overdubFromStop.load()) drumOverdub = false;   // stopped: the Drums page's Rec ends too
         numClicks = 0;
         hostDriven.store (hostPlaying, std::memory_order_relaxed);
         running.store (false, std::memory_order_relaxed);
@@ -1115,7 +1165,13 @@ int Sequencer::process (int numSamples, double sr, double bpm, bool hostPlaying,
     blockBeatsPerSample = bps;
     lastEnd = end;
     const bool songPlayback = playsSong();
-    if (! songPlayback && route == 0) runTake (start, end, bps, numSamples, sr);
+    if (! drumWorkMode.load (std::memory_order_relaxed)) drumOverdub = false;   // left the Drums page
+    if (! songPlayback && route == 0)
+    {
+        runTake (start, end, bps, numSamples, sr);
+        if (drumOverdub.load (std::memory_order_relaxed) && getTakeState() == TakeState::idle)
+            addOverdubClicks (start, end, bps, numSamples);
+    }
     else
     {
         numClicks = 0;
@@ -1133,6 +1189,7 @@ int Sequencer::process (int numSamples, double sr, double bpm, bool hostPlaying,
             return beat - std::ceil (beat / length - 1.0e-9) * length;
         };
         const double org = loopOrigin (pat, patternOrigin);
+        workOriginNow = org;
         const double rel = start - org;
         shownStep.store (rel < 0.0 ? -1 : (int) std::floor (rel / stepBeats (pat.stepSize)), std::memory_order_relaxed);
         if (route == toolbarGrid) { stop(); return 0; } // The arrangement was cleared during playback.
@@ -1192,6 +1249,7 @@ int Sequencer::process (int numSamples, double sr, double bpm, bool hostPlaying,
     // looping from the start of the Grid loop (or bar 1), so new steps are heard against the arrangement.
     const bool work = drumWorkMode.load (std::memory_order_relaxed);
     const double workOrigin = song.loop ? l0 : 0.0;
+    workOriginNow = workOrigin;
     if (work)
     {
         const double stepLen = stepBeats (drumWork.stepSize);

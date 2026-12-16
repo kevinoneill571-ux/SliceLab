@@ -359,6 +359,16 @@ namespace seq
         /** Events from the working pattern carry this as their pattern (it isn't in `patterns`). */
         int drumWorkIndex() const noexcept { return patternCount(); }
 
+        /** The Drums page's Rec: an overdub on the working pattern. Pads played while it loops go into
+            it, on the nearest step, until it stops (Rec again, Stop, or leaving the page). From a stop
+            it starts the loop, after a count-in of countInBars, with the click. Message thread. */
+        void startDrumOverdub() noexcept;
+        void stopDrumOverdub() noexcept { drumOverdub = false; }
+        bool isDrumOverdub() const noexcept { return drumOverdub.load(); }
+        /** Audio thread, after process(): the working pattern's step nearest sample `sampleOffset` of
+            this block while overdubbing; -1 when not, or still counting in. */
+        int drumOverdubStepAt (int sampleOffset) const noexcept;
+
         /** The default lanes: Accent then the 11 drum voices. */
         static std::vector<Lane> defaultLanes();
 
@@ -418,6 +428,10 @@ namespace seq
             wrapping back, say) mid-take, this takes up the jump, so the take carries on for all its bars. */
         std::atomic<double> takeShift { 0.0 };
         std::atomic<bool> takeFromStop { false };
+        std::atomic<bool> drumOverdub { false }, overdubFromStop { false };
+        std::atomic<double> overdubStart { -1.0e9 };   // the beat its recording starts (after a count-in)
+        double workOriginNow = 0.0;                     // audio thread: where the working pattern's step 1 is
+        void addOverdubClicks (double start, double end, double bps, int numSamples) noexcept;
         double patternOrigin = 0.0;            // beat of the pattern's step 0 (a take started mid-song moves it)
         double lastEnd = 0.0;                  // where the last block ended, to notice Live jumping
         std::array<Click, 32> clicks {};

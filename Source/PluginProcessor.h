@@ -394,6 +394,15 @@ public:
     std::atomic<bool> drumStepMode { false };
     /** The pads (bit 0 = pad 1) pressed in Step mode since the last call; the Drums page reads them. */
     uint32_t takeDrumStepPads() noexcept { return drumStepPads.exchange (0); }
+
+    /** The Drums page's Rec: records the pads into the working pattern as it loops (an overdub, from a
+        stop after a count-in), until stopDrumRecording, Stop or leaving the page. One Undo takes back
+        one pass. */
+    void startDrumRecording();
+    void stopDrumRecording();
+    bool isDrumRecording() const noexcept { return sequencer.isDrumOverdub(); }
+    /** Message thread: writes the hits recorded so far into the working pattern (the editor calls it). */
+    void drainDrumRecording();
     uint32_t getDrumHitCount (int voice) const noexcept { return drums.getHitCount (voice); }
     bool isDrumAlt (int voice) const noexcept { return drums.isAlt (voice); }
     /** The drum voice's name for the machine (Analog / Hybrid) and switch in use. */
@@ -637,6 +646,11 @@ private:
     juce::NormalisableRange<float> cutoffRange;   // the drum filter cutoff knob's range
     std::atomic<uint32_t> drumUiHits { 0 };
     std::atomic<uint32_t> drumStepPads { 0 };
+    struct OverdubHit { int voice = 0, step = 0; bool accent = false; };
+    juce::AbstractFifo overdubFifo { 256 };
+    std::array<OverdubHit, 256> overdubHits;
+    juce::ValueTree overdubHistoryStart;
+    void endDrumRecordingHistory();
     seq::Sequencer sequencer;
     std::atomic<int> seqVersion { 0 };
     std::array<seq::Event, 256> seqEvents;

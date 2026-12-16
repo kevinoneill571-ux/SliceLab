@@ -28,6 +28,8 @@ public:
     void refresh();
     void tick();
     void stepPattern (int delta);
+    /** The working pattern's menu: Save as a new pattern. */
+    std::function<void()> onSaveWork;
 
 private:
     void showPatternMenu();

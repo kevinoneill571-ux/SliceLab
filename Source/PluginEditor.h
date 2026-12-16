@@ -43,6 +43,8 @@ public:
         into the toolbar (one row), so the pads get bigger, and the toolbar's buttons grow.
         Off: the desktop layout. */
     void setTouchLayout (bool on);
+    /** The Drums page: saves the working pattern as a new pattern for the Grid (Shift+Rec). */
+    void saveDrumPattern();
     bool isTouchLayout() const noexcept { return touchLayout; }
 
     bool keyPressed (const juce::KeyPress&) override;
