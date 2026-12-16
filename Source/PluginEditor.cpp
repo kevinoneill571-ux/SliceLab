@@ -1033,6 +1033,7 @@ void SliceLabEditor::refreshToolbarPlayback()
                     recLine = "Recording Track " + juce::String (i + 1) + separator + proc.getTrack (i).name;
                     break;
                 }
+        if (s.takeIsOverdub()) recLine += separator + "Rec again to stop";
     }
     else if (drumRecording) recLine = "Recording Drums" + separator + "Rec again to stop";
     else if (drumMode())  recLine = "Rec: records the pads (Shift: saves)";
@@ -1056,14 +1057,17 @@ void SliceLabEditor::refreshToolbarPlayback()
     toolbarRecord.setButtonText (countingIn ? juce::String (s.countInBeatsLeft()) : juce::String ("Rec"));
     toolbarRecord.setToggleState (taking || drumRecording, juce::dontSendNotification);
     toolbarRecord.setEnabled (taking || bassMode() || drumMode() || track != nullptr);
-    toolbarRecord.setTooltip (taking ? "Finish the take and keep the pattern playing"
+    toolbarRecord.setTooltip (taking ? (s.takeIsOverdub() ? "Stop recording; the working pattern keeps playing"
+                                                            : "Finish the take and keep the pattern playing")
                               : drumRecording ? "Stop recording; the working pattern keeps playing"
-                                     : bassMode() ? "Record a take into the working pattern (after a count-in, for the take length). "
+                                     : bassMode() ? "Record what you play into the working pattern as it loops, on top of what's there "
+                                                    "(from a stop, after a count-in). Rec again to stop. "
                                                     "Shift+Rec saves the working pattern as a new pattern for the Grid."
                                      : drumMode() ? "Record the pads into the working pattern as it loops (from a stop, after a count-in). "
                                                     "Rec again to stop. Shift+Rec saves the working pattern as a new pattern for the Grid."
-                                                  : "Record a take of the selected track's pads into its working pattern (after a count-in, "
-                                                    "for the take length). Shift+Rec saves the working pattern as a new pattern for the Grid.");
+                                                  : "Record the selected track's pads into its working pattern as it loops, on top of "
+                                                    "what's there (from a stop, after a count-in). Rec again to stop. "
+                                                    "Shift+Rec saves the working pattern as a new pattern for the Grid.");
     if (toolbarRecordsSamples())
     {
         const auto st = proc.getRecState();
@@ -1210,8 +1214,8 @@ void SliceLabEditor::saveTrackPattern()
     if (slot < 0) setStatus (error, true);
     else
     {
-        setStatus ("Saved as Pattern " + juce::String (slot + 1) + ", ready for the Grid. Record the next take "
-                   "and save again (Shift+Rec) for another.");
+        setStatus ("Saved as Pattern " + juce::String (slot + 1) + ", ready for the Grid. Keep recording or changing the working "
+                   "pattern and save again (Shift+Rec) for the next version.");
         transport.refresh();
     }
     refreshToolbarPlayback();

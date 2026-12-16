@@ -278,6 +278,8 @@ namespace seq
             step, within half a step, lands on it) */
         bool takeAccepts (double beat, int quantize = 16) const noexcept;
         /** Audio thread: where the take's first step is (beats), to make a hit's beat relative to it. */
+        /** The take records into the Bass or Tracks working pattern, overdubbing it until it's stopped. */
+        bool takeIsOverdub() const noexcept { return takeLoops.load(); }
         double takeOrigin() const noexcept { return takeStart.load() - takeShift.load(); }   // in Live's beats
         int takePattern() const noexcept { return takePat.load (std::memory_order_relaxed); }
         /** Audio thread, after process(): the clicks in this block. */
@@ -461,6 +463,9 @@ namespace seq
         void clearAuditionLayers() noexcept;
         void layerPrevious (int previous, int next, std::optional<Instrument> nextInstrument = {}) noexcept;
         std::atomic<double> takeStart { 0.0 }, countStart { 0.0 }, takeEnd { 0.0 }, nowBeat { 0.0 };
+        /** A take into the Bass or Tracks working pattern: it loops (overdubbing) until it's stopped. */
+        std::atomic<bool> takeLoops { false };
+        static constexpr double kEndlessTake = 1.0e12;
         /** A take keeps its own count of beats played: Live's position plus this. When Live jumps (its loop
             wrapping back, say) mid-take, this takes up the jump, so the take carries on for all its bars. */
         std::atomic<double> takeShift { 0.0 };

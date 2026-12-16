@@ -66,9 +66,11 @@ void Sequencer::startTake (int index, std::optional<RecordingSource> source)
     takeSourceUid = source ? source->trackUid : 0;
     takeSourceKind = source ? (int) source->kind : -1;
     held = {};
-    if (index == bassWorkIndex() || index == trackWorkIndex())
+    takeLoops.store (index == bassWorkIndex() || index == trackWorkIndex());
+    if (takeLoops.load())
     {
-        // a take into the Bass or Tracks page's working pattern: the pattern slots stay as they are
+        // a take into the Bass or Tracks page's working pattern: the pattern slots stay as they are,
+        // and it overdubs the pattern as it loops until Rec again (as the Drums page's Rec does)
         takeMonitorPattern = -1;
         takeMonitorTrack = 0;
         takePat.store (index);
@@ -130,14 +132,24 @@ void Sequencer::runTake (double hostStart, double hostEnd, double bps, int numSa
     if (st == TakeState::armed)
     {
         const double ci = juce::jlimit (1, 4, countInBars.load()) * kBeatsPerBar;
-        // from a stop the sequencer started ci beats early; otherwise count in from the next bar line
-        const double ts = takeFromStop.exchange (false) ? start + ci
-                                                        : std::ceil (start / kBeatsPerBar - 1.0e-9) * kBeatsPerBar + ci;
-        countStart.store (ts - ci);
-        takeStart.store (ts);
-        takeEnd.store (ts + juce::jlimit (1, 16, takeBars.load()) * kBeatsPerBar);
+        const bool fromStop = takeFromStop.exchange (false);
         takeMonitorOrigin = patternOrigin;
-        patternOrigin = ts;                  // the take's first step is the pattern's first step
+        if (takeLoops.load() && ! fromStop)
+        {
+            // overdubbing a working pattern that's playing: it records straight away, in step with the loop
+            countStart.store (patternOrigin);
+            takeStart.store (patternOrigin);
+            takeEnd.store (kEndlessTake);
+        }
+        else
+        {
+            // from a stop the sequencer started ci beats early; otherwise count in from the next bar line
+            const double ts = fromStop ? start + ci : std::ceil (start / kBeatsPerBar - 1.0e-9) * kBeatsPerBar + ci;
+            countStart.store (ts - ci);
+            takeStart.store (ts);
+            takeEnd.store (takeLoops.load() ? kEndlessTake : ts + juce::jlimit (1, 16, takeBars.load()) * kBeatsPerBar);
+            patternOrigin = ts;              // the take's first step is the pattern's first step
+        }
         st = TakeState::countIn;
     }
     if (st == TakeState::countIn && start >= takeStart.load() - 1.0e-9) st = TakeState::recording;

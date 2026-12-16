@@ -207,7 +207,8 @@ no pads on screen, but your controller's pads play it.
   **Shift+Rec** (or **Save as a new pattern** in its menu, the **Working pattern** button at the left of the step row)
   saves a copy as the next empty pattern, ready for the Grid, and the working pattern stays as it is. So for several
   bass lines: record or write one, Shift+Rec, change it or record the next, Shift+Rec again. The top **Rec** records
-  a take into it (after a count-in, for the take length), in place of what it held. Its menu also loads a saved bass
+  what you play into it as it loops, on top of what's there (as the Drums page's Rec does): straight away if it's
+  playing, after a count-in from a stop. **Rec** again stops; Undo takes back the whole recording. Its menu also loads a saved bass
   pattern into it (opening a bass pattern from the Patterns or Seq page does the same) and clears it. While the Grid
   plays, the working pattern plays in place of the Grid's Bass row, so you hear it against the arrangement.
 - **Octave** (Performance section) moves everything you play down or up, up to 4 octaves each way, and
@@ -364,7 +365,7 @@ A step sequencer runs across the whole plugin: it plays the drums, and also **ch
     pattern and its own row on the Patterns page. Combine them on the Grid.
   - The button beside Rec (**1 in · 2 bars ▾**, or just **▾** where there's less room) sets the **count-in**
     (1, 2 or 4 bars), the **take length** (1, 2, 4, 8 or 16 bars; 1 bar in and 4-bar takes to start with) (a take records all its bars even if Live's loop
-    wraps back in the middle) and whether the **click** plays while recording (on
+    wraps back in the middle; the Drums, Bass and Tracks pages record until Rec again instead) and whether the **click** plays while recording (on
     unless you untick it). The click always plays during the count-in.
   - From a stop, Rec starts the sequencer and counts in exactly those bars at the tempo; recording starts on the
     next downbeat. If Live or the sequencer is already playing, the count-in starts at the next bar line.
@@ -484,11 +485,11 @@ The plugin switches to the **TRACKS** view (use the EDIT / TRACKS switch at the 
   playing, so one sound plays at a time. *Same pad*: hitting a pad again stops its own last hit, and other
   pads ring on. *Off*: hits overlap. Mute groups still work on top of this.
 - **Recording patterns: each track's working pattern.** As on the Bass and Drums pages, every track has a working
-  pattern (the **Working pattern** button in the bottom bar). On the Tracks page **Rec** records a take of the
-  selected track's pads into it, after the count-in (each played pad gets its own lane), and the top **Play** loops
-  it. Nothing goes into a pattern slot until you keep it: **Shift+Rec** (or **Save as a new pattern** in its menu)
-  saves a copy as the next empty pattern, ready for the Grid. To record several: Rec, Shift+Rec, Rec again,
-  Shift+Rec. Not happy with a take? Just Rec again: it replaces the working pattern. Its menu also loads one of the
+  pattern (the **Working pattern** button in the bottom bar). On the Tracks page **Rec** records the
+  selected track's pads into it as it loops, on top of what's there (each played pad gets its own lane): straight away
+  if it's playing, after a count-in from a stop. **Rec** again stops, and the top **Play** loops it. Nothing goes into a pattern slot until you keep it: **Shift+Rec** (or **Save as a new pattern** in its menu)
+  saves a copy as the next empty pattern, ready for the Grid. To record several versions: Rec, play, Rec to
+  stop, Shift+Rec; then add more and Shift+Rec again. Not happy with a pass? Undo takes it back. Its menu also loads one of the
   track's saved patterns into it and clears it. Each track keeps its own, so changing track brings its working
   pattern forward. While the Grid plays, it plays in place of that track's Grid row. (On the other pages, Rec still
   records the selected track into a new pattern.)

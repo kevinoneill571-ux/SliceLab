@@ -1230,10 +1230,12 @@ int main()
                     const auto bassParts = seq::partsOf (sq.bassWork);   // the Bass page records into its working pattern
                     CHECK (bassParts.size() == 1 && bassParts[0].kind == seq::RowKind::bass, "the Bass take excludes drums and track input");
                     CHECK (! sq.recordCutoff (80), "a Bass take cannot capture drum cutoff automation");
-                    CHECK (advance (seq::TakeState::idle) && sq.isRunning() && sq.toolbarTarget() == 0,
-                           "a finished take loops without an explicit Play click");
+                    rec->onClick();   // the Bass page's Rec overdubs until Rec again
+                    p.processBlock (io, empty);
+                    CHECK (sq.getTakeState() == seq::TakeState::idle && sq.isRunning() && sq.toolbarTarget() == 0,
+                           "Rec again ends the recording, and the pattern keeps looping without a Play click");
                     pages->setSelected (pageButton (5), true);
-                    CHECK (stopButton->isEnabled(), "Stop is enabled while the finished take loops");
+                    CHECK (stopButton->isEnabled(), "Stop is enabled while the pattern loops");
                     stopButton->onClick();
                     p.processBlock (io, empty);
                     CHECK (! sq.isRunning(), "Stop ends the automatic loop directly");
@@ -1743,12 +1745,13 @@ int main()
             const auto& qs = q.getSequencer();
             CHECK (bassOn (qs.bassWork, 0) && qs.bassWorkFrom.load() == first, "a saved set keeps the working pattern");
 
-            // Rec: a take into the working pattern, with no new pattern slot
+            // Rec: overdubs the working pattern, with no new pattern slot
             const int before = anyEmptySlotsUsed();
+            const int lengthBefore = sq.bassWork.length;
             sq.takeBars = 1;
             const int take = p.startRecordingTake (error, seq::RecordingSource { seq::LaneKind::bass, 0 });
-            CHECK (take == sq.bassWorkIndex() && ! bassOn (sq.bassWork, 0) && sq.bassWork.length == 16,
-                   "Rec records a take into the working pattern, which starts fresh");
+            CHECK (take == sq.bassWorkIndex() && bassOn (sq.bassWork, 0) && sq.bassWork.length == lengthBefore,
+                   "Rec records into the working pattern, keeping the notes drawn in and its length");
             juce::AudioBuffer<float> io (2, 64);
             juce::MidiBuffer none;
             for (int b = 0; b < 40000 && sq.getTakeState() != seq::TakeState::recording; ++b) p.processBlock (io, none);
@@ -1764,7 +1767,18 @@ int main()
                 if (l.kind == seq::LaneKind::bass)
                     for (int i = 0; i < 16; ++i) got = got || (l.steps[(size_t) i].on && l.steps[(size_t) i].note == 45);
             CHECK (got && anyEmptySlotsUsed() == before, "the played note lands in the working pattern; the slots are as they were");
+            CHECK (bassOn (sq.bassWork, 0), "the drawn note is still there: Rec overdubs");
+            for (int b = 0; b < 4000; ++b) p.processBlock (io, none);   // past the 1-bar take length
+            CHECK (sq.getTakeState() == seq::TakeState::recording, "it keeps recording as the pattern loops, until Rec again");
             sq.stopTake();
+            {
+                // already playing: Rec records straight away, in step with the loop (no count-in)
+                CHECK (p.startRecordingTake (error, seq::RecordingSource { seq::LaneKind::bass, 0 }) == sq.bassWorkIndex(), "Rec again");
+                p.processBlock (io, none);
+                CHECK (sq.getTakeState() == seq::TakeState::recording && sq.countInBeatsLeft() == 0,
+                       "while it plays, Rec overdubs at once");
+                sq.stopTake();
+            }
             const int third = p.captureBassPattern (error);
             CHECK (third >= 0 && third != first && third != second, "and Shift+Rec keeps that take as a third pattern");
 

@@ -697,30 +697,17 @@ int SliceLabProcessor::startRecordingTake (juce::String& error, std::optional<se
     {
         if (source->kind == seq::LaneKind::trackPad && s.trackWorkMode.load() && source->trackUid == s.trackWorkUid.load())
         {
-            // the Tracks page: a take of the track's pads into its working pattern
+            // the Tracks page: the track's pads overdub its working pattern as it loops, keeping what's
+            // there, until Rec again (as on the Drums page; Shift+Rec saves it as a new pattern)
             target = s.trackWorkIndex();
-            auto& w = s.trackWork;
-            const int swing = w.swing, swingDivision = w.swingDivision;
-            w = seq::Pattern{};
-            w.swing = swing;
-            w.swingDivision = swingDivision;
-            w.length = juce::jlimit (1, seq::kMaxSteps, juce::jlimit (1, 16, s.takeBars.load()) * 16);
-            s.trackWorkFrom = -1;
             s.startTake (target, source);
             return;
         }
         if (source->kind == seq::LaneKind::bass && s.bassWorkMode.load())
         {
-            // the Bass page: a take into its working pattern, in place of what it held (Shift+Rec
-            // saves each one you want to keep as a new pattern)
+            // the Bass page: what you play overdubs its working pattern as it loops, keeping what's
+            // there, until Rec again (as on the Drums page; Shift+Rec saves it as a new pattern)
             target = s.bassWorkIndex();
-            auto& w = s.bassWork;
-            const int swing = w.swing, swingDivision = w.swingDivision;
-            w = seq::Pattern{};
-            w.swing = swing;
-            w.swingDivision = swingDivision;
-            w.length = juce::jlimit (1, seq::kMaxSteps, juce::jlimit (1, 16, s.takeBars.load()) * 16);
-            s.bassWorkFrom = -1;
             s.startTake (target, source);
             return;
         }
