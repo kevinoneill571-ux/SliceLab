@@ -278,26 +278,27 @@ void SeqTransport::showPatternMenu()
 bool SeqTransport::workMode() const noexcept
 {
     const auto& s = proc.getSequencer();
-    return s.drumWorkMode.load() || s.trackWorkMode.load();
+    return s.drumWorkMode.load() || s.bassWorkMode.load() || s.trackWorkMode.load();
 }
 
 int SeqTransport::workFrom() const noexcept
 {
     const auto& s = proc.getSequencer();
-    return tracksWork() ? s.trackWorkFrom.load() : s.drumWorkFrom.load();
+    return tracksWork() ? s.trackWorkFrom.load() : bassWork() ? s.bassWorkFrom.load() : s.drumWorkFrom.load();
 }
 
 void SeqTransport::showWorkMenu()
 {
     const auto& s = proc.getSequencer();
-    const bool tracks = tracksWork();
+    const bool tracks = tracksWork(), bass = ! tracks && bassWork();
     const int uid = s.trackWorkUid.load();
     juce::PopupMenu load;
     for (int i = 0; i < s.patternCount(); ++i)
     {
         const auto parts = seq::partsOf (s.patterns[(size_t) i]);
         for (const auto& part : parts)
-            if (tracks ? part.kind == seq::RowKind::track && part.trackUid == uid : part.kind == seq::RowKind::drums)
+            if (tracks ? part.kind == seq::RowKind::track && part.trackUid == uid
+                       : part.kind == (bass ? seq::RowKind::bass : seq::RowKind::drums))
             {
                 const double bars = part.steps * seq::stepBeats (s.patterns[(size_t) i].stepSize) / seq::kBeatsPerBar;
                 load.addItem (100 + i, "Pattern " + juce::String (i + 1) + juce::String::fromUTF8 (" \xc2\xb7 ") + seq::barsText (bars));
@@ -306,10 +307,11 @@ void SeqTransport::showWorkMenu()
     }
     juce::PopupMenu m;
     m.addItem (2, "Save as a new pattern (Shift+Rec)", onSaveWork != nullptr);
-    m.addSubMenu (tracks ? "Load a saved pattern of this track" : "Load a saved drum pattern", load, load.getNumItems() > 0);
+    m.addSubMenu (tracks ? "Load a saved pattern of this track" : bass ? "Load a saved bass pattern" : "Load a saved drum pattern",
+                  load, load.getNumItems() > 0);
     m.addItem (1, "Clear all steps");
     juce::Component::SafePointer<SeqTransport> safe (this);
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (patternBox), [safe, tracks] (int r)
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (patternBox), [safe, tracks, bass] (int r)
     {
         if (safe == nullptr || r <= 0) return;
         if (tracks && r != 2)
@@ -317,6 +319,12 @@ void SeqTransport::showWorkMenu()
             const SliceLabProcessor::HistoryEdit history (safe->proc);
             if (r >= 100) safe->proc.loadTrackWork (r - 100);
             else if (r == 1) safe->proc.clearTrackWork();
+        }
+        else if (bass && r != 2)
+        {
+            const SliceLabProcessor::HistoryEdit history (safe->proc);
+            if (r >= 100) safe->proc.loadBassWork (r - 100);
+            else if (r == 1) safe->proc.clearBassWork();
         }
         else if (r >= 100) safe->proc.loadDrumWork (r - 100);
         else if (r == 1) safe->proc.clearDrumWork();
@@ -340,8 +348,12 @@ void SeqTransport::refresh()
                                              : juce::String (w < 160 ? "new" : "not saved yet");
         patternBox.setButtonText ((w >= 300 ? "Working pattern" + dot : juce::String()) + state + arrow);
         patternBox.setTooltip (tracksWork()
-            ? "This track's working pattern: Rec (top) records a take of its pads into it, and Play loops it.\n"
+            ? "This track's working pattern: Rec (top) records its pads into it, and Play loops it.\n"
               "Shift+Rec saves it as a new pattern for the Grid. Click to save it, load one of this track's patterns into it, or clear it."
+            : bassWork()
+            ? "The working pattern: build or record it here and hear it with Play.\n"
+              "Rec (top) records what you play into it; Shift+Rec saves it as a new pattern for the Grid. "
+              "Click to save it, load a saved bass pattern into it, or clear it."
             : "The working pattern: build it here and hear it with Play, with the knobs as they are now.\n"
               "Rec (top) records the pads into it; Shift+Rec saves it as a new pattern for the Grid. Click to load a saved drum pattern into it, or clear it.");
     }
@@ -365,7 +377,8 @@ void SeqTransport::refresh()
     const bool host = patternPlayback && s.isHostDriven() && s.isRunning();
     play.setToggleState (patternPlayback && s.isRunning(), juce::dontSendNotification);
     play.setButtonText (host ? "Live" : patternPlayback && s.isInternalPlay() ? "Stop" : "Play");
-    if (withGrid) play.setTooltip ("The working pattern is playing along with the Grid, in place of its Drums row. Click to stop.");
+    if (withGrid) play.setTooltip (juce::String ("The working pattern is playing along with the Grid, in place of its ")
+                                   + (bassWork() ? "Bass" : "Drums") + " row. Click to stop.");
     lastQuantize = s.quantizeOn.load();
     lastDivision = s.quantizeDivision.load();
     quantize.setButtonText (lastQuantize ? "Quantize On" : "Quantize Off");
@@ -908,11 +921,6 @@ BassSteps::BassSteps (SliceLabProcessor& p) : proc (p), cells (p)
     cells.onSelectionChanged = [this] { repaint (hintArea); };
     addAndMakeVisible (cells);
 
-    workBox.setTooltip ("The working pattern: build or record it here and hear it with Play.\n"
-                        "Shift+Rec saves it as a new pattern for the Grid. Click to save it, load a saved bass pattern into it, or clear it.");
-    workBox.onClick = [this] { showWorkMenu(); };
-    addAndMakeVisible (workBox);
-
     clear.setTooltip ("Clears the bass notes of this pattern");
     clear.onClick = [this]
     {
@@ -940,42 +948,6 @@ int BassSteps::bassLaneOf (seq::Pattern& pat, bool create)
     return (int) pat.lanes.size() - 1;
 }
 
-void BassSteps::showWorkMenu()
-{
-    const auto& s = proc.getSequencer();
-    juce::PopupMenu load;
-    for (int i = 0; i < s.patternCount(); ++i)
-        for (const auto& part : seq::partsOf (s.patterns[(size_t) i]))
-            if (part.kind == seq::RowKind::bass)
-            {
-                const double bars = part.steps * seq::stepBeats (s.patterns[(size_t) i].stepSize) / seq::kBeatsPerBar;
-                load.addItem (100 + i, "Pattern " + juce::String (i + 1) + juce::String::fromUTF8 (" \xc2\xb7 ") + seq::barsText (bars));
-                break;
-            }
-    juce::PopupMenu m;
-    m.addItem (2, "Save as a new pattern (Shift+Rec)", onSaveWork != nullptr);
-    m.addSubMenu ("Load a saved bass pattern", load, load.getNumItems() > 0);
-    m.addItem (1, "Clear all notes");
-    juce::Component::SafePointer<BassSteps> safe (this);
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (workBox), [safe] (int r)
-    {
-        if (safe == nullptr || r <= 0) return;
-        safe->cells.clearSelection();
-        if (r >= 100)
-        {
-            const SliceLabProcessor::HistoryEdit history (safe->proc);
-            safe->proc.loadBassWork (r - 100);
-        }
-        else if (r == 1)
-        {
-            const SliceLabProcessor::HistoryEdit history (safe->proc);
-            safe->proc.clearBassWork();
-        }
-        else if (r == 2 && safe->onSaveWork) safe->onSaveWork();
-        safe->refresh();
-    });
-}
-
 void BassSteps::refresh()
 {
     const auto& sq = proc.getSequencer();
@@ -984,12 +956,6 @@ void BassSteps::refresh()
     {
         lastWorkFrom = from;
         cells.clearSelection();
-    }
-    {
-        const auto dot = juce::String::fromUTF8 (" \xc2\xb7 ");
-        const int from = sq.bassWorkFrom.load();
-        workBox.setButtonText ("Working pattern" + dot + (from >= 0 ? "Pat " + juce::String (from + 1) : juce::String ("new"))
-                               + juce::String::fromUTF8 ("  \xe2\x96\xbe"));
     }
     if (sq.current.load() != lastCurrent)
     {
@@ -1033,8 +999,6 @@ void BassSteps::resized()
     auto r = getLocalBounds();
     titleArea = r.withHeight (26);
     auto top = r.reduced (10, 0).withHeight (26).withTrimmedTop (3).withTrimmedBottom (1);
-    workBox.setBounds (top.removeFromLeft (230));
-    top.removeFromLeft (10);
     clear.setBounds (top.removeFromRight (64));
     top.removeFromRight (10);
     length.setBounds (top.removeFromRight (110));

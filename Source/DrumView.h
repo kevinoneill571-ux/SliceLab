@@ -35,10 +35,11 @@ public:
 private:
     void showPatternMenu();
     void showWorkMenu();
-    /** On the Drums page the strip shows the working pattern (and its Load menu) instead of the pattern arrows. */
+    /** On the Drums, Bass and Tracks pages the strip shows the working pattern (and its menu) instead of the pattern arrows. */
     bool workMode() const noexcept;
-    /** The Tracks page's working pattern (else the Drums page's), and what it was saved as or loaded from. */
+    /** The Tracks or Bass page's working pattern (else the Drums page's), and what it was saved as or loaded from. */
     bool tracksWork() const noexcept { return proc.getSequencer().trackWorkMode.load(); }
+    bool bassWork() const noexcept { return proc.getSequencer().bassWorkMode.load(); }
     int workFrom() const noexcept;
     void layout();
     bool laidOutWork = false;
@@ -136,15 +137,10 @@ public:
     void tick();
     void refresh();
     std::function<void (const juce::String&, bool)> onStatus;
-    /** The working pattern's menu: Save as a new pattern. */
-    std::function<void()> onSaveWork;
-    juce::TextButton& getWorkButton() noexcept { return workBox; }
 
 private:
     static int bassLaneOf (seq::Pattern&, bool create);
-    void showWorkMenu();
     SliceLabProcessor& proc;
-    juce::TextButton workBox;   // the working pattern: Save, Load, Clear
     int lastWorkFrom = -2;
     SegmentedControl editMode { { "Notes", "Length", "Prob" } };
     std::array<juce::TextButton, 4> pages;

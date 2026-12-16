@@ -241,8 +241,6 @@ public:
 
     BassPresetBar presetBar;
     std::function<void (const juce::String&, bool)> onStatus;
-    /** The working pattern's Save as a new pattern (in the step row's menu). */
-    std::function<void()> onSaveWork;
     BassSteps& getSteps() noexcept { return *steps; }
 
 private:

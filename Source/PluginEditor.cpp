@@ -73,7 +73,7 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p, SliceLabHostOptions hostOp
     toolbarPlay.onClick = [this] { toolbarPlayback (true); };
     toolbarStop.onClick = [this] { toolbarPlayback (false); };
     toolbarRecord.onClick = [this] { toggleToolbarRecord(); };
-    transport.onSaveWork = [this] { if (tracksMode()) saveTrackPattern(); else saveDrumPattern(); };
+    transport.onSaveWork = [this] { if (tracksMode()) saveTrackPattern(); else if (bassMode()) saveBassPattern(); else saveDrumPattern(); };
     toolbarRecord.getProperties().set ("masterRed", true);
     toolbarPlay.getProperties().set ("masterGreen", true);
     toolbarRecord.setTitle ("Record pattern");
@@ -217,7 +217,6 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p, SliceLabHostOptions hostOp
     };
     patternsView.onStatus = [this] (const juce::String& s, bool err) { setStatus (s, err); };
     addChildComponent (transport);
-    bassView.onSaveWork = [this] { saveBassPattern(); };
     bassView.onStatus = [this] (const juce::String& s, bool err)
     {
         setStatus (s, err);
@@ -514,8 +513,9 @@ void SliceLabEditor::resized()
     bankBar.setVisible (touchLayout && ! fullPage());
     bankBar.setBounds (historyControls.removeFromLeft (juce::jmin (historyControls.getWidth(), 8 * 64 + 7 * 6)));
 
-    if (drumMode() || seqMode())
+    if (drumMode() || seqMode() || bassMode())
     {
+        // the pattern strip: the working pattern (and its menu) on Drums and Bass, the pattern arrows on Seq
         auto patternControls = s.removeFromTop (46).reduced (10, 0);
         transport.setBounds (patternControls.removeFromLeft (juce::jmin (patternControls.getWidth(), 554)));
     }
@@ -774,15 +774,15 @@ void SliceLabEditor::setViewMode (int mode)
     seqView.setVisible (qm);
     gridView.setVisible (gm);
     patternsView.setVisible (patternsMode());
-    transport.setShowPatternPlay (dm || qm);
-    transport.setVisible (dm || qm || tr);
+    transport.setShowPatternPlay (dm || qm || bm);
+    transport.setVisible (dm || qm || tr || bm);
     pads.setVisible (! full);
     if (bm) bassView.refresh();
     if (dm) drumView.refresh();
     if (qm) seqView.refresh();
     if (gm) { gridView.refresh(); gridView.grabKeyboardFocus(); }
     if (patternsMode()) patternsView.refresh();
-    if (dm || qm || tr) transport.refresh();
+    if (dm || qm || tr || bm) transport.refresh();
 
     if (ed)
     {
@@ -1504,7 +1504,7 @@ void SliceLabEditor::timerCallback()
     releaseTypingPads (! hasKeyboardFocus (true));
     pads.tick();
     refreshToolbarPlayback();
-    if (bassMode()) bassView.tick();
+    if (bassMode()) { bassView.tick(); transport.tick(); }
     else if (drumMode()) { drumView.tick(); transport.tick(); }
     else if (seqMode()) { seqView.tick(); transport.tick(); }
     else if (gridMode()) gridView.tick();
