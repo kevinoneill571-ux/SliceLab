@@ -133,7 +133,8 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p, SliceLabHostOptions hostOp
     exportButton.setTooltip ("Export stems: every sound as its own WAV file, for audio tracks in Live");
     exportButton.onClick = [this] { exportPanel.open(); };
     exportButton.getProperties().set ("redToggle", true);   // red while recording stems
-    addAndMakeVisible (exportButton);
+    addChildComponent (exportButton);
+    exportButton.setVisible (host.showExport);
     importButton.setTooltip ("Add samples from an SD card or USB drive: each becomes a program");
     importButton.onClick = [this] { importSamples(); };
     addChildComponent (importButton);
@@ -562,8 +563,11 @@ void SliceLabEditor::resized()
         statusLabel.setBounds (h);
         return;
     }
-    exportButton.setBounds (h.removeFromRight (76).reduced (0, 7));
-    h.removeFromRight (10);
+    if (exportButton.isVisible())
+    {
+        exportButton.setBounds (h.removeFromRight (76).reduced (0, 7));
+        h.removeFromRight (10);
+    }
     if (importButton.isVisible())
     {
         importButton.setBounds (h.removeFromRight (76).reduced (0, 7));
@@ -723,7 +727,7 @@ void SliceLabEditor::setViewMode (int mode)
    #if SLICELAB_WITH_DIG
     digPage.setVisible (showingDig);
    #endif
-    exportButton.setVisible (! showingDig);
+    exportButton.setVisible (host.showExport && ! showingDig);
     importButton.setVisible (host.importSamples != nullptr && ! showingDig);
     projectButton.setVisible (host.projectMenu != nullptr && ! showingDig);
     master.setVisible (! showingDig);

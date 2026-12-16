@@ -10,11 +10,15 @@ struct SliceLabHostOptions
     /** Takes samples to add to the library: each becomes a program, and the Edit page opens. */
     using AddSamples = std::function<void (const juce::Array<juce::File>&)>;
 
+    /** Off: no Export button, so no stems or mix to write (for a host that keeps the music in its own
+        projects instead). The export options below then do nothing. */
+    bool showExport = true;
+
     /** Set: an Import button sits beside Export. Pressing it calls this; the host lets you pick
         samples (from an SD card, say) and hands them to `add`. */
     std::function<void (AddSamples add)> importSamples;
 
-    /** Set: a Project button sits beside Import (or Export). Pressing it calls this with the button,
+    /** Set: a Project button sits beside Import (or Export, or at the end). Pressing it calls this with the button,
         and the host shows its own menu there (New, Open, Save ...): SliceBox keeps its projects. */
     std::function<void (juce::Component& button)> projectMenu;
 
