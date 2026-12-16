@@ -37,6 +37,9 @@ private:
     void showWorkMenu();
     /** On the Drums page the strip shows the working pattern (and its Load menu) instead of the pattern arrows. */
     bool workMode() const noexcept;
+    /** The Tracks page's working pattern (else the Drums page's), and what it was saved as or loaded from. */
+    bool tracksWork() const noexcept { return proc.getSequencer().trackWorkMode.load(); }
+    int workFrom() const noexcept;
     void layout();
     bool laidOutWork = false;
     SliceLabProcessor& proc;

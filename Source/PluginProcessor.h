@@ -199,11 +199,21 @@ public:
     bool loadBassWork (int index);
     void clearBassWork();
     void setBassWorkMode (bool on);
+    /** The Tracks page's working pattern (one per track: the selected track's is in front), the same
+        way: Shift+Rec saves it, Load copies the track's part of a saved pattern into it, Clear empties
+        it, and Rec there records a take of the track's pads into it. */
+    int captureTrackPattern (juce::String& error);
+    bool loadTrackWork (int index);
+    void clearTrackWork();
+    void setTrackWorkMode (bool on);
+    /** Brings the selected track's working pattern forward if it isn't already (the timer does too). */
+    void syncTrackWork();
     /** Makes the working pattern as long as the Grid loop (when Loop is on). */
     void matchDrumWorkToGridLoop();
     /** Brings the selected drum machine's working pattern forward, if it isn't already (message
         thread; also done by the timer and by every sequencer edit). */
     void syncDrumWorkMachine();
+    bool syncTrackWorkLocked();
     /** Delete take: ends a take in progress and clears the pattern of the last take (and its Grid
         blocks), staying on it so the next Rec reuses the slot. Returns the pattern, or -1 if none. */
     int deleteLastTake();

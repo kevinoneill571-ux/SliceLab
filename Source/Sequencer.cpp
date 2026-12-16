@@ -66,9 +66,9 @@ void Sequencer::startTake (int index, std::optional<RecordingSource> source)
     takeSourceUid = source ? source->trackUid : 0;
     takeSourceKind = source ? (int) source->kind : -1;
     held = {};
-    if (index == bassWorkIndex())
+    if (index == bassWorkIndex() || index == trackWorkIndex())
     {
-        // a take into the Bass page's working pattern: the pattern slots stay as they are
+        // a take into the Bass or Tracks page's working pattern: the pattern slots stay as they are
         takeMonitorPattern = -1;
         takeMonitorTrack = 0;
         takePat.store (index);
@@ -496,6 +496,7 @@ bool Sequencer::selectInstrumentPattern (Instrument source)
 {
     if (drumWorkMode.load() && source.kind == RowKind::drums) return true;   // the Drums page edits its working pattern
     if (bassWorkMode.load() && source.kind == RowKind::bass) return true;     // and the Bass page its own
+    if (trackWorkMode.load() && source.kind == RowKind::track && source.trackUid == trackWorkUid.load()) return true;   // and Tracks
     const int previous = patternIndex (current.load());
     auto owner = patternInstrument (patterns[(size_t) previous]);
     if (! owner)
@@ -642,6 +643,28 @@ bool Sequencer::selectDrumWork (int machine)
     drumWorkFrom = drumWorkOtherFrom;
     drumWorkOtherFrom = from;
     drumWorkMachine = machine;
+    return true;
+}
+
+bool Sequencer::selectTrackWork (int uid)
+{
+    if (trackWorkUid.load() == uid) return false;
+    if (const int was = trackWorkUid.load(); was > 0)
+    {
+        std::erase_if (trackWorkParked, [was] (const ParkedTrackWork& w) { return w.uid == was; });
+        trackWorkParked.push_back ({ was, std::move (trackWork), trackWorkFrom.load() });
+    }
+    trackWork = Pattern{};
+    trackWorkFrom = -1;
+    for (auto it = trackWorkParked.begin(); it != trackWorkParked.end(); ++it)
+        if (it->uid == uid)
+        {
+            trackWork = std::move (it->pattern);
+            trackWorkFrom = it->from;
+            trackWorkParked.erase (it);
+            break;
+        }
+    trackWorkUid = uid;
     return true;
 }
 
@@ -888,6 +911,7 @@ bool Sequencer::eraseStep (const EraseRequest& e)
     Pattern* pat = nullptr;
     if (e.pattern == drumWorkIndex()) { if (drumWorkMode.load()) pat = &drumWork; }
     else if (e.pattern == bassWorkIndex()) { if (bassWorkMode.load()) pat = &bassWork; }
+    else if (e.pattern == trackWorkIndex()) { if (trackWorkMode.load()) pat = &trackWork; }
     else if (e.pattern >= 0 && e.pattern < patternCount()) pat = &patterns[(size_t) e.pattern];
     if (pat == nullptr || e.step < 0) return false;
 
@@ -906,7 +930,7 @@ bool Sequencer::eraseStep (const EraseRequest& e)
 
 void Sequencer::applyRecordedHit (const RecordedHit& h)
 {
-    auto& pat = h.pattern == bassWorkIndex() ? bassWork : patterns[(size_t) patternIndex (h.pattern)];
+    auto& pat = h.pattern == bassWorkIndex() ? bassWork : h.pattern == trackWorkIndex() ? trackWork : patterns[(size_t) patternIndex (h.pattern)];
     if (const auto owner = patternInstrument (pat); owner && *owner != instrumentOf (h.kind, h.trackUid))
         return;
     const double sb = stepBeats (pat.stepSize);
@@ -1262,7 +1286,8 @@ int Sequencer::process (int numSamples, double sr, double bpm, bool hostPlaying,
     // On the Drums page the working pattern plays along with the Grid, in place of its Drums row,
     // looping from the start of the Grid loop (or bar 1), so new steps are heard against the arrangement.
     const Pattern* workPat = workPattern();
-    const bool work = workPat != nullptr, bassWorking = work && workPat == &bassWork;
+    const bool work = workPat != nullptr, bassWorking = work && workPat == &bassWork, trackWorking = work && workPat == &trackWork;
+    const int workTrack = trackWorkUid.load (std::memory_order_relaxed);
     const int workIdx = workIndex();
     const double workOrigin = song.loop ? l0 : 0.0;
     workOriginNow = workOrigin;
@@ -1285,7 +1310,8 @@ int Sequencer::process (int numSamples, double sr, double bpm, bool hostPlaying,
         for (const auto& r : song.rows)
         {
             if (r.mute || (anySolo && ! r.solo)
-                || (work && ! bassWorking && r.kind == RowKind::drums && r.machine == drumWorkMachine.load (std::memory_order_relaxed))
+                || (trackWorking && r.kind == RowKind::track && r.trackUid == workTrack)
+                || (work && ! bassWorking && ! trackWorking && r.kind == RowKind::drums && r.machine == drumWorkMachine.load (std::memory_order_relaxed))
                 || (bassWorking && r.kind == RowKind::bass)) continue;
             for (const auto& bk : r.blocks)
             {
@@ -1437,6 +1463,19 @@ juce::ValueTree Sequencer::toTree (const std::function<int (int)>& uidToIndex) c
         if (bassWorkFrom.load() >= 0) bt.setProperty ("from", bassWorkFrom.load(), nullptr);
         bt.appendChild (patternTree (bassWork), nullptr);
         t.appendChild (bt, nullptr);
+        // the Tracks page's, one per track (by track index, as the lanes are)
+        auto addTrackWork = [&] (int uid, const Pattern& p, int from)
+        {
+            const int index = uid > 0 ? uidToIndex (uid) : -1;
+            if (index < 0) return;
+            juce::ValueTree tw ("TRACK_WORK");
+            tw.setProperty ("track", index, nullptr);
+            if (from >= 0) tw.setProperty ("from", from, nullptr);
+            tw.appendChild (patternTree (p), nullptr);
+            t.appendChild (tw, nullptr);
+        };
+        addTrackWork (trackWorkUid.load(), trackWork, trackWorkFrom.load());
+        for (const auto& w : trackWorkParked) addTrackWork (w.uid, w.pattern, w.from);
     }
 
     juce::ValueTree st ("SONG");
@@ -1495,6 +1534,10 @@ void Sequencer::fromTree (const juce::ValueTree& t, const std::function<int (int
     drumWorkMachine = 0;
     bassWork = Pattern{};
     bassWorkFrom = -1;
+    trackWork = Pattern{};
+    trackWorkFrom = -1;
+    trackWorkUid = 0;
+    trackWorkParked.clear();
     probability = 50;
     flam = 8;
     if (! t.hasType ("SEQUENCER")) return;
@@ -1614,6 +1657,16 @@ void Sequencer::fromTree (const juce::ValueTree& t, const std::function<int (int
                 }
                 song.rows.push_back (std::move (r));
             }
+            continue;
+        }
+        if (pt.hasType ("TRACK_WORK"))
+        {
+            // waits with the others: the processor brings the selected track's forward
+            ParkedTrackWork w;
+            w.uid = indexToUid ((int) pt.getProperty ("track", -1));
+            w.from = juce::jlimit (-1, patternCount() - 1, (int) pt.getProperty ("from", -1));
+            if (const auto p = pt.getChildWithName ("PATTERN"); p.isValid()) readPattern (w.pattern, p);
+            if (w.uid > 0) trackWorkParked.push_back (std::move (w));
             continue;
         }
         if (pt.hasType ("BASS_WORK"))

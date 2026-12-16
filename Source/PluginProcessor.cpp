@@ -660,6 +660,20 @@ int SliceLabProcessor::startRecordingTake (juce::String& error, std::optional<se
     int target = -1;
     editSequencer ([&] (seq::Sequencer& s)
     {
+        if (source->kind == seq::LaneKind::trackPad && s.trackWorkMode.load() && source->trackUid == s.trackWorkUid.load())
+        {
+            // the Tracks page: a take of the track's pads into its working pattern
+            target = s.trackWorkIndex();
+            auto& w = s.trackWork;
+            const int swing = w.swing, swingDivision = w.swingDivision;
+            w = seq::Pattern{};
+            w.swing = swing;
+            w.swingDivision = swingDivision;
+            w.length = juce::jlimit (1, seq::kMaxSteps, juce::jlimit (1, 16, s.takeBars.load()) * 16);
+            s.trackWorkFrom = -1;
+            s.startTake (target, source);
+            return;
+        }
         if (source->kind == seq::LaneKind::bass && s.bassWorkMode.load())
         {
             // the Bass page: a take into its working pattern, in place of what it held (Shift+Rec
@@ -917,6 +931,107 @@ void SliceLabProcessor::setBassWorkMode (bool on)
     if (! on && sequencer.getTakeState() != seq::TakeState::idle && sequencer.takePattern() == sequencer.bassWorkIndex())
         sequencer.stopTake();   // a take into the working pattern ends with the page
     sequencer.bassWorkMode = on;
+    ++seqVersion;
+}
+
+bool SliceLabProcessor::syncTrackWorkLocked()
+{
+    const int index = currentTrack.load();
+    const int uid = index >= 0 && index < (int) tracks.size() ? tracks[(size_t) index]->uid : 0;
+    // not while a take records into the working pattern: it stays the track it began on
+    if (sequencer.getTakeState() != seq::TakeState::idle && sequencer.takePattern() == sequencer.trackWorkIndex()) return false;
+    return sequencer.selectTrackWork (uid);
+}
+
+void SliceLabProcessor::syncTrackWork()
+{
+    const int index = currentTrack.load();
+    const int uid = index >= 0 && index < (int) tracks.size() ? tracks[(size_t) index]->uid : 0;
+    if (uid == sequencer.trackWorkUid.load()) return;
+    {
+        const juce::SpinLock::ScopedLockType lock (dataLock);
+        if (! syncTrackWorkLocked()) return;
+    }
+    ++seqVersion;
+}
+
+int SliceLabProcessor::captureTrackPattern (juce::String& error)
+{
+    drainRecordedHits();
+    syncTrackWork();
+    const int uid = sequencer.trackWorkUid.load();
+    const auto parts = seq::partsOf (sequencer.trackWork);
+    if (uid <= 0 || std::none_of (parts.begin(), parts.end(), [uid] (const seq::PatternPart& part)
+                                  { return part.kind == seq::RowKind::track && part.trackUid == uid; }))
+    {
+        error = "Record or add pad steps before saving a track pattern.";
+        return -1;
+    }
+    const int slot = sequencer.emptyPatternSlot();
+    if (slot < 0)
+    {
+        error = "All pattern slots are in use. Free one to save this track pattern.";
+        return -1;
+    }
+    editSequencer ([slot, uid] (seq::Sequencer& s)
+    {
+        auto copy = s.trackWork;
+        std::erase_if (copy.lanes, [uid] (const seq::Lane& lane) { return lane.kind != seq::LaneKind::trackPad || lane.trackUid != uid; });
+        copy.drumKit.reset();
+        copy.drumDraft = false;
+        copy.cutoff.fill (-1);
+        s.patterns[(size_t) slot] = std::move (copy);
+        s.trackWorkFrom = slot;
+        if (s.lastTake.load() == slot) s.lastTake = -1;
+    });
+    return slot;
+}
+
+bool SliceLabProcessor::loadTrackWork (int index)
+{
+    if (index < 0 || index >= sequencer.patternCount()) return false;
+    bool loaded = false;
+    editSequencer ([index, &loaded] (seq::Sequencer& s)
+    {
+        const int uid = s.trackWorkUid.load();
+        if (uid <= 0) return;
+        auto work = s.patterns[(size_t) index];
+        std::erase_if (work.lanes, [uid] (const seq::Lane& lane) { return lane.kind != seq::LaneKind::trackPad || lane.trackUid != uid; });
+        work.drumKit.reset();
+        work.drumDraft = false;
+        work.cutoff.fill (-1);
+        s.trackWork = std::move (work);
+        s.trackWorkFrom = index;
+        loaded = true;
+    });
+    return loaded;
+}
+
+void SliceLabProcessor::clearTrackWork()
+{
+    editSequencer ([] (seq::Sequencer& s)
+    {
+        const auto& w = s.trackWork;
+        seq::Pattern fresh;
+        fresh.length = w.length;
+        fresh.stepSize = w.stepSize;
+        fresh.swing = w.swing;
+        fresh.swingDivision = w.swingDivision;
+        s.trackWork = std::move (fresh);
+        s.trackWorkFrom = -1;
+    });
+}
+
+void SliceLabProcessor::setTrackWorkMode (bool on)
+{
+    if (sequencer.trackWorkMode.load() == on) return;
+    const juce::SpinLock::ScopedLockType lock (dataLock);
+    if (sequencer.toolbarTarget() == 0 && sequencer.isInternalPlay() && sequencer.getTakeState() == seq::TakeState::idle && ! sequencer.playsSong())
+        sequencer.setInternalPlay (false);
+    if (! on && sequencer.getTakeState() != seq::TakeState::idle && sequencer.takePattern() == sequencer.trackWorkIndex())
+        sequencer.stopTake();   // a take into the working pattern ends with the page
+    syncTrackWorkLocked();
+    sequencer.trackWorkMode = on;
     ++seqVersion;
 }
 
@@ -1196,6 +1311,7 @@ void SliceLabProcessor::editSequencer (const std::function<void (seq::Sequencer&
     {
         const juce::SpinLock::ScopedLockType lock (dataLock);
         syncDrumWorkLocked();
+        syncTrackWorkLocked();
         fn (sequencer);
         std::vector<int> uids;
         for (const auto& t : tracks) uids.push_back (t->uid);
@@ -2797,6 +2913,7 @@ void SliceLabProcessor::timerCallback()
     addLearnedRootToHistory();
     applyPendingProgramChange();
     syncDrumWorkMachine();
+    syncTrackWork();
     drainRecordedHits();
     drainErased();
     if (stemRecording != nullptr && stemRecording->getState() == StemCapture::finished)
@@ -3414,6 +3531,7 @@ void SliceLabProcessor::restoreStateTree (const juce::ValueTree& root, bool hist
         ownTempoChosen = standaloneApp || (bool) sm.getProperty ("tempoChosen", false);
     }
     currentTrack = juce::jlimit (0, juce::jmax (0, (int) tracks.size() - 1), (int) root.getProperty ("currentTrack", 0));
+    syncTrackWork();   // the selected track's working pattern in front
     if (! history) selectedTrackPad = 0; // a set opens with the first pad selected
 
     publish (std::move (d), true);

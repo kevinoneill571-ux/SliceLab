@@ -338,15 +338,20 @@ namespace seq
         Pattern& pattern() noexcept { if (auto* w = workPattern()) return *w; return patterns[(size_t) patternIndex (current.load())]; }
         const Pattern& pattern() const noexcept { if (auto* w = workPattern()) return *w; return patterns[(size_t) patternIndex (current.load())]; }
         /** The working pattern of the page open (Drums or Bass), or nullptr. */
-        Pattern* workPattern() noexcept { return drumWorkMode.load() ? &drumWork : bassWorkMode.load() ? &bassWork : nullptr; }
-        const Pattern* workPattern() const noexcept { return drumWorkMode.load() ? &drumWork : bassWorkMode.load() ? &bassWork : nullptr; }
+        Pattern* workPattern() noexcept
+        { return drumWorkMode.load() ? &drumWork : bassWorkMode.load() ? &bassWork : trackWorkMode.load() ? &trackWork : nullptr; }
+        const Pattern* workPattern() const noexcept
+        { return drumWorkMode.load() ? &drumWork : bassWorkMode.load() ? &bassWork : trackWorkMode.load() ? &trackWork : nullptr; }
         /** Its index in events and requests (-1 = none open). */
-        int workIndex() const noexcept { return drumWorkMode.load() ? drumWorkIndex() : bassWorkMode.load() ? bassWorkIndex() : -1; }
+        int workIndex() const noexcept
+        { return drumWorkMode.load() ? drumWorkIndex() : bassWorkMode.load() ? bassWorkIndex() : trackWorkMode.load() ? trackWorkIndex() : -1; }
+        bool isWorkIndex (int index) const noexcept { return index >= drumWorkIndex() && index <= trackWorkIndex(); }
         /** A pattern by index: a slot or a working pattern (nullptr for neither). */
         Pattern* patternAt (int index) noexcept
         {
             if (index == drumWorkIndex()) return &drumWork;
             if (index == bassWorkIndex()) return &bassWork;
+            if (index == trackWorkIndex()) return &trackWork;
             return index >= 0 && index < patternCount() ? &patterns[(size_t) index] : nullptr;
         }
 
@@ -357,6 +362,18 @@ namespace seq
         std::atomic<bool> bassWorkMode { false };
         std::atomic<int> bassWorkFrom { -1 };
         int bassWorkIndex() const noexcept { return patternCount() + 1; }
+
+        /** The Tracks page's working pattern, one per track, as the Drums page has one per machine:
+            `trackWork` is the selected track's (trackWorkUid), the others wait in trackWorkParked.
+            Rec records a take of the track's pads into it; Shift+Rec saves a copy as a new pattern. */
+        Pattern trackWork;
+        std::atomic<bool> trackWorkMode { false };
+        std::atomic<int> trackWorkFrom { -1 }, trackWorkUid { 0 };
+        struct ParkedTrackWork { int uid = 0; Pattern pattern; int from = -1; };
+        std::vector<ParkedTrackWork> trackWorkParked;
+        /** Brings track `uid`'s working pattern forward (call under the lock). True if it changed. */
+        bool selectTrackWork (int uid);
+        int trackWorkIndex() const noexcept { return patternCount() + 2; }
 
         /** The Drums page's working pattern: what you build and hear there, always with the knobs as they
             are now. It isn't one of the patterns: Rec saves a copy of it (with the knobs) as a new one.

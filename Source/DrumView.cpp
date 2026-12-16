@@ -275,17 +275,29 @@ void SeqTransport::showPatternMenu()
     });
 }
 
-bool SeqTransport::workMode() const noexcept { return proc.getSequencer().drumWorkMode.load(); }
+bool SeqTransport::workMode() const noexcept
+{
+    const auto& s = proc.getSequencer();
+    return s.drumWorkMode.load() || s.trackWorkMode.load();
+}
+
+int SeqTransport::workFrom() const noexcept
+{
+    const auto& s = proc.getSequencer();
+    return tracksWork() ? s.trackWorkFrom.load() : s.drumWorkFrom.load();
+}
 
 void SeqTransport::showWorkMenu()
 {
     const auto& s = proc.getSequencer();
+    const bool tracks = tracksWork();
+    const int uid = s.trackWorkUid.load();
     juce::PopupMenu load;
     for (int i = 0; i < s.patternCount(); ++i)
     {
         const auto parts = seq::partsOf (s.patterns[(size_t) i]);
         for (const auto& part : parts)
-            if (part.kind == seq::RowKind::drums)
+            if (tracks ? part.kind == seq::RowKind::track && part.trackUid == uid : part.kind == seq::RowKind::drums)
             {
                 const double bars = part.steps * seq::stepBeats (s.patterns[(size_t) i].stepSize) / seq::kBeatsPerBar;
                 load.addItem (100 + i, "Pattern " + juce::String (i + 1) + juce::String::fromUTF8 (" \xc2\xb7 ") + seq::barsText (bars));
@@ -294,13 +306,19 @@ void SeqTransport::showWorkMenu()
     }
     juce::PopupMenu m;
     m.addItem (2, "Save as a new pattern (Shift+Rec)", onSaveWork != nullptr);
-    m.addSubMenu ("Load a saved drum pattern", load, load.getNumItems() > 0);
+    m.addSubMenu (tracks ? "Load a saved pattern of this track" : "Load a saved drum pattern", load, load.getNumItems() > 0);
     m.addItem (1, "Clear all steps");
     juce::Component::SafePointer<SeqTransport> safe (this);
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (patternBox), [safe] (int r)
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (patternBox), [safe, tracks] (int r)
     {
         if (safe == nullptr || r <= 0) return;
-        if (r >= 100) safe->proc.loadDrumWork (r - 100);
+        if (tracks && r != 2)
+        {
+            const SliceLabProcessor::HistoryEdit history (safe->proc);
+            if (r >= 100) safe->proc.loadTrackWork (r - 100);
+            else if (r == 1) safe->proc.clearTrackWork();
+        }
+        else if (r >= 100) safe->proc.loadDrumWork (r - 100);
         else if (r == 1) safe->proc.clearDrumWork();
         else if (r == 2 && safe->onSaveWork) safe->onSaveWork();
         safe->refresh();
@@ -312,7 +330,7 @@ void SeqTransport::refresh()
     const auto& s = proc.getSequencer();
     const bool work = workMode();
     if (work != laidOutWork) layout();   // the arrows come and go
-    const int from = s.drumWorkFrom.load();
+    const int from = workFrom();
     if (work)
     {
         const auto arrow = juce::String::fromUTF8 ("  \xe2\x96\xbe");
@@ -321,8 +339,11 @@ void SeqTransport::refresh()
         const juce::String state = from >= 0 ? (w < 160 ? "Pat " : "based on Pattern ") + juce::String (from + 1)
                                              : juce::String (w < 160 ? "new" : "not saved yet");
         patternBox.setButtonText ((w >= 300 ? "Working pattern" + dot : juce::String()) + state + arrow);
-        patternBox.setTooltip ("The working pattern: build it here and hear it with Play, with the knobs as they are now.\n"
-                               "Rec (top) saves it as a new pattern for the Grid. Click to load a saved drum pattern into it, or clear it.");
+        patternBox.setTooltip (tracksWork()
+            ? "This track's working pattern: Rec (top) records a take of its pads into it, and Play loops it.\n"
+              "Shift+Rec saves it as a new pattern for the Grid. Click to save it, load one of this track's patterns into it, or clear it."
+            : "The working pattern: build it here and hear it with Play, with the knobs as they are now.\n"
+              "Rec (top) records the pads into it; Shift+Rec saves it as a new pattern for the Grid. Click to load a saved drum pattern into it, or clear it.");
     }
     else
     {
@@ -362,7 +383,7 @@ void SeqTransport::tick()
     if (s.toolbarTarget() != lastRoute || s.isRunning() != lastRunning
         || ((s.toolbarTarget() == 0 || (workMode() && s.toolbarTarget() == seq::Sequencer::toolbarGrid))
             && s.isHostDriven() && s.isRunning()) != lastHost
-        || s.current.load() != lastCurrent || workMode() != lastWork || s.drumWorkFrom.load() != lastWorkFrom
+        || s.current.load() != lastCurrent || workMode() != lastWork || workFrom() != lastWorkFrom
         || s.quantizeOn.load() != lastQuantize || s.quantizeDivision.load() != lastDivision)
         refresh();
 }

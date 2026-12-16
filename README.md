@@ -470,11 +470,15 @@ The plugin switches to the **TRACKS** view (use the EDIT / TRACKS switch at the 
 - **PADS CUT** decides what a new hit stops. *Any pad* (the default): each hit stops whatever the track was
   playing, so one sound plays at a time. *Same pad*: hitting a pad again stops its own last hit, and other
   pads ring on. *Off*: hits overlap. Mute groups still work on top of this.
-- **Recording patterns**: select a track, press **Rec** in the top banner, and play its pads after the
-  count-in. Each played pad gets its own lane in the next empty pattern. Find takes on the Patterns page.
-- **DELETE TAKE** (after the Rec controls) clears the take you just recorded and stays on its pattern, so the next
-  REC records into the same slot: try again without using up patterns. During a take it stops it and clears it.
-  If the Grid's song uses that pattern, it asks first.
+- **Recording patterns: each track's working pattern.** As on the Bass and Drums pages, every track has a working
+  pattern (the **Working pattern** button in the bottom bar). On the Tracks page **Rec** records a take of the
+  selected track's pads into it, after the count-in (each played pad gets its own lane), and the top **Play** loops
+  it. Nothing goes into a pattern slot until you keep it: **Shift+Rec** (or **Save as a new pattern** in its menu)
+  saves a copy as the next empty pattern, ready for the Grid. To record several: Rec, Shift+Rec, Rec again,
+  Shift+Rec. Not happy with a take? Just Rec again: it replaces the working pattern. Its menu also loads one of the
+  track's saved patterns into it and clears it. Each track keeps its own, so changing track brings its working
+  pattern forward. While the Grid plays, it plays in place of that track's Grid row. (On the other pages, Rec still
+  records the selected track into a new pattern.)
 - Each track keeps its own copy of the audio. Editing the sample afterwards doesn't change your tracks.
 - **SAVE FILE** writes the track (audio, chops and pads) to a `.slicetrack` file. **LOAD FILE**
   (or dragging a `.slicetrack` onto the plugin) adds it as a new track on the next free channel.

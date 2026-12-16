@@ -1083,11 +1083,19 @@ int main()
                     const auto playBounds = playButton->getBounds(), stopBounds = stopButton->getBounds();
                     CHECK (playBounds.getY() == undoButton->getY() && stopBounds.getY() == undoButton->getY(),
                            "Play and Stop sit beside Undo in the banner");
-                    // the master Play plays the Grid arrangement from any page, never the selected track
+                    // on Tracks the master Play loops the selected track's working pattern (empty here)
+                    playButton->onClick();
+                    tp.processBlock (out, midi);
+                    CHECK (tp.getSequencer().getSongBeat() < 0.0 && tp.getSequencer().isRunning() && tp.getTriggerCount (0, 0) == 0
+                           && tp.getTriggerCount (1, 0) == 0, "Play on Tracks loops the track's working pattern, not the Grid");
+                    stopButton->onClick();
+                    tp.processBlock (out, midi);
+                    // the Grid page's Play plays the arrangement, and it keeps playing on other pages
+                    pages->setSelected (pageButton (8), true);
                     playButton->onClick();
                     tp.processBlock (out, midi);
                     CHECK (tp.getSequencer().getSongBeat() >= 0.0 && tp.getTriggerCount (0, 0) == 1 && tp.getTriggerCount (1, 0) == 0,
-                           "Play on Tracks plays the Grid arrangement, not the selected track");
+                           "Play on the Grid plays the arrangement, not the selected track");
                     for (int page : { 4, 5 })
                     {
                         pages->setSelected (pageButton (page), true);
@@ -1205,7 +1213,7 @@ int main()
                     };
 
                     juce::MidiBuffer empty;
-                    CHECK (! playButton->isEnabled(), "with nothing on the Grid, the master Play is off");
+                    CHECK (playButton->isEnabled(), "on Tracks the master Play is on even with nothing on the Grid (it loops the working pattern)");
                     pages->setSelected (pageButton (4), true);
                     CHECK (rec->isEnabled(), "Bass has access to banner Rec");
                     rec->onClick();
@@ -1239,6 +1247,94 @@ int main()
                     CHECK (onlyPart (seq::RowKind::track, first), "the track take stays locked after changing tracks");
                     stopButton->onClick();
                 }
+            }
+        }
+
+        std::cout << "The Tracks page's working pattern, one per track\n";
+        {
+            SliceLabProcessor p;
+            p.setPlayConfigDetails (0, 2, SR, 512);
+            p.prepareToPlay (SR, 512);
+            juce::String error;
+            p.loadFile (tmp, error);
+            p.sliceToNewTrack (error);
+            p.sliceToNewTrack (error);
+            CHECK (p.getNumTracks() == 2, "two tracks");
+            if (p.getNumTracks() == 2)
+            {
+                auto& sq = p.getSequencerUnlocked();
+                const int first = p.getTrack (0).uid, second = p.getTrack (1).uid;
+                p.currentTrack = 0;
+                p.setTrackWorkMode (true);   // as the editor does on the Tracks page
+                CHECK (&sq.pattern() == &sq.trackWork && sq.trackWorkUid.load() == first, "the Tracks page shows the selected track's working pattern");
+                CHECK (p.captureTrackPattern (error) < 0 && error.isNotEmpty(), "nothing to save before there are pad steps");
+                auto usedSlots = [&sq]
+                {
+                    int used = 0;
+                    for (const auto& pat : sq.patterns) if (! seq::partsOf (pat).empty()) ++used;
+                    return used;
+                };
+
+                // Rec: a take of the track's pads, into the working pattern, no slot
+                sq.takeBars = 1;
+                CHECK (p.startRecordingTake (error, seq::RecordingSource { seq::LaneKind::trackPad, first }) == sq.trackWorkIndex(),
+                       "Rec on Tracks records into the track's working pattern");
+                juce::AudioBuffer<float> io (2, 512);
+                juce::MidiBuffer none;
+                for (int b = 0; b < 600 && sq.getTakeState() != seq::TakeState::recording; ++b) p.processBlock (io, none);
+                juce::MidiBuffer hit;
+                hit.addEvent (juce::MidiMessage::noteOn (1, 36, 1.0f), 0);
+                hit.addEvent (juce::MidiMessage::noteOff (1, 36), 100);
+                p.processBlock (io, hit);
+                p.drainRecordedHits();
+                sq.stopTake();
+                const auto parts = seq::partsOf (sq.trackWork);
+                CHECK (parts.size() == 1 && parts[0].kind == seq::RowKind::track && parts[0].trackUid == first && usedSlots() == 0,
+                       "the pad landed in the working pattern; no pattern slot used");
+
+                const int a = p.captureTrackPattern (error);
+                CHECK (a >= 0 && usedSlots() == 1 && sq.trackWorkFrom.load() == a, "Shift+Rec saves it as a new pattern " + error.toStdString());
+
+                // another track has its own
+                p.currentTrack = 1;
+                p.syncTrackWork();
+                CHECK (sq.trackWorkUid.load() == second && seq::partsOf (sq.trackWork).empty() && sq.trackWorkFrom.load() == -1,
+                       "the next track's working pattern is its own (empty)");
+                p.editSequencer ([second] (seq::Sequencer& s)
+                {
+                    seq::Lane l;
+                    l.kind = seq::LaneKind::trackPad;
+                    l.trackUid = second;
+                    l.index = 3;
+                    l.steps[2].on = true;
+                    s.trackWork.lanes.push_back (l);
+                }, false);
+                const int b = p.captureTrackPattern (error);
+                CHECK (b >= 0 && b != a && seq::partsOf (sq.patterns[(size_t) b]).front().trackUid == second, "and saves as its own pattern");
+
+                juce::MemoryBlock state;
+                p.getStateInformation (state);
+
+                p.currentTrack = 0;
+                p.syncTrackWork();
+                CHECK (sq.trackWorkUid.load() == first && seq::partsOf (sq.trackWork).size() == 1 && sq.trackWorkFrom.load() == a,
+                       "back on the first track, its working pattern is as it was");
+                p.clearTrackWork();
+                CHECK (seq::partsOf (sq.trackWork).empty() && sq.trackWorkFrom.load() == -1, "Clear empties it");
+                CHECK (p.loadTrackWork (a) && seq::partsOf (sq.trackWork).size() == 1 && sq.trackWorkFrom.load() == a,
+                       "Load brings the saved pattern back into it");
+                CHECK (p.loadTrackWork (b) && seq::partsOf (sq.trackWork).empty(), "another track's pattern brings none of its pads here");
+
+                SliceLabProcessor q;
+                q.setStateInformation (state.getData(), (int) state.getSize());
+                auto& qs = q.getSequencerUnlocked();
+                bool firstKept = false;
+                for (const auto& w : qs.trackWorkParked) firstKept = firstKept || (w.uid == q.getTrack (0).uid && w.from == a);
+                CHECK ((qs.trackWorkUid.load() == q.getTrack (1).uid && qs.trackWorkFrom.load() == b) && firstKept,
+                       "a saved set keeps each track's working pattern");
+
+                p.setTrackWorkMode (false);
+                CHECK (&sq.pattern() != &sq.trackWork, "leaving Tracks, the slots are on screen again");
             }
         }
 
@@ -3362,8 +3458,9 @@ int main()
                     clickOpen (1);
                     CHECK (p.viewMode == 0 && p.getSequencer().current == 1, "Open takes a chop pattern to Edit");
                     clickOpen (2);
-                    CHECK (p.viewMode == 1 && p.getSequencer().current == 2 && p.currentTrack == 1,
-                           "Open takes a track-pad pattern to its own track");
+                    CHECK (p.viewMode == 1 && p.getSequencer().trackWorkFrom.load() == 2 && p.currentTrack == 1
+                           && ! seq::partsOf (p.getSequencer().trackWork).empty(),
+                           "Open takes a track-pad pattern to its own track's working pattern");
                 }
             }
         }

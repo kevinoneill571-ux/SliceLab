@@ -46,6 +46,7 @@ public:
     /** The Drums page: saves the working pattern as a new pattern for the Grid (Shift+Rec). */
     void saveDrumPattern();
     void saveBassPattern();
+    void saveTrackPattern();
     /** Shows a message in the status line, as SliceLab's own do (for a host's actions). */
     void showStatus (const juce::String& message, bool isError = false) { setStatus (message, isError); }
     bool isTouchLayout() const noexcept { return touchLayout; }
