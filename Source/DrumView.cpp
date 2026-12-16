@@ -426,7 +426,7 @@ void SeqTransport::layout()
 {
     laidOutWork = workMode();
     auto r = getLocalBounds();
-    const bool compact = getWidth() < 360;
+    const bool compact = getWidth() < 300;   // the pattern arrows keep their size in the toolbar row (340)
     if (play.isVisible())
     {
         play.setBounds (r.removeFromRight (compact ? 40 : 64).reduced (0, 6));
