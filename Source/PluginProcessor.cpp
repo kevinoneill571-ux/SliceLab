@@ -511,6 +511,14 @@ void SliceLabProcessor::handleMidi (const juce::MidiMessage& m)
                                                                : viewMode.load (std::memory_order_relaxed) == kDrumPage);
         if (ownChannel || pageRoute)
         {
+            // Step mode on the Drums page: pads 1-16 go to the page, to program steps
+            if (! routedToTake && drumStepMode.load (std::memory_order_relaxed)
+                && viewMode.load (std::memory_order_relaxed) == kDrumPage)
+            {
+                if (const int pad = note - getRootNote(); m.isNoteOn() && pad >= 0 && pad < 16)
+                    drumStepPads.fetch_or (1u << pad);
+                return;
+            }
             if (m.isNoteOn())
             {
                 const int v = ownChannel ? DrumSynth::voiceForNote (note, drums.usesGmMidiMap()) : note - getRootNote();

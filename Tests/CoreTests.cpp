@@ -3337,6 +3337,75 @@ int main()
             }
         }
 
+        // The Drums page with a controller: knobs that stay put from voice to voice, the selected voice's
+        // buttons, and Step mode, where the pads program the selected voice's steps.
+        {
+            SliceLabProcessor p;
+            p.setPlayConfigDetails (0, 2, SR, 512);
+            p.prepareToPlay (SR, 512);
+            p.viewMode = SliceLabProcessor::kDrumPage;
+            std::unique_ptr<juce::AudioProcessorEditor> editor (p.createEditor());
+            DrumView* drums = nullptr;
+            for (auto* child : editor->getChildren())
+                if ((drums = dynamic_cast<DrumView*> (child)) != nullptr) break;
+            CHECK (drums != nullptr, "the editor has a Drums page");
+            if (drums)
+            {
+                const auto id = [] (int v, const char* control) { return "drum_" + DrumSynth::voiceId (v) + "_" + control; };
+                drums->selectColumn (1 + DrumSynth::snare);
+                CHECK (drums->knobParamFor (0) == id (DrumSynth::snare, "level") && drums->knobParamFor (1) == id (DrumSynth::snare, "tune")
+                       && drums->knobParamFor (4) == "drum_sd_snappy",
+                       "the snare's Level, Tune and Snappy are on knob slots 0, 1 and 4");
+                drums->selectColumn (1 + DrumSynth::kick);
+                CHECK (drums->knobParamFor (0) == id (DrumSynth::kick, "level") && drums->knobParamFor (4).isEmpty(),
+                       "the kick has Level in slot 0 and nothing in slot 4");
+                CHECK (drums->channelButtonState ("send") == 0 && drums->pressChannelButton ("send")
+                       && drums->channelButtonState ("send") == 1, "Send switches the selected voice's send");
+                drums->selectColumn (1 + DrumSynth::lowTom);
+                CHECK (drums->channelButtonState ("alt") == 0 && drums->pressChannelButton ("alt")
+                       && drums->channelButtonState ("alt") == 1, "Alt switches the low tom to its second sound");
+                drums->selectColumn (0);
+                CHECK (drums->channelButtonState ("solo") == -1 && drums->channelButtonState ("send") == -1
+                       && drums->knobParamFor (4) == "drum_volume", "Accent has no Solo or Send; its Volume is slot 4");
+
+                // Step mode: pad 3 is step 3 of the selected voice; bank B's pad 1 is step 17, and makes the pattern 32 long
+                drums->selectColumn (1 + DrumSynth::snare);
+                drums->setStepMode (true);
+                auto padHit = [&] (int pad)
+                {
+                    juce::AudioBuffer<float> buf (2, 512);
+                    juce::MidiBuffer midi;
+                    midi.addEvent (juce::MidiMessage::noteOn (1, p.getRootNote() + pad, (juce::uint8) 100), 0);
+                    p.processBlock (buf, midi);
+                    drums->tick();
+                };
+                const auto snareStep = [&] (int step)
+                {
+                    const auto& pat = p.getSequencerUnlocked().pattern();
+                    const int li = seq_ui::findDrumLane (pat, DrumSynth::snare);
+                    return li >= 0 && pat.lanes[(size_t) li].steps[(size_t) step].on;
+                };
+                padHit (2);
+                CHECK (snareStep (2) && p.getSequencerUnlocked().pattern().length == 16, "in Step mode pad 3 puts a snare on step 3");
+                CHECK (drums->channelButtonState ("mute") == 0 && drums->pressChannelButton ("mute")
+                       && drums->channelButtonState ("mute") == 1, "Mute mutes the selected voice's lane");
+                p.padBank = 1;
+                padHit (0);
+                CHECK (snareStep (16) && p.getSequencerUnlocked().pattern().length == 32,
+                       "bank B's pad 1 is step 17, and the pattern grows to 32 steps");
+                padHit (2);
+                padHit (2);
+                CHECK (! snareStep (18), "a second press takes the step off again");
+                p.padBank = 4;
+                padHit (0);
+                CHECK (p.getSequencerUnlocked().pattern().length == 32, "banks past D program nothing");
+                drums->setStepMode (false);
+                p.padBank = 0;
+                padHit (5);
+                CHECK (! snareStep (5), "out of Step mode the pads play the voices again");
+            }
+        }
+
         // An old project with a full bank can split a mixed pattern without losing Grid blocks.
         {
             SliceLabProcessor original;

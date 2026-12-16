@@ -37,6 +37,7 @@ public:
 
     const juce::String& getParamId() const noexcept { return param.paramID; }
     void setLabel (const juce::String& l) { label = l; repaint(); }
+    const juce::String& getLabel() const noexcept { return label; }
     /** Shows what the LFO does to it: swing = how far it can move (0..1 of its range, after
         Depth), offset = where the LFO has it now. swing 0 = not mapped. */
     void setModulation (float swing, float offset, juce::Colour colour = theme::lfo);

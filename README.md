@@ -238,7 +238,8 @@ keep ringing between hits, as the circuit does, so fast repeats don't restart fr
 - **Hi-hat Decay** has a separate knob on Open hat and Closed hat in both Analog and Hybrid.
   At 0% you hear the initial transient. At 100%, the default, the full modeled decay plays through.
   Existing hat decay automation still sets the underlying modeled decay.
-- **Click a voice's name** to hear it and to show its steps in the step row at the bottom.
+- **Click a voice's name** to hear it and to show its steps in the step row at the bottom. A click anywhere
+  else in its column (a knob, Mute ...) selects it too, without playing it.
 - **Accent** makes the trigger pulse taller, as on the original (a normal hit is 4 V, Accent at full makes it
   14 V): steps on the Accent lane, and notes played with velocity 110 or more. Accented hits are louder, and the
   kick's attack and pitch sigh get stronger.
@@ -255,6 +256,9 @@ keep ringing between hits, as the circuit does, so fast repeats don't restart fr
   cymbal 51, cowbell 56. With **Hybrid**, the **GM MIDI** switch uses General MIDI notes instead (snare 38,
   crash 49, ride 51). On the Drums page, the pads play them too: pad 1 is the kick, pad 2 the snare, and so on
   in the order on screen. A SliceLab track on the drum channel wins, as with the bass.
+- **Pad steps** (in the step row) makes the pads program steps instead: pad 1-16 turns the selected voice's
+  step 1-16 on or off (in the step row's edit mode), and the pad bank picks the steps: A 1-16, B 17-32,
+  C 33-48, D 49-64. A pad past the pattern's end makes the pattern longer, 16 steps at a time.
 - Every drum control is a plugin parameter, so Live can automate it.
 - **Checking the drums against a real machine**: the hardware makes its sound with analog circuits (its
   firmware only runs the sequencer), so the way to check the sound is to record it. `Calibration/kit` (the Analog

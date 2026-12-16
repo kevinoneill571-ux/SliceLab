@@ -86,6 +86,8 @@ public:
     bool keyPitch (int note);
     std::function<void()> onSelectionChanged;
     int numCells() const noexcept { return 16 * juce::jmax (1, (int) pages.size()); }
+    /** Edits one step in the chosen mode, as a click on it does (a pad in the Drums page's Step mode). */
+    void toggleStep (int step) { edit (step, true); }
     int stepOf (int cell) const noexcept { return pages[(size_t) juce::jlimit (0, (int) pages.size() - 1, cell / 16)] * 16 + cell % 16; }
 
     void paint (juce::Graphics&) override;
@@ -155,6 +157,27 @@ public:
     void tick();
     void refresh();
     void selectColumn (int column);
+    void mouseDown (const juce::MouseEvent&) override;
+
+    //==============================================================================
+    // For a hardware controller: it works on the selected voice, its knobs staying put from voice
+    // to voice. Touch a voice's column to select it.
+
+    /** The selected column: 0 Accent, 1-11 the voices (kick .. closed hat). */
+    int getSelectedColumn() const noexcept { return selected; }
+    /** The parameter of the selected voice's knob in a slot (of the machine in use): 0 Level,
+        1 Tune, 2 Tone (Attack: the Hybrid kick), 3 Decay, 4 Snappy, Length or Volume (Accent).
+        Empty where this voice has no such knob. */
+    juce::String knobParamFor (int slot) const;
+    static constexpr int numKnobSlots = 5;
+    /** The selected voice's buttons: "mute", "solo", "alt" (its second sound: Tom/Conga ...) and
+        "send" (to the FX bus). Pressing one switches it; false if this voice has none. */
+    bool pressChannelButton (const juce::String& which);
+    /** -1: this voice has no such button now; 0 off; 1 on. */
+    int channelButtonState (const juce::String& which) const;
+    /** Step mode: pads 1-16 program the selected voice's steps (see proc.drumStepMode). */
+    void setStepMode (bool on);
+    bool isStepMode() const noexcept { return proc.drumStepMode.load(); }
 
     /** Shown in the header by the editor. */
     DataField channel { "Drum MIDI ch" };
@@ -201,6 +224,10 @@ private:
     int shownLength = -1;   // the pattern length the step pages were last fitted to
     StepCells cells;
     juce::TextButton clearLane { "Clear" };
+    juce::TextButton padSteps { "Pad steps" };
+    int lastBank = -1;   // the pad bank Step mode last showed the steps of
+    void stepPad (int pad);
+    juce::RangedAudioParameter* channelParam (const juce::String& which) const;
 
     std::vector<Section> sections;
     juce::Rectangle<int> stepTitleArea;

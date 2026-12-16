@@ -388,6 +388,12 @@ public:
     std::atomic<int> drumChannel { 10 };
     /** Plays a drum voice from the page (clicking its name). */
     void drumUiHit (int voice) noexcept { if (voice >= 0 && voice < DrumSynth::numVoices) drumUiHits.fetch_or (1u << voice); }
+
+    /** The Drums page's Step mode: there, pads 1-16 program the selected voice's steps instead of
+        playing the voices (bank A: steps 1-16, B: 17-32, C: 33-48, D: 49-64). */
+    std::atomic<bool> drumStepMode { false };
+    /** The pads (bit 0 = pad 1) pressed in Step mode since the last call; the Drums page reads them. */
+    uint32_t takeDrumStepPads() noexcept { return drumStepPads.exchange (0); }
     uint32_t getDrumHitCount (int voice) const noexcept { return drums.getHitCount (voice); }
     bool isDrumAlt (int voice) const noexcept { return drums.isAlt (voice); }
     /** The drum voice's name for the machine (Analog / Hybrid) and switch in use. */
@@ -630,6 +636,7 @@ private:
     std::atomic<float>* fltAutoParam = nullptr;   // drum filter automation on
     juce::NormalisableRange<float> cutoffRange;   // the drum filter cutoff knob's range
     std::atomic<uint32_t> drumUiHits { 0 };
+    std::atomic<uint32_t> drumStepPads { 0 };
     seq::Sequencer sequencer;
     std::atomic<int> seqVersion { 0 };
     std::array<seq::Event, 256> seqEvents;

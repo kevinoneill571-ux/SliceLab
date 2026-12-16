@@ -1137,6 +1137,14 @@ DrumView::DrumView (SliceLabProcessor& p)
         });
     };
     addAndMakeVisible (clearLane);
+    padSteps.setClickingTogglesState (true);
+    padSteps.setTooltip ("Pads program steps: pads 1-16 turn the selected voice's steps on and off, "
+                         "on the steps of the pad bank (A: 1-16, B: 17-32, C: 33-48, D: 49-64). "
+                         "Off: the pads play the voices.");
+    padSteps.onClick = [this] { setStepMode (padSteps.getToggleState()); };
+    addAndMakeVisible (padSteps);
+    // a touch anywhere in a voice's column selects it (its knobs and buttons included)
+    addMouseListener (this, true);
 
     juce::StringArray chans { "Off" };
     for (int i = 1; i <= 16; ++i) chans.add (juce::String (i));
@@ -1280,7 +1288,130 @@ void DrumView::tick()
         const auto name = proc.drumVoiceName (col->voice);
         if (col->name.getButtonText() != name) { col->name.setButtonText (name); repaint (stepTitleArea); }
     }
+    // Step mode: the pads pressed, and the steps of the pad bank on show
+    padSteps.setToggleState (isStepMode(), juce::dontSendNotification);
+    if (isStepMode())
+    {
+        const int bank = proc.padBank.load();
+        if (bank != lastBank && bank < 4 && bank * 16 < proc.getSequencer().pattern().length)
+        {
+            cells.pages = { bank };
+            refreshPages (pages, cells.pages, proc.getSequencer().pattern().length, proc.getSequencer().pattern().stepSize);
+            cells.repaint();
+        }
+        lastBank = bank;
+        if (const uint32_t padsDown = proc.takeDrumStepPads())
+            for (int pad = 0; pad < 16; ++pad)
+                if ((padsDown & (1u << pad)) != 0) stepPad (pad);
+    }
+    else
+    {
+        lastBank = -1;
+        proc.takeDrumStepPads();
+    }
     cells.tick();
+}
+
+void DrumView::setStepMode (bool on)
+{
+    proc.drumStepMode = on;
+    proc.takeDrumStepPads();
+    lastBank = -1;
+    padSteps.setToggleState (on, juce::dontSendNotification);
+    if (onStatus) onStatus (on ? "Pads program steps: pads 1-16 are the selected voice's steps in this bank (A: 1-16, B: 17-32 ...)"
+                               : "Pads play the voices", false);
+}
+
+void DrumView::stepPad (int pad)
+{
+    const int bank = proc.padBank.load();
+    if (bank >= 4) return;   // the steps go up to 64: banks A-D
+    const int step = bank * 16 + pad;
+    const SliceLabProcessor::HistoryEdit history (proc);
+    // a step past the end makes the pattern longer, a page of 16 at a time
+    if (step >= proc.getSequencer().pattern().length)
+    {
+        proc.editSequencer ([step] (seq::Sequencer& s)
+        {
+            if (s.selectInstrumentPattern ({ seq::RowKind::drums }))
+                s.pattern().length = juce::jmax (s.pattern().length, (step / 16 + 1) * 16);
+        });
+        refresh();
+    }
+    if (step >= proc.getSequencer().pattern().length) return;   // no pattern slot free (onNoPatternSlot says so)
+    if (cells.pages != std::vector<int> { bank })   // just this bank's steps
+    {
+        cells.pages = { bank };
+        refreshPages (pages, cells.pages, proc.getSequencer().pattern().length, proc.getSequencer().pattern().stepSize);
+    }
+    cells.toggleStep (step);
+    // hear the voice when its step goes on
+    const auto& pat = proc.getSequencer().pattern();
+    const int li = laneForColumn (const_cast<seq::Pattern&> (pat), selected, false);
+    const int voice = cols[(size_t) selected]->voice;
+    if (voice >= 0 && li >= 0 && pat.lanes[(size_t) li].steps[(size_t) step].on) proc.drumUiHit (voice);
+}
+
+void DrumView::mouseDown (const juce::MouseEvent& e)
+{
+    const auto pos = e.getEventRelativeTo (this).getPosition();
+    for (int c = 0; c < (int) cols.size(); ++c)
+        if (cols[(size_t) c]->area.contains (pos))
+        {
+            if (c != selected) selectColumn (c);
+            return;
+        }
+}
+
+juce::String DrumView::knobParamFor (int slot) const
+{
+    static const juce::StringArray slotLabels[numKnobSlots] = { { "Level" }, { "Tune" }, { "Tone", "Attack" }, { "Decay" },
+                                                                { "Snappy", "Length", "Volume" } };
+    if (slot < 0 || slot >= numKnobSlots) return {};
+    const auto& col = *cols[(size_t) selected];
+    const auto& knobs = shownHybrid && col.voice >= 0 ? col.hKnobs : col.knobs;
+    for (const auto& k : knobs)
+        if (slotLabels[slot].contains (k->getLabel(), true)) return k->getParamId();
+    return {};
+}
+
+juce::RangedAudioParameter* DrumView::channelParam (const juce::String& which) const
+{
+    const int v = cols[(size_t) selected]->voice;
+    if (v < 0) return nullptr;
+    const auto& col = *cols[(size_t) selected];
+    if (which == "alt" && (col.alt == nullptr || shownHybrid)) return nullptr;
+    if (which == "send" && col.send == nullptr) return nullptr;
+    return s.getParameter ("drum_" + DrumSynth::voiceId (v) + "_" + which);
+}
+
+bool DrumView::pressChannelButton (const juce::String& which)
+{
+    auto& col = *cols[(size_t) selected];
+    if (which == "solo" && col.voice < 0) return false;
+    if (which == "mute" || which == "solo")
+    {
+        const SliceLabProcessor::HistoryEdit history (proc);
+        toggleLaneFlag (selected, which == "solo");
+        refresh();
+        return true;
+    }
+    auto* p = channelParam (which);
+    if (p == nullptr) return false;
+    const SliceLabProcessor::HistoryEdit history (proc);
+    p->beginChangeGesture();
+    p->setValueNotifyingHost (p->getValue() > 0.5f ? 0.0f : 1.0f);
+    p->endChangeGesture();
+    return true;
+}
+
+int DrumView::channelButtonState (const juce::String& which) const
+{
+    const auto& col = *cols[(size_t) selected];
+    if (which == "mute") return col.mute.getToggleState() ? 1 : 0;
+    if (which == "solo") return col.voice < 0 ? -1 : col.solo.getToggleState() ? 1 : 0;
+    auto* p = channelParam (which);
+    return p == nullptr ? -1 : p->getValue() > 0.5f ? 1 : 0;
 }
 
 juce::Rectangle<int> DrumView::addSection (juce::Rectangle<int> area, const juce::String& title)
@@ -1304,6 +1435,8 @@ void DrumView::resized()
         auto top = stepsArea.reduced (10, 0).withHeight (26).withTrimmedTop (3).withTrimmedBottom (1);
         top.removeFromLeft (230);
         clearLane.setBounds (top.removeFromRight (64));
+        top.removeFromRight (10);
+        padSteps.setBounds (top.removeFromRight (96));
         top.removeFromRight (10);
         layoutPages (pages, top.removeFromRight (juce::jmin (260, top.getWidth() / 2)));
         refreshPages (pages, cells.pages, proc.getSequencer().pattern().length, proc.getSequencer().pattern().stepSize);
