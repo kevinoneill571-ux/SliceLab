@@ -102,9 +102,10 @@ Preview, navigation, and writes to files do not create history entries.
 
 SliceLab also runs as its own app: **SliceLab** in Applications. Everything works as in Live, with these differences:
 - **Options** (top left of the window) > **Audio/MIDI Settings**: pick your audio interface, its output, and your MIDI keyboard.
-- **Master** (top right) sets the output level, from **Off** up to **0 dB** (no boost, so it can't push the mix
-  into your interface). It starts at **-12 dB** every time, so the first hit isn't full level in your headphones, and
-  a gentle limiter keeps a loud mix just under full scale (-1 dB). The limiter is on what you hear only: stems,
+- **Master** (the knob top right, its level beside it) sets the output level, from **Off** (fully left) up to
+  **0 dB** (no boost, so it can't push the mix into your interface). Drag it up or down, or scroll; double-click
+  goes back to -12 dB. It starts at **-12 dB** every time, so the first hit isn't full level in your headphones, and
+  a gentle limiter (always on) keeps a loud mix just under full scale (-1 dB). The limiter is on what you hear only: stems,
   exports and resampling are left as they are.
 - **Tempo** (next to Master, only in the app) sets the tempo for the sequencer, the Grid song and the bass.
   It's saved with your work. The Play buttons on the Drums, Sequencer and Grid pages run SliceLab's own transport.
@@ -438,7 +439,7 @@ Like programs on the MPC: keep many chopped samples in one SliceLab and flip bet
 Each program is one sample with its own chops, pad settings, key / tempo / pitch, and chop settings.
 
 - **◀ ▶** beside the program name (or the Left / Right arrow keys) step through the programs. The pads always show the program on screen, and your MIDI keyboard plays it.
-- **LIBRARY** lists every program with its key, BPM, number of chops and length. Click one to show it; double-click to rename.
+- **LIBRARY** (Edit page, in the row under the header, next to the pad banks) lists every program with its key, BPM, number of chops and length. Click one to show it; double-click to rename.
 - **+ ADD SAMPLES** opens your Mac's file browser: pick one or more audio files from any folder or drive. Each becomes a new program (the first fills the current program if it's empty). You can also drag several files onto the plugin at once, or drop files onto the open library.
 - **DUPLICATE**, **RENAME** and **DELETE** work on the program on screen.
 - **SAVE LIBRARY** writes every program to one `.slicelib` file; **OPEN LIBRARY** (or dropping a `.slicelib`) adds its programs, so you can reuse a set of chopped samples in other Live sets.

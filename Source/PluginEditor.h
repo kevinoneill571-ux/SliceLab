@@ -148,7 +148,17 @@ private:
     void refreshTempoField();
     juce::Label toolbarTarget;
     theme::SkinPicker skinPicker;
-    DataField master { "Master" };
+    /** Master: a knob from Off (fully left) to 0 dB, with its level written beside it.
+        Its home is the safe -12 dB: double-click (or the panel's push) goes back there. */
+    struct MasterKnob : juce::Component
+    {
+        MasterKnob();
+        Dial knob;
+        static juce::String text (double db);
+        void paint (juce::Graphics&) override;
+        void resized() override;
+    };
+    MasterKnob master;
     DataField tempo { "Tempo" };   // standalone app only: there's no Live to give the tempo
     juce::TextButton exportButton { "Export" };
     juce::TextButton importButton { "Import" };   // only when the host sets importSamples

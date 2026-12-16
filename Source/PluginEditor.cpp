@@ -94,32 +94,20 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p, SliceLabHostOptions hostOp
     addAndMakeVisible (toolbarRecord);
     addAndMakeVisible (toolbarRecordSetup);
 
-    master.setRange (SliceLabProcessor::kMasterMinDb, 0.0, 0.1);   // capped at 0 dB; the bottom is Off
-    master.setDragScale (0.15);
-    master.setWheelStep (0.5);
-    master.textFromValue = [] (double v) { return v <= SliceLabProcessor::kMasterMinDb ? juce::String ("Off")
-                                                                                      : juce::String (v, 1) + " dB"; };
-    master.valueFromText = [] (const juce::String& t)
-    {
-        return t.trim().equalsIgnoreCase ("off") ? (double) SliceLabProcessor::kMasterMinDb : t.getDoubleValue();
-    };
+    master.knob.setTooltip ("Master: the output level, from Off to 0 dB. Double-click for -12 dB.");
     masterAttachment = std::make_unique<juce::ParameterAttachment> (*proc.apvts.getParameter ("master"),
-                                                                    [this] (float v) { master.setValue (v); });
-    master.onGestureStart = [this] { proc.beginHistoryEdit(); masterAttachment->beginGesture(); };
-    master.onGestureEnd   = [this] { masterAttachment->endGesture(); proc.endHistoryEdit(); };
-    master.onChange = [this]
+                                                                    [this] (float v) { master.knob.setValue (v); master.repaint(); });
+    master.knob.onGestureStart = [this] { proc.beginHistoryEdit(); masterAttachment->beginGesture(); };
+    master.knob.onGestureEnd   = [this] { masterAttachment->endGesture(); proc.endHistoryEdit(); };
+    master.knob.onChange = [this]
     {
-        if (master.isDragging()) masterAttachment->setValueAsPartOfGesture ((float) master.getValue());
+        master.repaint();
+        if (master.knob.isDragging()) masterAttachment->setValueAsPartOfGesture ((float) master.knob.getValue());
         else
         {
             const SliceLabProcessor::HistoryEdit history (proc);
-            masterAttachment->setValueAsCompleteGesture ((float) master.getValue());
+            masterAttachment->setValueAsCompleteGesture ((float) master.knob.getValue());
         }
-    };
-    master.onReset = [this]   // back to the safe power-on level, not full volume
-    {
-        const SliceLabProcessor::HistoryEdit history (proc);
-        masterAttachment->setValueAsCompleteGesture (SliceLabProcessor::kMasterDefaultDb);
     };
     masterAttachment->sendInitialUpdate();
     addAndMakeVisible (master);
@@ -347,6 +335,40 @@ SliceLabEditor::~SliceLabEditor()
 }
 
 //==============================================================================
+SliceLabEditor::MasterKnob::MasterKnob()
+{
+    knob.setName ("Master");   // the panel's knob 7 (field:Master) finds it by name
+    knob.setTitle ("Master");
+    knob.setSweepFromMinimum (true);
+    knob.setRange (SliceLabProcessor::kMasterMinDb, SliceLabProcessor::kMasterDefaultDb, 0.0, 0.5);
+    knob.setValue (SliceLabProcessor::kMasterDefaultDb);
+    addAndMakeVisible (knob);
+}
+
+juce::String SliceLabEditor::MasterKnob::text (double db)
+{
+    return db <= SliceLabProcessor::kMasterMinDb ? juce::String ("Off") : juce::String (db, 1) + " dB";
+}
+
+void SliceLabEditor::MasterKnob::resized()
+{
+    auto r = getLocalBounds();
+    const int size = juce::jmin (r.getHeight(), 50);
+    knob.setBounds (r.removeFromRight (size).withSizeKeepingCentre (size, size));
+}
+
+void SliceLabEditor::MasterKnob::paint (juce::Graphics& g)
+{
+    auto r = getLocalBounds().withTrimmedRight (knob.getWidth() + 4).toFloat();
+    r = r.withSizeKeepingCentre (r.getWidth(), juce::jmin (r.getHeight(), 36.0f));
+    g.setFont (theme::font (12.5f));
+    g.setColour (theme::textDim);
+    g.drawText ("MASTER", r.removeFromTop (15.0f), juce::Justification::centredRight, false);
+    g.setFont (theme::font (16.0f));
+    g.setColour (theme::bright);
+    g.drawFittedText (text (knob.getValue()), r.toNearestInt(), juce::Justification::centredRight, 1, 0.7f);
+}
+
 void SliceLabEditor::paint (juce::Graphics& g)
 {
     g.fillAll (theme::chassis);
@@ -436,8 +458,14 @@ void SliceLabEditor::resized()
     historyControls.removeFromRight (14);
     toolbarQuantize.setBounds (historyControls.removeFromRight (tw (124, 140)));
     historyControls.removeFromRight (8);
-    toolbarTarget.setBounds (historyControls.removeFromRight (tw (260, 210)));
+    // on the Edit page the status gives a little room to Library, which sits here so the header has room for Tempo
+    toolbarTarget.setBounds (historyControls.removeFromRight (editMode() ? tw (260, 170) : tw (260, 210)));
     historyControls.removeFromRight (14);
+    if (editMode())
+    {
+        libraryButton.setBounds (historyControls.removeFromRight (90));
+        historyControls.removeFromRight (10);
+    }
     if (skinPicker.isVisible())
     {
         skinPicker.setBounds (historyControls.removeFromLeft (juce::jmin (230, juce::jmax (0, historyControls.getWidth() - 10))));
@@ -482,7 +510,7 @@ void SliceLabEditor::resized()
     // Master, with the standalone app's Tempo to its left
     auto placeMaster = [&]
     {
-        master.setBounds (h.removeFromRight (104));
+        master.setBounds (h.removeFromRight (112));
         h.removeFromRight (10);
         tempo.setBounds (h.removeFromRight (84));
     };
@@ -533,21 +561,18 @@ void SliceLabEditor::resized()
         bassView.presetBar.setBounds (h);
         return;
     }
+    // Master first, so a narrow window squeezes the sample box rather than the Master knob
+    master.setBounds (h.removeFromRight (112));
+    h.removeFromRight (10);
     prevArrow.setBounds (h.removeFromLeft (34).reduced (0, 6));
     h.removeFromLeft (4);
-    const int rightSide = 104 + 94 + 10 + 14 + 160;
-    const int besideBox = 4 + 34 + (editMode() ? 10 + 90 : 0);
-    sampleBox.setBounds (h.removeFromLeft (juce::jlimit (200, 400, h.getWidth() - rightSide - besideBox)));
+    const int rightSide = 94 + 14 + 160;   // Tempo, then the status
+    const int besideBox = 4 + 34;
+    sampleBox.setBounds (h.removeFromLeft (juce::jlimit (142, 400, h.getWidth() - rightSide - besideBox)));
     h.removeFromLeft (4);
     nextArrow.setBounds (h.removeFromLeft (34).reduced (0, 6));
-    if (editMode())
-    {
-        h.removeFromLeft (10);
-        libraryButton.setBounds (h.removeFromLeft (90).reduced (0, 6));
-    }
 
-    placeMaster();
-    h.removeFromRight (10);
+    tempo.setBounds (h.removeFromRight (juce::jmin (84, juce::jmax (0, h.getWidth() - 10))));
     h.removeFromRight (14);
     statusLabel.setBounds (h);
 
