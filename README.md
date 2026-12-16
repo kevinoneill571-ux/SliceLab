@@ -485,7 +485,7 @@ The plugin switches to the **TRACKS** view (use the EDIT / TRACKS switch at the 
   playing, so one sound plays at a time. *Same pad*: hitting a pad again stops its own last hit, and other
   pads ring on. *Off*: hits overlap. Mute groups still work on top of this.
 - **Recording patterns: each track's working pattern.** As on the Bass and Drums pages, every track has a working
-  pattern (the **Working pattern** button in the bottom bar). On the Tracks page **Rec** records the
+  pattern (the **Working pattern** bar in the row with the top Play, Stop and Rec, with its own **Play**). On the Tracks page **Rec** records the
   selected track's pads into it as it loops, on top of what's there (each played pad gets its own lane): straight away
   if it's playing, after a count-in from a stop. **Rec** again stops, and the top **Play** loops it. Nothing goes into a pattern slot until you keep it: **Shift+Rec** (or **Save as a new pattern** in its menu)
   saves a copy as the next empty pattern, ready for the Grid. To record several versions: Rec, play, Rec to

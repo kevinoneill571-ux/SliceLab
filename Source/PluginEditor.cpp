@@ -68,7 +68,6 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p, SliceLabHostOptions hostOp
     addAndMakeVisible (redoButton);
     addChildComponent (skinPicker);
     skinPicker.setVisible (host.showSkinPicker);
-    addChildComponent (bankBar);
 
     toolbarPlay.onClick = [this] { toolbarPlayback (true); };
     toolbarStop.onClick = [this] { toolbarPlayback (false); };
@@ -497,8 +496,9 @@ void SliceLabEditor::resized()
     toolbarQuantize.setBounds (historyControls.removeFromRight (tw (124, 140)));
     historyControls.removeFromRight (8);
     // on the Edit page the status gives a little room to Library, which sits here so the header has room for Tempo
-    // on the Drums, Bass and Seq pages it gives room to the pattern bar, which shares this row
-    const bool workStripInRow = drumMode() || bassMode() || seqMode();
+    // on the Tracks, Drums, Bass and Seq pages it gives room to the pattern bar, which shares this row
+    // (in the touch layout the pad banks sit under the pads, so the row has room there too)
+    const bool workStripInRow = tracksMode() || drumMode() || bassMode() || seqMode();
     toolbarTarget.setBounds (historyControls.removeFromRight (editMode() ? tw (260, 170) : workStripInRow ? tw (200, 190) : tw (260, 210)));
     historyControls.removeFromRight (14);
     if (workStripInRow)
@@ -515,12 +515,11 @@ void SliceLabEditor::resized()
     }
     if (skinPicker.isVisible())
     {
-        skinPicker.setBounds (historyControls.removeFromLeft (juce::jmin (230, juce::jmax (0, historyControls.getWidth() - 10))));
+        // where the pattern bar leaves too little room, it steps aside rather than squeeze
+        const int skinW = juce::jmin (230, juce::jmax (0, historyControls.getWidth() - 10));
+        skinPicker.setBounds (skinW >= 170 ? historyControls.removeFromLeft (skinW) : juce::Rectangle<int>());
         historyControls.removeFromLeft (14);
     }
-    // the pad banks, on the pages with pads
-    bankBar.setVisible (touchLayout && ! fullPage());
-    bankBar.setBounds (historyControls.removeFromLeft (juce::jmin (historyControls.getWidth(), 8 * 64 + 7 * 6)));
 
    #if SLICELAB_WITH_DIG
     digPage.setBounds (s);
@@ -631,10 +630,8 @@ void SliceLabEditor::resized()
         nextTrack.setBounds (b.removeFromLeft (120));
         b.removeFromLeft (6);
         resetPads.setBounds (b.removeFromLeft (120));
-        // record what you play on the pads into a pattern, as on the Drums and Sequencer pages
+        // the working pattern bar is up in the Play/Stop/Rec row, as on the other pattern pages
         b.removeFromLeft (24);
-        transport.setBounds (b.removeFromLeft (juce::jmin (juce::jmax (0, b.getWidth() - 95), 440)));
-        b.removeFromLeft (8);
         deleteTake.setBounds (b.removeFromLeft (juce::jmin (b.getWidth(), 120)));
     }
     else if (editPage())
@@ -777,7 +774,7 @@ void SliceLabEditor::setViewMode (int mode)
     seqView.setVisible (qm);
     gridView.setVisible (gm);
     patternsView.setVisible (patternsMode());
-    transport.setShowPatternPlay (dm || qm || bm);
+    transport.setShowPatternPlay (dm || qm || bm || tr);
     transport.setVisible (dm || qm || tr || bm);
     pads.setVisible (! full);
     if (bm) bassView.refresh();

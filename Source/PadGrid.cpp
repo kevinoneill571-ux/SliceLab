@@ -63,7 +63,10 @@ void PadGrid::setBank (int bank)
 void PadGrid::setBankBar (PadBankBar* bar)
 {
     if (bar == bankBar) return;
+    // the bar sits in the pad column, under the pads, so it comes and goes with them
+    if (bankBar != nullptr) removeChildComponent (bankBar);
     bankBar = bar;
+    if (bankBar != nullptr) addAndMakeVisible (bankBar);
     resized();
     repaint();
 }
@@ -141,7 +144,7 @@ void PadGrid::resized()
     {
         // banks on top: title, two rows of four, then the key to the bank lights in one row
         // (unless they're in a bank bar elsewhere: then the pads have the room)
-        if (bankBar != nullptr) bankArea = {};
+        if (bankBar != nullptr) bankArea = {};   // the bank bar has them, under the pads
         else
         {
             bankArea = r.removeFromTop (20 + 2 * 26 + 6 + 12 + 20);
@@ -151,6 +154,12 @@ void PadGrid::resized()
         // under the pads: the PAD LIGHTS key and PADS CUT on the left, the keyboard on the right
         legendArea = r.removeFromBottom (juce::jmax (20 + 3 * 22 + 10 + 46, keysH));
         r.removeFromBottom (12);
+        if (bankBar != nullptr)
+        {
+            // the bank bar: one row of A-H under the pads
+            bankBar->setBounds (r.removeFromBottom (48));
+            r.removeFromBottom (10);
+        }
         auto left = legendArea.withWidth ((legendArea.getWidth() - 21) / 2);
         auto right = legendArea.withLeft (left.getRight() + 21);
         lightsArea = left.withHeight (20 + 3 * 22);
@@ -167,6 +176,11 @@ void PadGrid::resized()
     }
     else
     {
+        if (bankBar != nullptr)
+        {
+            bankBar->setBounds (r.removeFromBottom (44));
+            r.removeFromBottom (8);
+        }
         bankArea = r.removeFromLeft (92);
         legendArea = r.removeFromRight (180);
         r.reduce (16, 0);
