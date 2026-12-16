@@ -189,8 +189,14 @@ no pads on screen, but your controller's pads play it.
   bank is shared with the sample pages). The bass also always listens on its own **Bass MIDI ch** (16 by default,
   top right), on any page, so a separate MIDI track in Live set to that channel can play it while the pads play samples
   (if a SliceLab track uses the same channel, the track plays instead).
-- **Writing a bass line from scratch**: the top **Play** loops the Bass pattern, so steps you add in the step row
-  are heard as you add them; the top **Rec** records what you play (after a count-in) as a new Bass pattern.
+- **Writing bass lines: the working pattern.** Like the Drums page, the Bass page has a working pattern: what the step
+  row shows, the top **Play** loops, and you build or record. It isn't one of the patterns until you save it:
+  **Shift+Rec** (or **Save as a new pattern** in its menu, the **Working pattern** button at the left of the step row)
+  saves a copy as the next empty pattern, ready for the Grid, and the working pattern stays as it is. So for several
+  bass lines: record or write one, Shift+Rec, change it or record the next, Shift+Rec again. The top **Rec** records
+  a take into it (after a count-in, for the take length), in place of what it held. Its menu also loads a saved bass
+  pattern into it (opening a bass pattern from the Patterns or Seq page does the same) and clears it. While the Grid
+  plays, the working pattern plays in place of the Grid's Bass row, so you hear it against the arrangement.
 - **Octave** (Performance section) moves everything you play down or up, up to 4 octaves each way, and
   the "Pads play" range at the bottom follows it. Live's computer keyboard starts at C3 (the A key):
   set Octave to -2 to play it down at C1. Presets don't change it.

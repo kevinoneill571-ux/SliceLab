@@ -191,6 +191,14 @@ public:
     void clearDrumWork();
     /** The editor: on while the Drums page is open. */
     void setDrumWorkMode (bool on);
+    /** The Bass page's working pattern, as the Drums page's: Shift+Rec saves a copy as the next empty
+        pattern (returns it, or -1 with `error`), Load copies a saved bass pattern into it, Clear
+        empties it, and the editor turns it on while the Bass page is open. Rec there records a take
+        into it. */
+    int captureBassPattern (juce::String& error);
+    bool loadBassWork (int index);
+    void clearBassWork();
+    void setBassWorkMode (bool on);
     /** Makes the working pattern as long as the Grid loop (when Loop is on). */
     void matchDrumWorkToGridLoop();
     /** Brings the selected drum machine's working pattern forward, if it isn't already (message

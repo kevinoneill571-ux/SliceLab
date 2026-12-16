@@ -203,7 +203,7 @@ namespace seq
     {
         LaneKind kind = LaneKind::drum;
         int index = 0, trackUid = 0;  // as a RecordedHit names its lane (bass: the bass lane)
-        int pattern = 0;              // a pattern slot, or drumWorkIndex() for the Drums page's working pattern
+        int pattern = 0;              // a pattern slot, or drumWorkIndex() / bassWorkIndex() for a working pattern
         int step = 0;                 // getStep() when it was asked for: wrapped by the lane's length
     };
 
@@ -335,8 +335,28 @@ namespace seq
         void applyRecordedHit (const RecordedHit&);
 
         /** The pattern on screen: the Drums page's working pattern while that page is open, else the current one. */
-        Pattern& pattern() noexcept { return drumWorkMode.load() ? drumWork : patterns[(size_t) patternIndex (current.load())]; }
-        const Pattern& pattern() const noexcept { return drumWorkMode.load() ? drumWork : patterns[(size_t) patternIndex (current.load())]; }
+        Pattern& pattern() noexcept { if (auto* w = workPattern()) return *w; return patterns[(size_t) patternIndex (current.load())]; }
+        const Pattern& pattern() const noexcept { if (auto* w = workPattern()) return *w; return patterns[(size_t) patternIndex (current.load())]; }
+        /** The working pattern of the page open (Drums or Bass), or nullptr. */
+        Pattern* workPattern() noexcept { return drumWorkMode.load() ? &drumWork : bassWorkMode.load() ? &bassWork : nullptr; }
+        const Pattern* workPattern() const noexcept { return drumWorkMode.load() ? &drumWork : bassWorkMode.load() ? &bassWork : nullptr; }
+        /** Its index in events and requests (-1 = none open). */
+        int workIndex() const noexcept { return drumWorkMode.load() ? drumWorkIndex() : bassWorkMode.load() ? bassWorkIndex() : -1; }
+        /** A pattern by index: a slot or a working pattern (nullptr for neither). */
+        Pattern* patternAt (int index) noexcept
+        {
+            if (index == drumWorkIndex()) return &drumWork;
+            if (index == bassWorkIndex()) return &bassWork;
+            return index >= 0 && index < patternCount() ? &patterns[(size_t) index] : nullptr;
+        }
+
+        /** The Bass page's working pattern, as the Drums page has: what you build, record and hear
+            there. Shift+Rec (or its menu) saves a copy as a new pattern; Rec records a take into it.
+            bassWorkMode is on while the Bass page is open. */
+        Pattern bassWork;
+        std::atomic<bool> bassWorkMode { false };
+        std::atomic<int> bassWorkFrom { -1 };
+        int bassWorkIndex() const noexcept { return patternCount() + 1; }
 
         /** The Drums page's working pattern: what you build and hear there, always with the knobs as they
             are now. It isn't one of the patterns: Rec saves a copy of it (with the knobs) as a new one.

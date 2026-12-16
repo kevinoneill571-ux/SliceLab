@@ -660,6 +660,21 @@ int SliceLabProcessor::startRecordingTake (juce::String& error, std::optional<se
     int target = -1;
     editSequencer ([&] (seq::Sequencer& s)
     {
+        if (source->kind == seq::LaneKind::bass && s.bassWorkMode.load())
+        {
+            // the Bass page: a take into its working pattern, in place of what it held (Shift+Rec
+            // saves each one you want to keep as a new pattern)
+            target = s.bassWorkIndex();
+            auto& w = s.bassWork;
+            const int swing = w.swing, swingDivision = w.swingDivision;
+            w = seq::Pattern{};
+            w.swing = swing;
+            w.swingDivision = swingDivision;
+            w.length = juce::jlimit (1, seq::kMaxSteps, juce::jlimit (1, 16, s.takeBars.load()) * 16);
+            s.bassWorkFrom = -1;
+            s.startTake (target, source);
+            return;
+        }
         // the pattern on screen if it's empty, else the first empty one: each take gets its own pattern
         target = s.emptyPatternSlot (s.current.load());
         if (target < 0) return;
@@ -832,6 +847,79 @@ void SliceLabProcessor::setDrumWorkMode (bool on)
     ++seqVersion;
 }
 
+int SliceLabProcessor::captureBassPattern (juce::String& error)
+{
+    drainRecordedHits();
+    const auto parts = seq::partsOf (sequencer.bassWork);
+    if (std::none_of (parts.begin(), parts.end(), [] (const seq::PatternPart& part) { return part.kind == seq::RowKind::bass; }))
+    {
+        error = "Add bass notes before saving a bass pattern.";
+        return -1;
+    }
+    const int slot = sequencer.emptyPatternSlot();
+    if (slot < 0)
+    {
+        error = "All pattern slots are in use. Free one to save this bass line.";
+        return -1;
+    }
+    // a copy, as a new pattern; the working pattern stays as it is (and keeps playing if it was)
+    editSequencer ([slot] (seq::Sequencer& s)
+    {
+        auto line = s.bassWork;
+        std::erase_if (line.lanes, [] (const seq::Lane& lane) { return lane.kind != seq::LaneKind::bass; });
+        line.drumKit.reset();
+        line.drumDraft = false;
+        s.patterns[(size_t) slot] = std::move (line);
+        s.bassWorkFrom = slot;
+        if (s.lastTake.load() == slot) s.lastTake = -1;
+    });
+    return slot;
+}
+
+bool SliceLabProcessor::loadBassWork (int index)
+{
+    if (index < 0 || index >= sequencer.patternCount()) return false;
+    editSequencer ([index] (seq::Sequencer& s)
+    {
+        auto work = s.patterns[(size_t) index];
+        std::erase_if (work.lanes, [] (const seq::Lane& lane) { return lane.kind != seq::LaneKind::bass; });
+        work.drumKit.reset();
+        work.drumDraft = false;
+        work.cutoff.fill (-1);
+        s.bassWork = std::move (work);
+        s.bassWorkFrom = index;
+    });
+    return true;
+}
+
+void SliceLabProcessor::clearBassWork()
+{
+    editSequencer ([] (seq::Sequencer& s)
+    {
+        const auto& w = s.bassWork;
+        seq::Pattern fresh;
+        fresh.length = w.length;
+        fresh.stepSize = w.stepSize;
+        fresh.swing = w.swing;
+        fresh.swingDivision = w.swingDivision;
+        s.bassWork = std::move (fresh);
+        s.bassWorkFrom = -1;
+    });
+}
+
+void SliceLabProcessor::setBassWorkMode (bool on)
+{
+    if (sequencer.bassWorkMode.load() == on) return;
+    const juce::SpinLock::ScopedLockType lock (dataLock);
+    // as on the Drums page: coming or going stops a pattern playing (not the Grid, nor a take)
+    if (sequencer.toolbarTarget() == 0 && sequencer.isInternalPlay() && sequencer.getTakeState() == seq::TakeState::idle && ! sequencer.playsSong())
+        sequencer.setInternalPlay (false);
+    if (! on && sequencer.getTakeState() != seq::TakeState::idle && sequencer.takePattern() == sequencer.bassWorkIndex())
+        sequencer.stopTake();   // a take into the working pattern ends with the page
+    sequencer.bassWorkMode = on;
+    ++seqVersion;
+}
+
 bool SliceLabProcessor::syncDrumWorkLocked()
 {
     // Each machine has its own working pattern: picking the other machine brings its beat
@@ -904,7 +992,8 @@ void SliceLabProcessor::releaseErasePad (int channel, int note)
 bool SliceLabProcessor::queueErase (ErasePad& pad)
 {
     // only a pattern that is playing: on the Drums page its working pattern, else the pattern on its own
-    const bool work = sequencer.drumWorkMode.load (std::memory_order_relaxed);
+    const int workIndex = sequencer.workIndex();
+    const bool work = workIndex >= 0;
     if (! sequencer.isRunning() || (sequencer.playsSong() && ! work)) return false;
     const int step = sequencer.getStep();
     if (step < 0 || step == pad.lastStep) return false;   // once a step
@@ -912,7 +1001,7 @@ bool SliceLabProcessor::queueErase (ErasePad& pad)
     if (w.blockSize1 < 1) return false;
     pad.lastStep = step;
     eraseRequests[(size_t) w.startIndex1] = { pad.kind, pad.index, pad.trackUid,
-                                              work ? sequencer.drumWorkIndex() : sequencer.current.load(), step };
+                                              work ? workIndex : sequencer.current.load(), step };
     return true;
 }
 

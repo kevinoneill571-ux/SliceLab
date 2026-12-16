@@ -133,10 +133,16 @@ public:
     void tick();
     void refresh();
     std::function<void (const juce::String&, bool)> onStatus;
+    /** The working pattern's menu: Save as a new pattern. */
+    std::function<void()> onSaveWork;
+    juce::TextButton& getWorkButton() noexcept { return workBox; }
 
 private:
     static int bassLaneOf (seq::Pattern&, bool create);
+    void showWorkMenu();
     SliceLabProcessor& proc;
+    juce::TextButton workBox;   // the working pattern: Save, Load, Clear
+    int lastWorkFrom = -2;
     SegmentedControl editMode { { "Notes", "Length", "Prob" } };
     std::array<juce::TextButton, 4> pages;
     juce::TextButton clear { "Clear" };

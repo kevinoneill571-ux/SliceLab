@@ -1211,7 +1211,8 @@ int main()
                     rec->onClick();
                     CHECK (advance (seq::TakeState::recording), "the Bass take counts in and records");
                     sendMixedHits();
-                    CHECK (onlyPart (seq::RowKind::bass, 0), "the Bass take excludes drums and track input");
+                    const auto bassParts = seq::partsOf (sq.bassWork);   // the Bass page records into its working pattern
+                    CHECK (bassParts.size() == 1 && bassParts[0].kind == seq::RowKind::bass, "the Bass take excludes drums and track input");
                     CHECK (! sq.recordCutoff (80), "a Bass take cannot capture drum cutoff automation");
                     CHECK (advance (seq::TakeState::idle) && sq.isRunning() && sq.toolbarTarget() == 0,
                            "a finished take loops without an explicit Play click");
@@ -1575,6 +1576,96 @@ int main()
                         for (const auto& h : l.hitsAt (i)) hold = juce::jmax (hold, h.holdBeats);
             CHECK (hold > 1.4, "the take keeps the note as long as it was held (" + std::to_string (hold) + " beats)");
             sq.stopTake();
+        }
+
+        std::cout << "The Bass page's working pattern\n";
+        {
+            SliceLabProcessor p;
+            p.setPlayConfigDetails (0, 2, SR, 64);
+            p.prepareToPlay (SR, 64);
+            auto& sq = p.getSequencerUnlocked();
+            juce::String error;
+            p.setBassWorkMode (true);   // as the editor does on the Bass page
+            CHECK (&sq.pattern() == &sq.bassWork && sq.workIndex() == sq.bassWorkIndex(), "the Bass page edits its working pattern");
+            CHECK (p.captureBassPattern (error) < 0 && error.isNotEmpty(), "nothing to save without bass notes");
+
+            auto addNote = [&p] (int step, int note)
+            {
+                p.editSequencer ([step, note] (seq::Sequencer& s)
+                {
+                    if (! s.selectInstrumentPattern ({ seq::RowKind::bass })) return;
+                    auto& pat = s.pattern();
+                    int li = -1;
+                    for (int i = 0; i < (int) pat.lanes.size(); ++i) if (pat.lanes[(size_t) i].kind == seq::LaneKind::bass) li = i;
+                    if (li < 0) { seq::Lane l; l.kind = seq::LaneKind::bass; pat.lanes.push_back (l); li = (int) pat.lanes.size() - 1; }
+                    pat.lanes[(size_t) li].steps[(size_t) step] = { true };
+                    pat.lanes[(size_t) li].steps[(size_t) step].note = (uint8_t) note;
+                }, false);
+            };
+            auto bassOn = [] (const seq::Pattern& pat, int step)
+            {
+                for (const auto& l : pat.lanes) if (l.kind == seq::LaneKind::bass) return l.steps[(size_t) step].on;
+                return false;
+            };
+            auto anyEmptySlotsUsed = [&sq]
+            {
+                int used = 0;
+                for (const auto& pat : sq.patterns) if (! seq::partsOf (pat).empty()) ++used;
+                return used;
+            };
+            addNote (0, 40);
+            CHECK (bassOn (sq.bassWork, 0) && anyEmptySlotsUsed() == 0, "a note goes into the working pattern, no pattern slot");
+
+            const int first = p.captureBassPattern (error);
+            CHECK (first >= 0 && bassOn (sq.patterns[(size_t) first], 0) && sq.bassWorkFrom.load() == first,
+                   "Shift+Rec saves it as a new pattern " + error.toStdString());
+            CHECK (seq::partsOf (sq.patterns[(size_t) first]).size() == 1 && seq::partsOf (sq.patterns[(size_t) first])[0].kind == seq::RowKind::bass,
+                   "the saved pattern holds only the bass");
+            addNote (4, 43);
+            const int second = p.captureBassPattern (error);
+            CHECK (second >= 0 && second != first && bassOn (sq.patterns[(size_t) second], 4) && ! bassOn (sq.patterns[(size_t) first], 4),
+                   "change it and save again: a second pattern, the first as it was");
+
+            p.clearBassWork();
+            CHECK (! bassOn (sq.bassWork, 0) && sq.bassWorkFrom.load() == -1, "Clear empties the working pattern");
+            CHECK (p.loadBassWork (first) && bassOn (sq.bassWork, 0) && ! bassOn (sq.bassWork, 4) && sq.bassWorkFrom.load() == first,
+                   "Load brings a saved bass pattern back into it");
+
+            // the state keeps it
+            juce::MemoryBlock state;
+            p.getStateInformation (state);
+            SliceLabProcessor q;
+            q.setStateInformation (state.getData(), (int) state.getSize());
+            const auto& qs = q.getSequencer();
+            CHECK (bassOn (qs.bassWork, 0) && qs.bassWorkFrom.load() == first, "a saved set keeps the working pattern");
+
+            // Rec: a take into the working pattern, with no new pattern slot
+            const int before = anyEmptySlotsUsed();
+            sq.takeBars = 1;
+            const int take = p.startRecordingTake (error, seq::RecordingSource { seq::LaneKind::bass, 0 });
+            CHECK (take == sq.bassWorkIndex() && ! bassOn (sq.bassWork, 0) && sq.bassWork.length == 16,
+                   "Rec records a take into the working pattern, which starts fresh");
+            juce::AudioBuffer<float> io (2, 64);
+            juce::MidiBuffer none;
+            for (int b = 0; b < 40000 && sq.getTakeState() != seq::TakeState::recording; ++b) p.processBlock (io, none);
+            juce::MidiBuffer down, up;
+            down.addEvent (juce::MidiMessage::noteOn (16, 45, 1.0f), 0);
+            up.addEvent (juce::MidiMessage::noteOff (16, 45), 0);
+            p.processBlock (io, down);
+            for (int b = 0; b < 100; ++b) p.processBlock (io, none);
+            p.processBlock (io, up);
+            p.drainRecordedHits();
+            bool got = false;
+            for (const auto& l : sq.bassWork.lanes)
+                if (l.kind == seq::LaneKind::bass)
+                    for (int i = 0; i < 16; ++i) got = got || (l.steps[(size_t) i].on && l.steps[(size_t) i].note == 45);
+            CHECK (got && anyEmptySlotsUsed() == before, "the played note lands in the working pattern; the slots are as they were");
+            sq.stopTake();
+            const int third = p.captureBassPattern (error);
+            CHECK (third >= 0 && third != first && third != second, "and Shift+Rec keeps that take as a third pattern");
+
+            p.setBassWorkMode (false);
+            CHECK (&sq.pattern() != &sq.bassWork, "leaving the Bass page, the slots are on screen again");
         }
 
         {
@@ -2322,7 +2413,10 @@ int main()
                 {
                     if (! SLICELAB_WITH_DIG && page == 1) continue;
                     pages->setSelected (pageButton (page), true);
-                    CHECK (loudness (100) > 0.01f, std::string ("the Grid keeps playing on the ") + names[page] + " page " + how);
+                    if (page == 4)   // the Bass page's working pattern (empty here) plays in place of the Grid's Bass row
+                        CHECK (loudness (100) < 0.001f, std::string ("on the Bass page its working pattern replaces the Grid's Bass row ") + how);
+                    else
+                        CHECK (loudness (100) > 0.01f, std::string ("the Grid keeps playing on the ") + names[page] + " page " + how);
                 }
                 // stopped, the other pages go back to playing their own pattern with Live
                 if (withLive)
@@ -4109,9 +4203,9 @@ int main()
 
                 click (0);
                 const auto* lane = bassLane();
-                CHECK (s.current.load() == 1 && lane != nullptr && lane->steps[0].on && lane->steps[0].note == 36
-                       && seq::partsOf (s.patterns[0]).front().kind == seq::RowKind::drums,
-                       "a bass note on a drum pattern starts a new pattern and leaves the drums alone");
+                CHECK (&s.pattern() == &s.bassWork && lane != nullptr && lane->steps[0].on && lane->steps[0].note == 36
+                       && seq::partsOf (s.patterns[0]).size() == 1 && seq::partsOf (s.patterns[0]).front().kind == seq::RowKind::drums,
+                       "a bass note goes into the Bass page's working pattern and leaves the drum pattern alone");
                 CHECK (cells->getSelectedStep() == 0, "a new note is selected");
                 CHECK (cells->keyPitch (43) && bassLane()->steps[0].note == 43, "a key played sets the selected note's pitch");
                 click (4);

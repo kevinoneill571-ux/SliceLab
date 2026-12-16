@@ -887,6 +887,11 @@ BassSteps::BassSteps (SliceLabProcessor& p) : proc (p), cells (p)
     cells.onSelectionChanged = [this] { repaint (hintArea); };
     addAndMakeVisible (cells);
 
+    workBox.setTooltip ("The working pattern: build or record it here and hear it with Play.\n"
+                        "Shift+Rec saves it as a new pattern for the Grid. Click to save it, load a saved bass pattern into it, or clear it.");
+    workBox.onClick = [this] { showWorkMenu(); };
+    addAndMakeVisible (workBox);
+
     clear.setTooltip ("Clears the bass notes of this pattern");
     clear.onClick = [this]
     {
@@ -914,10 +919,57 @@ int BassSteps::bassLaneOf (seq::Pattern& pat, bool create)
     return (int) pat.lanes.size() - 1;
 }
 
+void BassSteps::showWorkMenu()
+{
+    const auto& s = proc.getSequencer();
+    juce::PopupMenu load;
+    for (int i = 0; i < s.patternCount(); ++i)
+        for (const auto& part : seq::partsOf (s.patterns[(size_t) i]))
+            if (part.kind == seq::RowKind::bass)
+            {
+                const double bars = part.steps * seq::stepBeats (s.patterns[(size_t) i].stepSize) / seq::kBeatsPerBar;
+                load.addItem (100 + i, "Pattern " + juce::String (i + 1) + juce::String::fromUTF8 (" \xc2\xb7 ") + seq::barsText (bars));
+                break;
+            }
+    juce::PopupMenu m;
+    m.addItem (2, "Save as a new pattern (Shift+Rec)", onSaveWork != nullptr);
+    m.addSubMenu ("Load a saved bass pattern", load, load.getNumItems() > 0);
+    m.addItem (1, "Clear all notes");
+    juce::Component::SafePointer<BassSteps> safe (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (workBox), [safe] (int r)
+    {
+        if (safe == nullptr || r <= 0) return;
+        safe->cells.clearSelection();
+        if (r >= 100)
+        {
+            const SliceLabProcessor::HistoryEdit history (safe->proc);
+            safe->proc.loadBassWork (r - 100);
+        }
+        else if (r == 1)
+        {
+            const SliceLabProcessor::HistoryEdit history (safe->proc);
+            safe->proc.clearBassWork();
+        }
+        else if (r == 2 && safe->onSaveWork) safe->onSaveWork();
+        safe->refresh();
+    });
+}
+
 void BassSteps::refresh()
 {
     const auto& sq = proc.getSequencer();
     const auto& pat = sq.pattern();
+    if (const int from = sq.bassWorkMode.load() ? sq.bassWorkFrom.load() : -1; from != lastWorkFrom)
+    {
+        lastWorkFrom = from;
+        cells.clearSelection();
+    }
+    {
+        const auto dot = juce::String::fromUTF8 (" \xc2\xb7 ");
+        const int from = sq.bassWorkFrom.load();
+        workBox.setButtonText ("Working pattern" + dot + (from >= 0 ? "Pat " + juce::String (from + 1) : juce::String ("new"))
+                               + juce::String::fromUTF8 ("  \xe2\x96\xbe"));
+    }
     if (sq.current.load() != lastCurrent)
     {
         lastCurrent = sq.current.load();
@@ -960,7 +1012,8 @@ void BassSteps::resized()
     auto r = getLocalBounds();
     titleArea = r.withHeight (26);
     auto top = r.reduced (10, 0).withHeight (26).withTrimmedTop (3).withTrimmedBottom (1);
-    top.removeFromLeft (190);
+    workBox.setBounds (top.removeFromLeft (230));
+    top.removeFromLeft (10);
     clear.setBounds (top.removeFromRight (64));
     top.removeFromRight (10);
     length.setBounds (top.removeFromRight (110));
@@ -979,15 +1032,6 @@ void BassSteps::paint (juce::Graphics& g)
     g.fillRoundedRectangle (getLocalBounds().toFloat(), theme::corner (5.0f));
     g.setColour (theme::divider);
     g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), theme::corner (5.0f), 1.0f);
-
-    const auto& sq = proc.getSequencer();
-    const auto parts = seq::partsOf (sq.pattern());
-    const bool ours = std::all_of (parts.begin(), parts.end(), [] (const seq::PatternPart& part) { return part.kind == seq::RowKind::bass; });
-    g.setColour (theme::textSoft);
-    g.setFont (theme::font (14.0f, true));
-    g.drawText ("STEPS  " + juce::String::fromUTF8 ("\xc2\xb7  ")
-                    + (ours ? "PATTERN " + juce::String (sq.current.load() + 1) : juce::String ("NEW PATTERN")),
-                titleArea.reduced (10, 0), juce::Justification::centredLeft);
 
     g.setColour (theme::textDim);
     g.setFont (theme::font (13.0f));

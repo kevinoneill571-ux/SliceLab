@@ -535,6 +535,7 @@ BassView::BassView (SliceLabProcessor& p)
     presetBar.onStatus = [this] (const juce::String& t, bool e) { if (onStatus) onStatus (t, e); };
     steps = std::make_unique<BassSteps> (p);
     steps->onStatus = [this] (const juce::String& t, bool e) { if (onStatus) onStatus (t, e); };
+    steps->onSaveWork = [this] { if (onSaveWork) onSaveWork(); };
     addAndMakeVisible (*steps);
 
     bend.valueText = [] (float v) { return juce::String::fromUTF8 ("\xc2\xb1") + juce::String (juce::roundToInt (v)) + " st"; };
