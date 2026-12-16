@@ -344,9 +344,11 @@ void SeqTransport::refresh()
         const auto arrow = juce::String::fromUTF8 ("  \xe2\x96\xbe");
         const auto dot = juce::String::fromUTF8 (" \xc2\xb7 ");
         const int w = patternBox.getWidth();
-        const juce::String state = from >= 0 ? (w < 160 ? "Pat " : "based on Pattern ") + juce::String (from + 1)
-                                             : juce::String (w < 160 ? "new" : "not saved yet");
-        patternBox.setButtonText ((w >= 300 ? "Working pattern" + dot : juce::String()) + state + arrow);
+        // the full wording where there's room, then shorter, then just the state
+        const bool roomy = w >= 300;
+        const juce::String state = from >= 0 ? (roomy ? "based on Pattern " : "Pat ") + juce::String (from + 1)
+                                             : juce::String (roomy ? "not saved yet" : "new");
+        patternBox.setButtonText ((w >= 170 ? "Working pattern" + dot : juce::String()) + state + arrow);
         patternBox.setTooltip (tracksWork()
             ? "This track's working pattern: Rec (top) records its pads into it, and Play loops it.\n"
               "Shift+Rec saves it as a new pattern for the Grid. Click to save it, load one of this track's patterns into it, or clear it."

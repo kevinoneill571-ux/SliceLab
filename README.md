@@ -204,7 +204,7 @@ no pads on screen, but your controller's pads play it.
   (if a SliceLab track uses the same channel, the track plays instead).
 - **Writing bass lines: the working pattern.** Like the Drums page, the Bass page has a working pattern: what the step
   row shows, the top **Play** loops, and you build or record. It isn't one of the patterns until you save it:
-  **Shift+Rec** (or **Save as a new pattern** in its menu, the **Working pattern** bar under the banner, as on the Drums page, with its own **Play**)
+  **Shift+Rec** (or **Save as a new pattern** in its menu, the **Working pattern** bar in the row with the top Play, Stop and Rec, as on the Drums page, with its own **Play**)
   saves a copy as the next empty pattern, ready for the Grid, and the working pattern stays as it is. So for several
   bass lines: record or write one, Shift+Rec, change it or record the next, Shift+Rec again. The top **Rec** records
   what you play into it as it loops, on top of what's there (as the Drums page's Rec does): straight away if it's

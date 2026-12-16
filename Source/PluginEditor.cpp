@@ -497,8 +497,17 @@ void SliceLabEditor::resized()
     toolbarQuantize.setBounds (historyControls.removeFromRight (tw (124, 140)));
     historyControls.removeFromRight (8);
     // on the Edit page the status gives a little room to Library, which sits here so the header has room for Tempo
-    toolbarTarget.setBounds (historyControls.removeFromRight (editMode() ? tw (260, 170) : tw (260, 210)));
+    // on the Drums and Bass pages it gives room to the working pattern bar, which shares this row
+    const bool workStripInRow = drumMode() || bassMode();
+    toolbarTarget.setBounds (historyControls.removeFromRight (editMode() ? tw (260, 170) : workStripInRow ? tw (200, 190) : tw (260, 210)));
     historyControls.removeFromRight (14);
+    if (workStripInRow)
+    {
+        // the working pattern bar and its Play, to the left of the status, the height of the row
+        transport.setBounds (historyControls.removeFromRight (juce::jmin (historyControls.getWidth(), tw (340, 400)))
+                                 .withY (historyArea.getY()).withHeight (historyArea.getHeight()));
+        historyControls.removeFromRight (14);
+    }
     if (editMode())
     {
         libraryButton.setBounds (historyControls.removeFromRight (90));
@@ -513,9 +522,9 @@ void SliceLabEditor::resized()
     bankBar.setVisible (touchLayout && ! fullPage());
     bankBar.setBounds (historyControls.removeFromLeft (juce::jmin (historyControls.getWidth(), 8 * 64 + 7 * 6)));
 
-    if (drumMode() || seqMode() || bassMode())
+    if (seqMode())
     {
-        // the pattern strip: the working pattern (and its menu) on Drums and Bass, the pattern arrows on Seq
+        // the pattern strip on the Seq page: the pattern arrows, the pattern and its Play
         auto patternControls = s.removeFromTop (46).reduced (10, 0);
         transport.setBounds (patternControls.removeFromLeft (juce::jmin (patternControls.getWidth(), 554)));
     }
