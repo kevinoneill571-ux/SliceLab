@@ -2548,6 +2548,33 @@ int main()
             clickTab ("Process");
             snap ("_process");
 
+            // the touch layout, at the size SliceBox shows on the Pi's 10" screen (1920x1200 at 1.43)
+            if (auto* sle = dynamic_cast<SliceLabEditor*> (ed.get()))
+            {
+                ed->setSize (1343, 839);
+                sle->setTouchLayout (true);
+                clickTab ("Chop");
+                snap ("_touch_chop");
+                clickTab ("Pad");
+                snap ("_touch_pad");
+                // every page, by its button in the page switch
+                for (auto* c : ed->getChildren())
+                    if (auto* sw = dynamic_cast<SegmentedControl*> (c); sw != nullptr && sw->onChange && sw->getWidth() >= 500)
+                    {
+                        for (int b = 0; b < 9; ++b) { sw->onChange (b); snap ("_touch_page" + juce::String (b)); }
+                       #if SLICELAB_WITH_DIG
+                        sw->onChange (2);   // back to Edit
+                       #else
+                        sw->onChange (1);
+                       #endif
+                        break;
+                    }
+                sle->setTouchLayout (false);
+                CHECK (! theme::largeText, "the touch layout's larger text goes with it");
+                ed->setSize (1100, 880);
+                clickTab ("Process");
+            }
+
             juce::String serr;
             p.setSliceParams (0, [] (Slice& sl) { sl.reverse = true; });
             p.sliceToNewTrack (serr);

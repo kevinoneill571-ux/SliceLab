@@ -105,10 +105,35 @@ namespace theme
 
     inline float corner (float radius) { return radius * corners; }
 
+    /** Larger text, for the touch layout on a small screen (the editor's setTouchLayout sets it). */
+    inline bool largeText = false;
+
+    /** A font size with largeText taken into account: small text (14 and under) grows by 4, which
+        is a third at 12; the boost tapers off to nothing at 26, where text is already big. */
+    inline float textSize (float height)
+    {
+        if (! largeText) return height;
+        return height + 4.0f * juce::jlimit (0.0f, 1.0f, (26.0f - height) / 12.0f);
+    }
+
     inline juce::Font font (float height, bool bold = false)
     {
-        return juce::Font (juce::FontOptions (fontName, bold ? boldStyle : fontStyle, height * fontHeight)
+        return juce::Font (juce::FontOptions (fontName, bold ? boldStyle : fontStyle, textSize (height) * fontHeight)
                                .withHorizontalScale (fontWidth));
+    }
+
+    /** Resizes the text of labels that were given a font when made, after largeText changes. */
+    inline void refreshLabelFonts (juce::Component& comp)
+    {
+        if (auto* l = dynamic_cast<juce::Label*> (&comp))
+        {
+            auto& props = l->getProperties();
+            // the size it was made with, before any boost
+            if (! props.contains ("baseFontHeight")) props.set ("baseFontHeight", l->getFont().getHeight() / fontHeight);
+            const auto base = (float) (double) props["baseFontHeight"];
+            l->setFont (l->getFont().withHeight (textSize (base) * fontHeight));
+        }
+        for (auto* child : comp.getChildren()) refreshLabelFonts (*child);
     }
 
     /** A control's colour while hovered or pressed: lighter on dark skins, darker on light ones. */

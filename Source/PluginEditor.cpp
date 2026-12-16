@@ -365,7 +365,11 @@ void SliceLabEditor::setTouchLayout (bool on)
 {
     if (std::exchange (touchLayout, on) == on) return;
     pads.setBankBar (on ? &bankBar : nullptr);
+    // larger text too, so it reads on the small screen
+    theme::largeText = on;
+    theme::refreshLabelFonts (*this);
     resized();
+    sendLookAndFeelChange();    // repaints everything, menus and lists included
 }
 
 void SliceLabEditor::resized()
@@ -451,7 +455,7 @@ void SliceLabEditor::resized()
         h.removeFromRight (10);
         tempo.setBounds (h.removeFromRight (84));
     };
-    viewSwitch.setBounds (h.removeFromLeft (500).reduced (0, 4));
+    viewSwitch.setBounds (h.removeFromLeft (tw (500, 600)).reduced (0, 4));
     h.removeFromLeft (10);
     if (showingDig)
     {
