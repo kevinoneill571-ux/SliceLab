@@ -20,7 +20,7 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p, SliceLabHostOptions hostOp
         for (int page : pageOfButton)
             if (page == SliceLabProcessor::kSeqPage) names.add ("Seq");
             else if (page != SliceLabProcessor::kPatternsPage)
-                names.add (page == 0 ? "Edit" : page == 1 ? "Tracks" : page == 2 ? "Sampler" : page == 3 ? "Bass"
+                names.add (page == 0 ? "Edit" : page == 1 ? "Tracks" : page == 3 ? "Bass"
                            : page == 4 ? "Drums" : page == 6 ? "Grid" : "Dig");
         std::erase (pageOfButton, SliceLabProcessor::kPatternsPage);
         viewSwitch.setItems (names);
@@ -136,12 +136,7 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p, SliceLabHostOptions hostOp
     exportButton.getProperties().set ("redToggle", true);   // red while recording stems
     addAndMakeVisible (exportButton);
     importButton.setTooltip ("Add samples from an SD card or USB drive: each becomes a program");
-    importButton.onClick = [this]
-    {
-        if (host.importSamples)
-            host.importSamples ([safe = juce::Component::SafePointer<SliceLabEditor> (this)] (const juce::Array<juce::File>& files)
-                                { if (safe != nullptr) safe->addImportedSamples (files); });
-    };
+    importButton.onClick = [this] { importSamples(); };
     addChildComponent (importButton);
     importButton.setVisible (host.importSamples != nullptr);
     projectButton.setTooltip ("New, open or save a project");
@@ -168,6 +163,13 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p, SliceLabHostOptions hostOp
     samplerScreen.audioSettingsName = host.audioSettingsName;
     samplerScreen.onThresholdChanged = [this] { samplerPanel.refresh(); };
     samplerPanel.onStatus = [this] (const juce::String& s, bool err) { setStatus (s, err); };
+    samplerPanel.onImport = [this] { importSamples(); };
+    samplerPanel.onLibrary = [this]
+    {
+        // the library lies over the waveform, on the Chop tab
+        openTab (Tab::chop);
+        showLibrary (true);
+    };
     samplerPanel.onKept = [this] (int idx)
     {
         setViewMode (0);
@@ -232,11 +234,13 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p, SliceLabHostOptions hostOp
     addChildComponent (library);
 
     // ---- bottom bar
-    chopTab.onClick    = [this] { showTab (Tab::chop); };
-    trimTab.onClick    = [this] { showTab (Tab::trim); };
-    padTab.onClick     = [this] { showTab (Tab::pad); };
-    processTab.onClick = [this] { showTab (Tab::process); };
-    for (auto* t : { &trimTab, &processTab, &chopTab, &padTab }) addAndMakeVisible (t);
+    sampleTab.onClick  = [this] { openSampleTab(); };
+    chopTab.onClick    = [this] { openTab (Tab::chop); };
+    trimTab.onClick    = [this] { openTab (Tab::trim); };
+    padTab.onClick     = [this] { openTab (Tab::pad); };
+    processTab.onClick = [this] { openTab (Tab::process); };
+    sampleTab.setTooltip ("Get a sample in: Import, the Library, or record one");
+    for (auto* t : { &sampleTab, &trimTab, &processTab, &chopTab, &padTab }) addAndMakeVisible (t);
 
     zoomOut.onClick = [this] { wave.zoomBy (2.0); };
     zoomIn.onClick  = [this] { wave.zoomBy (0.5); };
@@ -432,14 +436,6 @@ void SliceLabEditor::paint (juce::Graphics& g)
 
     g.setColour (theme::divider);
     g.drawHorizontalLine (panelArea.getY(), (float) panelArea.getX() + 10, (float) panelArea.getRight() - 10);
-
-    if (samplerMode())
-    {
-        g.setColour (theme::textDim);
-        g.setFont (theme::font (14.0f));
-        g.drawText ("Takes you keep are added to your library as new programs",
-                    barArea.reduced (16, 0), juce::Justification::centredLeft);
-    }
 
     // ZOOM - + group
     if (editMode())
@@ -638,14 +634,17 @@ void SliceLabEditor::resized()
         b.removeFromLeft (8);
         deleteTake.setBounds (b.removeFromLeft (juce::jmin (b.getWidth(), 120)));
     }
-    else if (editMode())
+    else if (editPage())
     {
-        for (auto* t : { &trimTab, &processTab, &chopTab, &padTab })
+        for (auto* t : { &sampleTab, &trimTab, &processTab, &chopTab, &padTab })
         {
             t->setBounds (b.removeFromLeft (76).withTrimmedTop (-6));
             b.removeFromLeft (4);
         }
         b.removeFromLeft (8);
+    }
+    if (editMode())
+    {
         if (crateDigger.isVisible())
         {
             crateDigger.setBounds (b.removeFromLeft (98));
@@ -745,11 +744,13 @@ void SliceLabEditor::setViewMode (int mode)
     proc.setTrackWorkMode (tr);  // and the Tracks page one for each track
     const bool full = fullPage();
     for (int b = 0; b < numPageButtons(); ++b)
-        if (pageOfButton[(size_t) b] == page()) viewSwitch.setSelected (b);
+        if (pageOfButton[(size_t) b] == (sm ? 0 : page())) viewSwitch.setSelected (b);   // the Sample tab is on Edit
 
-    for (juce::Component* c : { (juce::Component*) &wave, (juce::Component*) &tuneStrip, (juce::Component*) &chopTab,
-                                (juce::Component*) &trimTab, (juce::Component*) &padTab,
-                                (juce::Component*) &processTab, (juce::Component*) &zoomOut, (juce::Component*) &zoomIn,
+    for (juce::Component* c : { (juce::Component*) &sampleTab, (juce::Component*) &chopTab, (juce::Component*) &trimTab,
+                                (juce::Component*) &padTab, (juce::Component*) &processTab })
+        c->setVisible (ed || sm);
+    for (juce::Component* c : { (juce::Component*) &wave, (juce::Component*) &tuneStrip,
+                                (juce::Component*) &zoomOut, (juce::Component*) &zoomIn,
                                 (juce::Component*) &slicePlus, (juce::Component*) &sliceToTrack,
                                 (juce::Component*) &libraryButton, (juce::Component*) &crateDigger })
         c->setVisible (ed);
@@ -794,6 +795,7 @@ void SliceLabEditor::setViewMode (int mode)
             c->setVisible (false);
     }
     if (sm) samplerPanel.refresh();
+    refreshTabToggles();
 
     refreshPadSource();
     resized();
@@ -894,10 +896,7 @@ void SliceLabEditor::showTab (Tab t)
 {
     const bool wasTrim = currentTab == Tab::trim;
     currentTab = t;
-    chopTab.setToggleState (t == Tab::chop, juce::dontSendNotification);
-    trimTab.setToggleState (t == Tab::trim, juce::dontSendNotification);
-    padTab.setToggleState (t == Tab::pad, juce::dontSendNotification);
-    processTab.setToggleState (t == Tab::process, juce::dontSendNotification);
+    refreshTabToggles();
     chopPanel.setVisible (t == Tab::chop);
     trimPanel.setVisible (t == Tab::trim);
     slicePanel.setVisible (t == Tab::pad);
@@ -917,6 +916,52 @@ void SliceLabEditor::showTab (Tab t)
     {
         wave.zoomToFit();
     }
+}
+
+void SliceLabEditor::refreshTabToggles()
+{
+    const bool ed = editMode();
+    sampleTab.setToggleState (samplerMode(), juce::dontSendNotification);
+    chopTab.setToggleState (ed && currentTab == Tab::chop, juce::dontSendNotification);
+    trimTab.setToggleState (ed && currentTab == Tab::trim, juce::dontSendNotification);
+    padTab.setToggleState (ed && currentTab == Tab::pad, juce::dontSendNotification);
+    processTab.setToggleState (ed && currentTab == Tab::process, juce::dontSendNotification);
+}
+
+void SliceLabEditor::openTab (Tab t)
+{
+    if (! editMode()) setViewMode (0);
+    showTab (t);
+}
+
+void SliceLabEditor::openSampleTab()
+{
+    if (! samplerMode()) setViewMode (2);
+    refreshTabToggles();
+}
+
+void SliceLabEditor::importSamples()
+{
+    juce::Component::SafePointer<SliceLabEditor> safe (this);
+    if (host.importSamples)
+    {
+        host.importSamples ([safe] (const juce::Array<juce::File>& files) { if (safe != nullptr) safe->addImportedSamples (files); });
+        return;
+    }
+    auto start = lastFolder.isDirectory() ? lastFolder : juce::File::getSpecialLocation (juce::File::userMusicDirectory);
+    chooser = std::make_unique<juce::FileChooser> ("Import samples", start, proc.getAudioWildcard());
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
+                              | juce::FileBrowserComponent::canSelectMultipleItems,
+                          [safe] (const juce::FileChooser& fc)
+                          {
+                              if (safe == nullptr) return;
+                              juce::Array<juce::File> files;
+                              for (const auto& f : fc.getResults())
+                                  if (f.existsAsFile()) files.add (f);
+                              if (files.isEmpty()) return;
+                              safe->lastFolder = files.getFirst().getParentDirectory();
+                              safe->addImportedSamples (files);
+                          });
 }
 
 //==============================================================================
@@ -1079,6 +1124,7 @@ void SliceLabEditor::addImportedSamples (const juce::Array<juce::File>& files)
     setViewMode (0);
     library.addFiles (files);   // each becomes a program; it says what it added
     programChanged();
+    showTab (Tab::chop);        // ready to chop, as a kept take is
 }
 
 void SliceLabEditor::toggleToolbarRecord()

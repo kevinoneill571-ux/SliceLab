@@ -7,7 +7,8 @@ into up to 128 slices across 8 pad banks, and play the slices from MIDI: slice 1
 ## Using it in Live
 
 1. Rescan plugins (Settings > Plug-Ins > Rescan), then drag **SliceLab** onto a MIDI track.
-2. Drag a sample onto the plugin (from Splice, Finder or Live's browser, or a clip from a Live track), or click the **SAMPLE** box.
+2. A new SliceLab opens on the Edit page's **SAMPLE** tab: click **Import** (or **Library** for a program you already have),
+   drag a sample onto the plugin (from Splice, Finder or Live's browser, or a clip from a Live track), or click the **SAMPLE** box.
 3. On the **CHOP** tab, pick a mode. The sample re-chops as soon as you change a setting, as on the MPC:
    - **Manual**: click the waveform to add slice points.
    - **Threshold**: transient detection, with Sensitivity and Min length.
@@ -111,13 +112,18 @@ SliceLab also runs as its own app: **SliceLab** in Applications. Everything work
   are left as they are.
 - **Tempo** (next to Master, only in the app) sets the tempo for the sequencer, the Grid song and the bass.
   It's saved with your work. The Play buttons on the Drums, Sequencer and Grid pages run SliceLab's own transport.
-- The Sampler's **Input** lists your interface's inputs: stereo pairs (*In 1+2*, *In 3+4* ...), then each input
+- The Sample tab's **Input** lists your interface's inputs: stereo pairs (*In 1+2*, *In 3+4* ...), then each input
   on its own (*In 1* ... records mono), then *SliceLab output*. The list follows the interface you pick.
 - The first time, the app mutes its audio input to avoid feedback: untick **Mute audio input** in Audio/MIDI Settings
   to record. macOS also asks once for permission to use the inputs.
 
-## Sampler (recording)
-The **SAMPLER** page (top left) records audio into SliceLab, like the MPC's Sampler.
+## The SAMPLE tab: Import, Library, recording
+The Edit page's first tab, **SAMPLE**, is where a sample gets in. The other tabs (Chop, Trim, Pad, Process) then work on it.
+- **IMPORT** (first, at the left): pick one or more samples; each becomes a program in the library, and the
+  first opens on the **CHOP** tab.
+- **LIBRARY**: the programs you already have, over the waveform on the Chop tab.
+
+To the right, recording, like the MPC's Sampler (it was the Sampler page before):
 - **Input**: *Sidechain* records what Live sends to SliceLab's sidechain input: on SliceLab's device in Live's
   device view, use the **Sidechain** menu (it says *No Input* at first) to pick a track, or Ext. In for your audio interface.
   *SliceLab output* resamples what you play on the pads.
@@ -125,7 +131,7 @@ The **SAMPLER** page (top left) records audio into SliceLab, like the MPC's Samp
 - **ARM** waits for sound over the threshold, then records. **RECORD** starts straight away. **STOP** ends the take.
 - **Method**: *Sample*: drop slice marks with **ADD SLICE**. *Slice*: pads and keys drop slice marks too
   (they don't play while recording).
-- **KEEP AS NEW PROGRAM** adds the take to your library, chopped at your slice marks, and opens it on the Edit page.
+- **KEEP AS NEW PROGRAM** adds the take to your library, chopped at your slice marks, and opens it on the Chop tab.
   **DISCARD** throws it away.
 
 ### Pads
@@ -165,7 +171,7 @@ the first time you use it in that window. Open a sound, adjust the trim if neede
 detects transients, and opens the assigned pads on **Edit**.
 Use **Edit → Library** to revisit earlier sends. Saving the Live Set includes all the programs, and
 **Save library** lets you reopen them in another Set. Returning to **Dig** restores your search or
-crate. A fresh SliceLab instance still opens on **Edit**.
+crate. A fresh SliceLab instance still opens on **Edit** (its Sample tab).
 
 Dig searches three free archives: **Citizen DJ** (Library of Congress), **NASA** and
 **Wikimedia Commons**. It only shows sounds you can use in a released track: non-commercial,
@@ -582,10 +588,10 @@ codesign --force --deep -s - "$A/Standalone/SliceLab.app" && ditto "$A/Standalon
 - `Source/HybridDrums.*`: the Drums page's Hybrid machine (circuit models from the schematic; the hi-hat and cymbal samples are synthesised at start-up)
 - `Source/Sequencer.*`: patterns, lanes and steps, the song (rows of pattern blocks), recording, and the engine that plays them in time with Live
 - `Source/StemExport.*`: stem export (offline pattern and song render, recording from Live, WAV files); `ExportPanel.*`: its panel
-- `Source/HostOptions.h`: extras an app that shows SliceLab's editor can turn on (SliceBox's Import button, SD-card export, Rec on the Sampler page); all off in the plugin
+- `Source/HostOptions.h`: extras an app that shows SliceLab's editor can turn on (SliceBox's Import from a drive, SD-card export, Rec on the Sample tab); all off in the plugin
 - `Source/PluginMain.cpp`: the plugin's entry point (`createPluginFilter`), kept out of the libraries
 - `Source/PluginProcessor.*`: 32-voice slice sampler, MIDI-channel routing to tracks, undo, state save/load, `.slicetrack` files
-- `Source/WaveformView.*`, `PadGrid.*`, `Panels.*` (CHOP / TRIM / PAD / PROCESS tabs), `SamplerView.*` (Sampler page), `BassView.*` (Bass page), `DrumView.*` (Drums and Sequencer pages), `GridView.*` (Grid page), `PatternsView.*` (Patterns page), `TrackView.*` (tracks view waveform and panel), `TuneStrip.*` (key / tempo / pitch strip), `LibraryPanel.*` (sample library list), `Widgets.*` (MPC-style fields and buttons), `Theme.h`, `PluginEditor.*`: UI
+- `Source/WaveformView.*`, `PadGrid.*`, `Panels.*` (CHOP / TRIM / PAD / PROCESS tabs), `SamplerView.*` (the Edit page's Sample tab: Import, Library, recording), `BassView.*` (Bass page), `DrumView.*` (Drums and Sequencer pages), `GridView.*` (Grid page), `PatternsView.*` (Patterns page), `TrackView.*` (tracks view waveform and panel), `TuneStrip.*` (key / tempo / pitch strip), `LibraryPanel.*` (sample library list), `Widgets.*` (MPC-style fields and buttons), `Theme.h`, `PluginEditor.*`: UI
 
 ## Licence
 SliceLab is free software under the GNU Affero General Public License v3 (see [LICENSE](LICENSE)). It is built with [JUCE](https://juce.com), used here under JUCE's AGPLv3 option.

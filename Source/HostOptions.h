@@ -30,7 +30,7 @@ struct SliceLabHostOptions
         "Show in Finder" buttons go. */
     bool exportMainMix = false;
 
-    /** On the Sampler page, the toolbar's Rec records from the audio input, as the page's own
+    /** On the Edit page's Sample tab, the toolbar's Rec records from the audio input, as the page's own
         Record does; Rec again stops. (Elsewhere Rec records patterns, as always.) */
     bool recordSamplesFromToolbar = false;
 

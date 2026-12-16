@@ -3,7 +3,7 @@
 #include "PluginProcessor.h"
 #include "Widgets.h"
 
-/** The Sampler page's screen (like the MPC's Sampler): the take as it records, its slice marks,
+/** The Sample tab's screen (like the MPC's Sampler): the take as it records, its slice marks,
     the length counter and an input meter with the threshold (drag it on the meter). */
 class SamplerScreen : public juce::Component
 {
@@ -35,12 +35,14 @@ private:
     int holdTicks = 0, silentTicks = 0;
 };
 
-/** The Sampler page's controls: Input, Channels, Threshold, Max length and Method,
-    then Arm / Record / Stop / Add slice, and Discard / Keep for a finished take. */
+/** The Edit page's Sample tab: how a sample gets in. Import and Library first (at the left),
+    then recording: Input, Channels, Threshold, Max length and Method, then
+    Arm / Record / Stop / Add slice, and Discard / Keep for a finished take. */
 class SamplerPanel : public juce::Component
 {
 public:
     explicit SamplerPanel (SliceLabProcessor&);
+    void paint (juce::Graphics&) override;
     /** Where the app keeps its audio interface settings, for the hints ("Options > Audio/MIDI Settings"). */
     void setAudioSettingsName (const juce::String&);
     void resized() override;
@@ -51,6 +53,8 @@ public:
     std::function<void (const juce::String&, bool)> onStatus;
     /** A take was kept as a new program (index). */
     std::function<void (int)> onKept;
+    /** Import: add samples to the library as programs. Library: open the library. */
+    std::function<void()> onImport, onLibrary;
 
 private:
     juce::String audioSettingsName { "Options > Audio/MIDI Settings" };
@@ -60,8 +64,10 @@ private:
 
     SliceLabProcessor& proc;
     int inputsListed = -1;   // the interface's input count Input was last built for
+    int dividerX = 0;        // the line between Import and recording
     DataField input { "Input" }, channels { "Channels" }, threshold { "Threshold" }, maxLength { "Max length" },
               method { "Method" };
+    juce::TextButton importButton { "Import" }, libraryButton { "Library" };
     juce::TextButton arm { "Arm" }, record { "Record" }, stop { "Stop" }, addSlice { "Add slice" },
                      discard { "Discard" }, keep { "Keep as new program" };
 };

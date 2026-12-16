@@ -305,7 +305,6 @@ SamplerPanel::SamplerPanel (SliceLabProcessor& p) : proc (p)
         proc.armRecording();
         refresh();
     };
-    record.getProperties().set ("primary", true);
     record.setTooltip ("Start recording now");
     record.onClick = [this] { proc.startRecording(); refresh(); };
     stop.onClick = [this] { proc.stopRecording(); refresh(); };
@@ -325,6 +324,15 @@ SamplerPanel::SamplerPanel (SliceLabProcessor& p) : proc (p)
         if (onKept) onKept (idx);
     };
     for (auto* b : { &arm, &record, &stop, &addSlice, &discard, &keep }) addAndMakeVisible (b);
+
+    // the main way in: Import, then the library of programs you already have
+    importButton.getProperties().set ("primary", true);
+    importButton.setTooltip ("Import samples: each becomes a program, ready to chop");
+    importButton.onClick = [this] { if (onImport) onImport(); };
+    libraryButton.setTooltip ("Open a program you already have in the library");
+    libraryButton.onClick = [this] { if (onLibrary) onLibrary(); };
+    addAndMakeVisible (importButton);
+    addAndMakeVisible (libraryButton);
     refresh();
 }
 
@@ -384,9 +392,23 @@ void SamplerPanel::refresh()
     keep.setEnabled (st == RecState::done);
 }
 
+void SamplerPanel::paint (juce::Graphics& g)
+{
+    g.setColour (theme::divider);
+    g.drawVerticalLine (dividerX, 10.0f, (float) getHeight() - 10.0f);
+}
+
 void SamplerPanel::resized()
 {
     auto r = getLocalBounds().reduced (10, 6);
+
+    // Import first: a tall button at the left, Library under it, then a divider before recording
+    auto in = r.removeFromLeft (juce::jlimit (120, 190, r.getWidth() / 6));
+    importButton.setBounds (in.removeFromTop (in.getHeight() * 3 / 5).reduced (0, 4));
+    libraryButton.setBounds (in.reduced (0, 4));
+    dividerX = r.getX() + 12;
+    r.removeFromLeft (24);
+
     auto row1 = r.removeFromTop (r.getHeight() / 2).reduced (0, 2);
     auto row2 = r.reduced (0, 10);
 
@@ -397,14 +419,16 @@ void SamplerPanel::resized()
         row1.removeFromLeft (10);
     }
 
+    // the buttons share what's left of the row: four, a gap, Discard, then Keep a little wider
+    const int bw = juce::jlimit (70, 110, (row2.getWidth() - 8 * 5 - 16) * 2 / 13);
     for (auto* b : { &arm, &record, &stop, &addSlice })
     {
-        b->setBounds (row2.removeFromLeft (110));
+        b->setBounds (row2.removeFromLeft (bw));
         row2.removeFromLeft (8);
     }
-    keep.setBounds (row2.removeFromRight (190));
+    keep.setBounds (row2.removeFromRight (juce::jmin (190, bw * 5 / 3)));
     row2.removeFromRight (8);
-    discard.setBounds (row2.removeFromRight (110));
+    discard.setBounds (row2.removeFromRight (bw));
 }
 
 void SamplerPanel::setAudioSettingsName (const juce::String& name)

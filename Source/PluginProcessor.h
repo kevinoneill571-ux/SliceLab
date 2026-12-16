@@ -377,7 +377,7 @@ public:
     // remembered UI state
     slicelab::ChopSettings chopSettings;
     std::atomic<int> padBank { 0 };
-    std::atomic<int> viewMode { 0 };   // 0 = sample edit, 1 = tracks, 2 = sampler, 3 = bass, 4 = drums, 5 = sequencer, 6 = grid, 7 = patterns
+    std::atomic<int> viewMode { 2 };   // 0 = sample edit (Chop, Trim, Pad, Process), 1 = tracks, 2 = the Edit page's Sample tab (a fresh start opens here), 3 = bass, 4 = drums, 5 = sequencer, 6 = grid, 7 = patterns
     std::atomic<int> currentTrack { 0 };   // read by the audio thread: channel 1 plays the track on screen
     int selectedTrackPad = 0;
 

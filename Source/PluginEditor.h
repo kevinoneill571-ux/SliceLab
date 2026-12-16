@@ -80,6 +80,13 @@ private:
     juce::String loadDigSample (const juce::File&);
     void chopToPads();
     void showTab (Tab);
+    /** A tab of the Edit page from the bar: Sample is its own page (proc.viewMode 2); the others
+        are the Edit page proper (0), so they leave the Sample tab. */
+    void openTab (Tab);
+    void openSampleTab();
+    void refreshTabToggles();
+    /** Import: the host's (SliceBox: SD card or USB drive), else a file chooser. Each sample becomes a program. */
+    void importSamples();
     void setStatus (const juce::String&, bool isError = false);
     void refreshHistoryButtons();
     void refreshToolbarPlayback();
@@ -95,8 +102,13 @@ private:
     bool showingDig = false;
     int page() const noexcept { return showingDig ? kDigPage : proc.viewMode.load(); }
     bool tracksMode() const noexcept { return page() == 1; }
+    /** The Edit page's Sample tab (Import, Library and recording). It keeps the Sampler page's
+        number, 2, so saved sets and the panel's page.sampler still find it. */
     bool samplerMode() const noexcept { return page() == 2; }
+    /** The Edit page's Chop, Trim, Pad and Process tabs (the waveform). */
     bool editMode() const noexcept { return page() == 0; }
+    /** Anywhere on the Edit page, the Sample tab included. */
+    bool editPage() const noexcept { return editMode() || samplerMode(); }
     bool bassMode() const noexcept { return page() == SliceLabProcessor::kBassPage; }
     bool drumMode() const noexcept { return page() == SliceLabProcessor::kDrumPage; }
     bool seqMode() const noexcept { return page() == SliceLabProcessor::kSeqPage; }
@@ -124,13 +136,14 @@ private:
 
     // header
     /** The page (proc.viewMode) each button of viewSwitch shows, left to right. The page numbers
-        are saved with the set, so they keep their old values whatever order the buttons are in. */
+        are saved with the set, so they keep their old values whatever order the buttons are in.
+        The Sampler (2) has no button: it's the Edit page's Sample tab. */
    #if SLICELAB_WITH_DIG
-    SegmentedControl viewSwitch { { "Sampler", "Dig", "Edit", "Tracks", "Bass", "Drums", "Sequencer", "Patterns", "Grid" } };
-    static constexpr int allPageButtons[] = { 2, kDigPage, 0, 1, 3, 4, 5, 7, 6 };
+    SegmentedControl viewSwitch { { "Dig", "Edit", "Tracks", "Bass", "Drums", "Sequencer", "Patterns", "Grid" } };
+    static constexpr int allPageButtons[] = { kDigPage, 0, 1, 3, 4, 5, 7, 6 };
    #else
-    SegmentedControl viewSwitch { { "Sampler", "Edit", "Tracks", "Bass", "Drums", "Sequencer", "Patterns", "Grid" } };
-    static constexpr int allPageButtons[] = { 2, 0, 1, 3, 4, 5, 7, 6 };
+    SegmentedControl viewSwitch { { "Edit", "Tracks", "Bass", "Drums", "Sequencer", "Patterns", "Grid" } };
+    static constexpr int allPageButtons[] = { 0, 1, 3, 4, 5, 7, 6 };
    #endif
     /** As allPageButtons, less the Patterns page with the host's Seq page (seqPageWithPatterns). */
     std::vector<int> pageOfButton { std::begin (allPageButtons), std::end (allPageButtons) };
@@ -175,9 +188,9 @@ private:
     juce::TextButton importButton { "Import" };   // only when the host sets importSamples
     juce::TextButton projectButton { "Project" }; // only when the host sets projectMenu
     ExportPanel exportPanel { proc, host };
-    /** Adds samples as programs and opens the Edit page (Import's result). */
+    /** Adds samples as programs and opens the Edit page's Chop tab (Import's result). */
     void addImportedSamples (const juce::Array<juce::File>&);
-    /** On the Sampler page with recordSamplesFromToolbar: Rec starts and stops a take. */
+    /** On the Sample tab with recordSamplesFromToolbar: Rec starts and stops a take. */
     bool toolbarRecordsSamples() const noexcept;
     std::unique_ptr<juce::ParameterAttachment> masterAttachment;
 
@@ -207,7 +220,7 @@ private:
     uint32_t lastCrateCheck = 0;
 
     // bottom bar
-    ModeTab chopTab { "Chop" }, trimTab { "Trim" }, padTab { "Pad" }, processTab { "Process" };
+    ModeTab sampleTab { "Sample" }, chopTab { "Chop" }, trimTab { "Trim" }, padTab { "Pad" }, processTab { "Process" };
     juce::TextButton zoomOut { "-" }, zoomIn { "+" }, playButton { "Play" }, slicePlus { "Slice+" },
                      sliceToTrack { "Slice to new track" }, trimSample { "Trim sample" },
                      prevTrack { "Prev track" }, nextTrack { "Next track" }, resetPads { "Reset pads" }, deleteTake { "Delete take" };
