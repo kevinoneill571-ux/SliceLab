@@ -45,6 +45,8 @@ public:
     void setTouchLayout (bool on);
     /** The Drums page: saves the working pattern as a new pattern for the Grid (Shift+Rec). */
     void saveDrumPattern();
+    /** Shows a message in the status line, as SliceLab's own do (for a host's actions). */
+    void showStatus (const juce::String& message, bool isError = false) { setStatus (message, isError); }
     bool isTouchLayout() const noexcept { return touchLayout; }
 
     bool keyPressed (const juce::KeyPress&) override;
@@ -148,6 +150,7 @@ private:
     DataField tempo { "Tempo" };   // standalone app only: there's no Live to give the tempo
     juce::TextButton exportButton { "Export" };
     juce::TextButton importButton { "Import" };   // only when the host sets importSamples
+    juce::TextButton projectButton { "Project" }; // only when the host sets projectMenu
     ExportPanel exportPanel { proc, host };
     /** Adds samples as programs and opens the Edit page (Import's result). */
     void addImportedSamples (const juce::Array<juce::File>&);

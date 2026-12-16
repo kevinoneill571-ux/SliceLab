@@ -136,6 +136,10 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p, SliceLabHostOptions hostOp
     };
     addChildComponent (importButton);
     importButton.setVisible (host.importSamples != nullptr);
+    projectButton.setTooltip ("New, open or save a project");
+    projectButton.onClick = [this] { if (host.projectMenu) host.projectMenu (projectButton); };
+    addChildComponent (projectButton);
+    projectButton.setVisible (host.projectMenu != nullptr);
 
     // ---- screen
     addAndMakeVisible (wave);
@@ -483,6 +487,11 @@ void SliceLabEditor::resized()
         importButton.setBounds (h.removeFromRight (76).reduced (0, 7));
         h.removeFromRight (10);
     }
+    if (projectButton.isVisible())
+    {
+        projectButton.setBounds (h.removeFromRight (84).reduced (0, 7));
+        h.removeFromRight (10);
+    }
     if (gridMode() || patternsMode())
     {
         placeMaster();
@@ -636,6 +645,7 @@ void SliceLabEditor::setViewMode (int mode)
    #endif
     exportButton.setVisible (! showingDig);
     importButton.setVisible (host.importSamples != nullptr && ! showingDig);
+    projectButton.setVisible (host.projectMenu != nullptr && ! showingDig);
     master.setVisible (! showingDig);
     tempo.setVisible (! showingDig);
    #if SLICELAB_WITH_DIG
