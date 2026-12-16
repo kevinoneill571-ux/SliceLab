@@ -1,6 +1,7 @@
 #pragma once
 
 #include "BassView.h"   // ParamKnob, ParamToggle, ParamChoice
+#include "PatternSlots.h"
 
 /** Shared bits of the Drums and Sequencer pages. */
 namespace seq_ui
@@ -237,13 +238,29 @@ private:
 };
 
 /** The Sequencer page: every lane of the pattern - drum voices, chops of the program on screen
-    and pads of your tracks - on one grid. */
+    and pads of your tracks - on one grid. As a host's Seq page (showPatternSlots) it also has the
+    pattern slots along its top, in place of the Patterns page, and selects a lane when you touch
+    its name (touch it again for its menu): Pad steps then lets the pads program that lane. */
 class SequencerView : public juce::Component
 {
 public:
     explicit SequencerView (SliceLabProcessor&);
     std::function<void (const juce::String&, bool)> onStatus;
     void reportMovedPattern (int from, int to);
+
+    /** The Seq page: pattern slots on top, lanes selected by touch, and Pad steps. */
+    void showPatternSlots (bool show);
+    bool showsPatternSlots() const noexcept { return slots != nullptr; }
+    PatternSlots* getPatternSlots() noexcept { return slots.get(); }
+    /** The selected lane (Seq page), in the pattern on screen. */
+    int getSelectedLane() const noexcept { return selectedLane; }
+    void selectLane (int lane);
+    /** Step mode (Seq page): pads 1-16 program the selected lane's steps in the pad bank on show
+        (A: 1-16, B: 17-32, C: 33-48, D: 49-64); a pad past the pattern's end makes it longer. */
+    void setStepMode (bool on);
+    bool isStepMode() const noexcept { return proc.seqStepMode.load(); }
+    /** One pad in Step mode (as a pad press does). */
+    void stepPad (int pad);
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -275,6 +292,10 @@ private:
     juce::Component content;
     std::vector<std::unique_ptr<Row>> rows;
     juce::TextButton addLane { "+ Add lane" };
+    std::unique_ptr<PatternSlots> slots;
+    juce::TextButton padSteps { "Pad steps" };
+    int selectedLane = 0, lastBank = -1, laneSelectedIn = -1;   // the pattern the lane was selected in
+    juce::Rectangle<int> slotArea;
     SegmentedControl editMode { { "Steps", "Accent", "Prob", "Flam", "Repeat", "Rand" } };
     std::array<juce::TextButton, 4> pages;
     GrooveControls groove;

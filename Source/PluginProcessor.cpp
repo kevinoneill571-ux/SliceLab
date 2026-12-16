@@ -457,6 +457,19 @@ void SliceLabProcessor::handleMidi (const juce::MidiMessage& m)
         return;
     }
 
+    // Step mode on the Seq page: pads 1-16 (on any channel no track uses) program the selected lane
+    if (! routedToTake && seqStepMode.load (std::memory_order_relaxed) && m.isNoteOnOrOff()
+        && viewMode.load (std::memory_order_relaxed) == kSeqPage && ch >= 1 && ch <= 16)
+    {
+        bool trackChannel = false;
+        for (const auto& t : tracks) trackChannel = trackChannel || (ch != kScreenChannel && t->midiChannel == ch);
+        if (const int pad = note - getRootNote(); ! trackChannel && pad >= 0 && pad < 16)
+        {
+            if (m.isNoteOn()) seqStepPads.fetch_or (1u << pad);
+            return;
+        }
+    }
+
     // Bass: its own channel always plays it; on the Bass page, so does every channel no track uses
     // (pads play the notes of the pad bank selected there: note + 16 per bank)
     if (ch >= 1 && ch <= 16 && (m.isNoteOn() || m.isNoteOff() || m.isPitchWheel()))

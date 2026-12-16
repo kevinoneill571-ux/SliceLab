@@ -67,6 +67,8 @@ class SegmentedControl : public juce::Component,
 {
 public:
     explicit SegmentedControl (const juce::StringArray& items);
+    /** New buttons (the selection stays, within them). */
+    void setItems (const juce::StringArray& newItems);
 
     int getSelected() const noexcept { return selected; }
     void setSelected (int index, bool notify = false);

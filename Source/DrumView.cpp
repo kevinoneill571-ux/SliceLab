@@ -1566,8 +1566,15 @@ void DrumView::paint (juce::Graphics& g)
 //==============================================================================
 SequencerView::Row::Row (SequencerView& o, int l) : owner (o), lane (l), cells (o.proc), length ({})
 {
-    name.setTooltip ("Click to change the sound, clear the steps or remove the lane");
-    name.onClick = [this] { owner.showLaneMenu (lane); };
+    name.setTooltip (owner.showsPatternSlots() ? "Touch to select this lane (Pad steps programs it); touch again to change its sound, clear it or remove it"
+                                               : "Click to change the sound, clear the steps or remove the lane");
+    name.setColour (juce::TextButton::buttonOnColourId, theme::pale);
+    name.setColour (juce::TextButton::textColourOnId, theme::paleText);
+    name.onClick = [this]
+    {
+        if (owner.showsPatternSlots() && owner.selectedLane != lane) owner.selectLane (lane);
+        else owner.showLaneMenu (lane);
+    };
     styleSmall (mute, theme::orange);
     styleSmall (solo, theme::marker);
     mute.setTooltip ("Mute this lane");
@@ -1641,6 +1648,82 @@ SequencerView::SequencerView (SliceLabProcessor& p) : proc (p), groove (p)
         addAndMakeVisible (pages[(size_t) i]);
     }
     addAndMakeVisible (groove);
+    padSteps.setClickingTogglesState (true);
+    padSteps.setTooltip ("Pads program steps: pads 1-16 turn the selected lane's steps on and off, "
+                         "on the steps of the pad bank (A: 1-16, B: 17-32, C: 33-48, D: 49-64). "
+                         "Off: the pads play as usual.");
+    padSteps.setColour (juce::TextButton::buttonOnColourId, theme::marker);
+    padSteps.setColour (juce::TextButton::textColourOnId, theme::markerText);
+    padSteps.onClick = [this] { setStepMode (padSteps.getToggleState()); };
+    addChildComponent (padSteps);
+}
+
+void SequencerView::showPatternSlots (bool show)
+{
+    if (show == showsPatternSlots()) return;
+    if (show)
+    {
+        slots = std::make_unique<PatternSlots> (proc);
+        slots->onStatus = [this] (const juce::String& m, bool err) { if (onStatus) onStatus (m, err); };
+        addAndMakeVisible (*slots);
+    }
+    else
+    {
+        slots.reset();
+        setStepMode (false);
+    }
+    padSteps.setVisible (show);
+    rows.clear();   // their name buttons' tooltips and clicks depend on it
+    rebuildRows();
+    resized();
+    refresh();
+}
+
+void SequencerView::selectLane (int lane)
+{
+    const int n = (int) proc.getSequencer().pattern().lanes.size();
+    selectedLane = juce::jlimit (0, juce::jmax (0, n - 1), lane);
+    laneSelectedIn = proc.getSequencer().current.load();
+    for (int i = 0; i < (int) rows.size(); ++i)
+        rows[(size_t) i]->name.setToggleState (showsPatternSlots() && i == selectedLane, juce::dontSendNotification);
+    if (showsPatternSlots() && selectedLane < n && onStatus)
+        onStatus (seq_ui::laneName (proc, proc.getSequencer().pattern().lanes[(size_t) selectedLane])
+                      + (isStepMode() ? ": the pads program its steps" : " selected (Pad steps: the pads program it)"), false);
+}
+
+void SequencerView::setStepMode (bool on)
+{
+    proc.seqStepMode = on;
+    proc.takeSeqStepPads();
+    lastBank = -1;
+    padSteps.setToggleState (on, juce::dontSendNotification);
+    if (! showsPatternSlots() || onStatus == nullptr) return;
+    const auto& lanes = proc.getSequencer().pattern().lanes;
+    const auto name = selectedLane < (int) lanes.size() ? seq_ui::laneName (proc, lanes[(size_t) selectedLane]) : juce::String ("the selected lane");
+    onStatus (on ? "Pads program steps: pads 1-16 are " + name + "'s steps in this bank (A: 1-16, B: 17-32 ...)"
+                 : juce::String ("Pads play as usual"), false);
+}
+
+void SequencerView::stepPad (int pad)
+{
+    const int bank = proc.padBank.load();
+    if (bank >= 4 || pad < 0 || pad >= 16) return;   // the steps go up to 64: banks A-D
+    const int step = bank * 16 + pad;
+    const auto& pat = proc.getSequencer().pattern();
+    if (selectedLane >= (int) pat.lanes.size()) return;
+    const SliceLabProcessor::HistoryEdit history (proc);
+    // a step past the end makes the pattern longer, a page of 16 at a time
+    if (step >= pat.length)
+        proc.editSequencer ([step] (seq::Sequencer& s) { s.pattern().length = juce::jmax (s.pattern().length, (step / 16 + 1) * 16); });
+    if (shownPages != std::vector<int> { bank }) shownPages = { bank };
+    refresh();
+    if (selectedLane >= (int) rows.size()) return;
+    rows[(size_t) selectedLane]->cells.toggleStep (step);
+    // hear a drum voice when its step goes on
+    const auto& now = proc.getSequencer().pattern();
+    if (selectedLane < (int) now.lanes.size())
+        if (const auto& l = now.lanes[(size_t) selectedLane]; l.kind == seq::LaneKind::drum && l.steps[(size_t) step].on)
+            proc.drumUiHit (l.index);
 }
 
 void SequencerView::addSoundItems (juce::PopupMenu& m)
@@ -1790,6 +1873,20 @@ void SequencerView::refresh()
         row.cells.pages = shownPages;
         row.cells.repaint();
     }
+    if (showsPatternSlots())
+    {
+        // another pattern: its first sound (not Accent) is selected
+        if (const int current = proc.getSequencer().current.load(); current != laneSelectedIn)
+        {
+            laneSelectedIn = current;
+            const auto sound = std::find_if (pat.lanes.begin(), pat.lanes.end(), [] (const seq::Lane& l) { return l.isSound(); });
+            selectedLane = sound != pat.lanes.end() ? (int) (sound - pat.lanes.begin()) : 0;
+        }
+        if (selectedLane >= (int) pat.lanes.size()) selectedLane = juce::jmax (0, (int) pat.lanes.size() - 1);
+        for (int i = 0; i < (int) rows.size(); ++i)
+            rows[(size_t) i]->name.setToggleState (i == selectedLane, juce::dontSendNotification);
+        padSteps.setToggleState (isStepMode(), juce::dontSendNotification);
+    }
     if (relayout) layoutRows();
     addLane.setEnabled (pat.lanes.size() < (size_t) seq::kMaxLanes);
     refreshPages (pages, shownPages, pat.length, pat.stepSize);
@@ -1806,6 +1903,26 @@ void SequencerView::tick()
         refresh();
     }
     for (auto& r : rows) r->cells.tick();
+    if (slots != nullptr)
+    {
+        slots->tick();
+        padSteps.setToggleState (isStepMode(), juce::dontSendNotification);
+        if (isStepMode())
+        {
+            // the steps of the pad bank on show, and the pads pressed
+            const int bank = proc.padBank.load();
+            if (bank != lastBank && bank < 4 && bank * 16 < proc.getSequencer().pattern().length && shownPages != std::vector<int> { bank })
+            {
+                shownPages = { bank };
+                refresh();
+            }
+            lastBank = bank;
+            if (const uint32_t padsDown = proc.takeSeqStepPads())
+                for (int pad = 0; pad < 16; ++pad)
+                    if ((padsDown & (1u << pad)) != 0) stepPad (pad);
+        }
+        else lastBank = -1;
+    }
 }
 
 void SequencerView::resized()
@@ -1821,7 +1938,18 @@ void SequencerView::resized()
         layoutPages (pages, top.removeFromLeft (240).withSizeKeepingCentre (240, 30));
         refreshPages (pages, shownPages, proc.getSequencer().pattern().length, proc.getSequencer().pattern().stepSize);
         top.removeFromLeft (16);
+        if (padSteps.isVisible())
+        {
+            padSteps.setBounds (top.removeFromLeft (96).withSizeKeepingCentre (96, 30));
+            top.removeFromLeft (12);
+        }
         groove.setBounds (top);
+    }
+    if (slots != nullptr)
+    {
+        slotArea = r.removeFromTop (theme::largeText ? 50 : 42);
+        slots->setBounds (slotArea);
+        r.removeFromTop (8);
     }
     gridHeader = r.removeFromTop (22);
     auto addRow = r.removeFromBottom (36);

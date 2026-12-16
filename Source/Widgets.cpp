@@ -245,6 +245,13 @@ void DataField::showMenu()
 //==============================================================================
 SegmentedControl::SegmentedControl (const juce::StringArray& i) : items (i) {}
 
+void SegmentedControl::setItems (const juce::StringArray& newItems)
+{
+    items = newItems;
+    selected = juce::jlimit (0, juce::jmax (0, items.size() - 1), selected);
+    repaint();
+}
+
 void SegmentedControl::setSelected (int index, bool notify)
 {
     index = juce::jlimit (0, items.size() - 1, index);

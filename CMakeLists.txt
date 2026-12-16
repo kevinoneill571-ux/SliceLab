@@ -144,7 +144,8 @@ add_library(SliceLabUI STATIC
     Source/DrumView.cpp
     Source/ExportPanel.cpp
     Source/GridView.cpp
-    Source/PatternsView.cpp)
+    Source/PatternsView.cpp
+    Source/PatternSlots.cpp)
 add_library(SliceLab::UI ALIAS SliceLabUI)
 slicelab_use_juce_headers(SliceLabUI ${SLICELAB_JUCE_MODULES})
 target_link_libraries(SliceLabUI

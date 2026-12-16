@@ -394,6 +394,11 @@ public:
     std::atomic<bool> drumStepMode { false };
     /** The pads (bit 0 = pad 1) pressed in Step mode since the last call; the Drums page reads them. */
     uint32_t takeDrumStepPads() noexcept { return drumStepPads.exchange (0); }
+    /** The Seq page's Step mode (a host's Seq page, SliceLabHostOptions::seqPageWithPatterns): there,
+        pads 1-16 program the selected lane's steps in the pad bank on show instead of playing. */
+    std::atomic<bool> seqStepMode { false };
+    /** The pads (bit 0 = pad 1) pressed in the Seq page's Step mode since the last call. */
+    uint32_t takeSeqStepPads() noexcept { return seqStepPads.exchange (0); }
 
     /** The Drums page's Rec: records the pads into the working pattern as it loops (an overdub, from a
         stop after a count-in), until stopDrumRecording, Stop or leaving the page. One Undo takes back
@@ -646,6 +651,7 @@ private:
     juce::NormalisableRange<float> cutoffRange;   // the drum filter cutoff knob's range
     std::atomic<uint32_t> drumUiHits { 0 };
     std::atomic<uint32_t> drumStepPads { 0 };
+    std::atomic<uint32_t> seqStepPads { 0 };
     struct OverdubHit { int voice = 0, step = 0; bool accent = false; };
     juce::AbstractFifo overdubFifo { 256 };
     std::array<OverdubHit, 256> overdubHits;

@@ -41,6 +41,12 @@ struct SliceLabHostOptions
         theme::skins() and theme::reskin()). */
     bool showSkinPicker = true;
 
+    /** On: one Seq page in place of the Sequencer and Patterns pages. A strip of the 16 pattern
+        slots runs along its top (tap one to show it; hold one, or right-click it, to copy, quantize
+        or delete it), the pattern's lanes fill the rest, and a lane's name selects it: Pad steps
+        then lets the pads program that lane's steps. */
+    bool seqPageWithPatterns = false;
+
     /** Where the app's own audio interface settings are, as the Sampler page names them. */
     juce::String audioSettingsName = "Options > Audio/MIDI Settings";
 };

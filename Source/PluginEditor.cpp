@@ -12,7 +12,20 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p, SliceLabHostOptions hostOp
     setLookAndFeel (&lnf);
 
     // ---- header
-    viewSwitch.onChange = [this] (int b) { setViewMode (pageOfButton[juce::jlimit (0, numPageButtons - 1, b)]); };
+    viewSwitch.onChange = [this] (int b) { setViewMode (pageOfButton[(size_t) juce::jlimit (0, numPageButtons() - 1, b)]); };
+    if (host.seqPageWithPatterns)
+    {
+        // one Seq page: the Sequencer with the pattern slots, and no Patterns page
+        juce::StringArray names;
+        for (int page : pageOfButton)
+            if (page == SliceLabProcessor::kSeqPage) names.add ("Seq");
+            else if (page != SliceLabProcessor::kPatternsPage)
+                names.add (page == 0 ? "Edit" : page == 1 ? "Tracks" : page == 2 ? "Sampler" : page == 3 ? "Bass"
+                           : page == 4 ? "Drums" : page == 6 ? "Grid" : "Dig");
+        std::erase (pageOfButton, SliceLabProcessor::kPatternsPage);
+        viewSwitch.setItems (names);
+        seqView.showPatternSlots (true);
+    }
     addAndMakeVisible (viewSwitch);
    #if SLICELAB_WITH_DIG
     addChildComponent (digPage);
@@ -616,6 +629,7 @@ void SliceLabEditor::setViewMode (int mode)
     if (showingDig && mode != kDigPage) digPage.pausePreview();
     showingDig = mode == kDigPage;
    #endif
+    if (host.seqPageWithPatterns && mode == SliceLabProcessor::kPatternsPage) mode = SliceLabProcessor::kSeqPage;   // the Seq page has them
     if (! showingDig) proc.viewMode = juce::jlimit (0, (int) SliceLabProcessor::kLastPage, mode);
    #if SLICELAB_WITH_DIG
     digPage.setVisible (showingDig);
@@ -637,8 +651,8 @@ void SliceLabEditor::setViewMode (int mode)
     }
     proc.setDrumWorkMode (dm);   // the Drums page edits and plays its working pattern
     const bool full = fullPage();
-    for (int b = 0; b < numPageButtons; ++b)
-        if (pageOfButton[b] == page()) viewSwitch.setSelected (b);
+    for (int b = 0; b < numPageButtons(); ++b)
+        if (pageOfButton[(size_t) b] == page()) viewSwitch.setSelected (b);
 
     for (juce::Component* c : { (juce::Component*) &wave, (juce::Component*) &tuneStrip, (juce::Component*) &chopTab,
                                 (juce::Component*) &trimTab, (juce::Component*) &padTab,

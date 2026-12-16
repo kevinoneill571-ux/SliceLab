@@ -123,12 +123,14 @@ private:
         are saved with the set, so they keep their old values whatever order the buttons are in. */
    #if SLICELAB_WITH_DIG
     SegmentedControl viewSwitch { { "Sampler", "Dig", "Edit", "Tracks", "Bass", "Drums", "Sequencer", "Patterns", "Grid" } };
-    static constexpr int pageOfButton[] = { 2, kDigPage, 0, 1, 3, 4, 5, 7, 6 };
+    static constexpr int allPageButtons[] = { 2, kDigPage, 0, 1, 3, 4, 5, 7, 6 };
    #else
     SegmentedControl viewSwitch { { "Sampler", "Edit", "Tracks", "Bass", "Drums", "Sequencer", "Patterns", "Grid" } };
-    static constexpr int pageOfButton[] = { 2, 0, 1, 3, 4, 5, 7, 6 };
+    static constexpr int allPageButtons[] = { 2, 0, 1, 3, 4, 5, 7, 6 };
    #endif
-    static constexpr int numPageButtons = (int) std::size (pageOfButton);
+    /** As allPageButtons, less the Patterns page with the host's Seq page (seqPageWithPatterns). */
+    std::vector<int> pageOfButton { std::begin (allPageButtons), std::end (allPageButtons) };
+    int numPageButtons() const noexcept { return (int) pageOfButton.size(); }
     SampleBox sampleBox;
     juce::TextButton prevArrow { juce::String::fromUTF8 ("\xe2\x97\x80") }, nextArrow { juce::String::fromUTF8 ("\xe2\x96\xb6") };
     juce::Label statusLabel;
