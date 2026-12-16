@@ -46,10 +46,10 @@ void ParamKnob::paint (juce::Graphics& g)
     {
         g.setColour (theme::textDim);
         g.setFont (theme::font (13.0f, true));
-        g.drawText (label.toUpperCase(), r.removeFromTop (16), juce::Justification::centred);
+        g.drawFittedText (label.toUpperCase(), r.removeFromTop (16), juce::Justification::centred, 1, 0.7f);
         g.setColour (on ? theme::text : theme::textDim);
         g.setFont (theme::font (15.0f));
-        g.drawText (text, r.removeFromBottom (18), juce::Justification::centred);
+        g.drawFittedText (text, r.removeFromBottom (18), juce::Justification::centred, 1, 0.7f);
 
         const auto area = r.toFloat().reduced (2.0f);
         const float size = juce::jmin (area.getWidth(), area.getHeight(), 78.0f);

@@ -1348,6 +1348,9 @@ void DrumView::resized()
         midiMap.setBounds (machine.getX() - 8 - 188, r.getY() + 4, 188, 20);
         const int n = (int) cols.size();
         const int w = inner.getWidth() / n;
+        int maxKnobs = 0;
+        for (auto& col : cols) maxKnobs = juce::jmax (maxKnobs, (int) col->knobs.size(), (int) col->hKnobs.size());
+        constexpr int knobTextH = 34, minKnobDial = 40;     // a ParamKnob's label and value rows; the smallest dial we want
         for (int c = 0; c < n; ++c)
         {
             auto& col = *cols[(size_t) c];
@@ -1366,10 +1369,21 @@ void DrumView::resized()
             auto altArea = a.removeFromBottom (22);
             if (col.alt != nullptr) col.alt->setBounds (altArea);
             a.removeFromBottom (4);
-            const int kh = juce::jmin (a.getHeight() / 4, 96);
-            auto ka = a;
-            for (auto& k : col.knobs) k->setBounds (a.removeFromTop (kh));
-            for (auto& k : col.hKnobs) k->setBounds (ka.removeFromTop (kh));
+            // the knobs in a column, on rows that line up across the voices. Where the column is
+            // too short for that (the touch layout), two to a row, so each knob keeps a usable size.
+            const int slots = juce::jmax (4, maxKnobs);
+            const int perRow = a.getHeight() / slots - knobTextH < minKnobDial && a.getWidth() >= 2 * minKnobDial ? 2 : 1;
+            const int rows = (slots + perRow - 1) / perRow;
+            const int kh = juce::jmin (a.getHeight() / rows, 96);
+            const int kw = a.getWidth() / perRow;
+            auto place = [&] (std::vector<std::unique_ptr<ParamKnob>>& knobs)
+            {
+                for (size_t i = 0; i < knobs.size(); ++i)
+                    knobs[i]->setBounds (a.getX() + (int) (i % (size_t) perRow) * kw,
+                                         a.getY() + (int) (i / (size_t) perRow) * kh, kw, kh);
+            };
+            place (col.knobs);
+            place (col.hKnobs);
         }
     }
 }
