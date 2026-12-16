@@ -2679,9 +2679,18 @@ void SliceLabProcessor::addTrack (std::unique_ptr<Track> t)
 int SliceLabProcessor::sliceToNewTrack (juce::String& error)
 {
     const HistoryEdit history (*this);
-    if (! data.hasAudio()) { error = "Load and chop a sample first"; return -1; }
-    if (data.slices.empty()) { error = "Chop the sample first"; return -1; }
     if ((int) tracks.size() >= kMaxTracks) { error = "You can have up to 16 tracks, one per MIDI channel"; return -1; }
+    auto t = trackOfProgramOnScreen (error);
+    if (t == nullptr) return -1;
+    t->midiChannel = nextFreeChannel();
+    addTrack (std::move (t));
+    return currentTrack;
+}
+
+std::unique_ptr<Track> SliceLabProcessor::trackOfProgramOnScreen (juce::String& error) const
+{
+    if (! data.hasAudio()) { error = "Load and chop a sample first"; return nullptr; }
+    if (data.slices.empty()) { error = "Chop the sample first"; return nullptr; }
 
     auto t = std::make_unique<Track>();
     t->sample = data;                                   // the track keeps its own copy of the audio
@@ -2701,11 +2710,9 @@ int SliceLabProcessor::sliceToNewTrack (juce::String& error)
     }
     t->name = juce::File::createFileWithoutCheckingPath ("/" + data.name).getFileNameWithoutExtension();
     if (t->name.isEmpty()) t->name = "Track";
-    t->midiChannel = nextFreeChannel();
     t->padsCut = (Track::PadsCut) juce::jlimit (0, 2, chopSettings.padsCut);   // plays as it did on the Edit page
     t->assignChopsInOrder();
-    addTrack (std::move (t));
-    return currentTrack;
+    return t;
 }
 
 void SliceLabProcessor::deleteTrack (int index)
@@ -2908,6 +2915,193 @@ int SliceLabProcessor::loadTrackFromFile (const juce::File& file, juce::String& 
     t->midiChannel = nextFreeChannel();
     addTrack (std::move (t));
     return currentTrack;
+}
+
+//==============================================================================
+// Pull from project
+//==============================================================================
+namespace
+{
+    // pullSource's numbers for the pages' working patterns (slots are 0..15)
+    constexpr int kPullDrumWork = 100, kPullDrumWorkOther = 101, kPullBassWork = 102, kPullTrackWork = 103,
+                  kPullTrackParked = 200;
+
+    /** Same audio, chops and pads: a pulled track that sounds like one already here. */
+    bool sameSound (const Track& a, const Track& b)
+    {
+        const auto& x = a.sample;
+        const auto& y = b.sample;
+        if (x.numSamples() != y.numSamples() || x.audio.getNumChannels() != y.audio.getNumChannels()
+            || ! juce::exactlyEqual (x.sampleRate, y.sampleRate) || x.slices.size() != y.slices.size() || a.padChop != b.padChop)
+            return false;
+        for (int ch = 0; ch < x.audio.getNumChannels(); ++ch)
+            if (std::memcmp (x.audio.getReadPointer (ch), y.audio.getReadPointer (ch), sizeof (float) * (size_t) x.numSamples()) != 0)
+                return false;
+        for (size_t i = 0; i < x.slices.size(); ++i)
+            if (x.slices[i].start != y.slices[i].start || x.slices[i].end != y.slices[i].end) return false;
+        for (size_t i = 0; i < a.pads.size() && i < b.pads.size(); ++i)
+            if (a.padChop[i] >= 0 && ! sliceToTree (a.pads[i]).isEquivalentTo (sliceToTree (b.pads[i]))) return false;
+        return true;
+    }
+}
+
+const seq::Pattern* SliceLabProcessor::pullSource (int pattern, juce::String* name, int* machine) const
+{
+    const auto& sq = sequencer;
+    const seq::Pattern* p = nullptr;
+    juce::String n;
+    int m = -1;
+    if (pattern >= 0 && pattern < sq.patternCount()) { p = &sq.patterns[(size_t) pattern]; n = "Pattern " + juce::String (pattern + 1); }
+    else if (pattern == kPullDrumWork)      { p = &sq.drumWork;      n = "Drums page"; m = sq.drumWorkMachine.load(); }
+    else if (pattern == kPullDrumWorkOther) { p = &sq.drumWorkOther; n = "Drums page"; m = 1 - sq.drumWorkMachine.load(); }
+    else if (pattern == kPullBassWork)      { p = &sq.bassWork;      n = "Bass page"; }
+    else if (pattern == kPullTrackWork)     { p = &sq.trackWork;     n = "Tracks page"; }
+    else if (const int i = pattern - kPullTrackParked; i >= 0 && i < (int) sq.trackWorkParked.size())
+    {
+        p = &sq.trackWorkParked[(size_t) i].pattern;
+        n = "Tracks page";
+    }
+    if (p == nullptr) return nullptr;
+    if (name != nullptr) *name = n;
+    if (machine != nullptr) *machine = m >= 0 ? m : seq::drumMachineOf (*p);
+    return p;
+}
+
+std::vector<SliceLabProcessor::PullablePart> SliceLabProcessor::pullableParts() const
+{
+    std::vector<int> sources;
+    for (int i = 0; i < sequencer.patternCount(); ++i) sources.push_back (i);
+    for (int w : { kPullDrumWork, kPullDrumWorkOther, kPullBassWork, kPullTrackWork }) sources.push_back (w);
+    for (int i = 0; i < (int) sequencer.trackWorkParked.size(); ++i) sources.push_back (kPullTrackParked + i);
+
+    const auto programName = currentProgram >= 0 && currentProgram < (int) library.size()
+                                 ? library[(size_t) currentProgram]->name : juce::String();
+    std::vector<PullablePart> parts;
+    for (const int source : sources)
+    {
+        juce::String from;
+        int machine = 0;
+        const auto* p = pullSource (source, &from, &machine);
+        if (p == nullptr) continue;
+        for (const auto& part : seq::partsOf (*p))
+        {
+            PullablePart pp;
+            pp.pattern = source;
+            pp.kind = part.kind;
+            pp.from = from;
+            pp.hits = part.hits;
+            const double beats = part.steps * seq::stepBeats (p->stepSize);
+            pp.bars = juce::jmax (1, (int) std::ceil (beats / seq::kBeatsPerBar - 1.0e-9));
+            switch (part.kind)
+            {
+                case seq::RowKind::drums:
+                    pp.machine = machine;
+                    pp.instrument = machine == 1 ? "Drums (Hybrid)" : "Drums (Analog)";
+                    break;
+                case seq::RowKind::bass:
+                    pp.instrument = "Bass";
+                    break;
+                case seq::RowKind::chops:
+                    if (! data.hasAudio() || data.slices.empty()) continue;   // nothing to play them with
+                    pp.instrument = "Chops: " + (programName.isNotEmpty() ? programName : juce::String ("Program"));
+                    break;
+                case seq::RowKind::track:
+                {
+                    const int t = trackIndexForUid (part.trackUid);
+                    if (t < 0) continue;
+                    pp.trackUid = part.trackUid;
+                    const auto& name = tracks[(size_t) t]->name;
+                    pp.instrument = "Track: " + (name.isNotEmpty() ? name : "Track " + juce::String (t + 1));
+                    break;
+                }
+            }
+            parts.push_back (pp);
+        }
+    }
+    return parts;
+}
+
+int SliceLabProcessor::pullPart (const SliceLabProcessor& source, const PullablePart& part, juce::String& error)
+{
+    int machine = 0;
+    const auto* from = source.pullSource (part.pattern, nullptr, &machine);
+    if (from == nullptr) { error = "That pattern isn't there any more"; return -1; }
+
+    // just this instrument's lanes
+    seq::Pattern p = *from;
+    const seq::Instrument wanted { part.kind, part.kind == seq::RowKind::track ? part.trackUid : 0 };
+    std::erase_if (p.lanes, [wanted] (const seq::Lane& l) { return seq::instrumentOf (l.kind, l.trackUid) != wanted; });
+    p.drumDraft = false;
+    if (part.kind == seq::RowKind::drums)
+    {
+        if (! p.drumKit) p.drumKit = source.drums.captureKit (machine);   // the knobs it played with there
+    }
+    else
+    {
+        p.cutoff.fill (-1);
+        p.drumKit.reset();
+    }
+    if (seq::partsOf (p).empty()) { error = "That part has no steps"; return -1; }
+
+    const int slot = sequencer.emptyPatternSlot();
+    if (slot < 0) { error = "All 16 patterns are in use: delete one on the Seq page first"; return -1; }
+
+    // a track or chops part brings the sound it plays
+    std::unique_ptr<Track> sound;
+    if (part.kind == seq::RowKind::track)
+    {
+        const int t = source.trackIndexForUid (part.trackUid);
+        if (t < 0) { error = "That track isn't there any more"; return -1; }
+        sound = std::make_unique<Track> (*source.tracks[(size_t) t]);
+        sound->sample.historyAudio = juce::var{};
+    }
+    else if (part.kind == seq::RowKind::chops)
+    {
+        sound = source.trackOfProgramOnScreen (error);
+        if (sound == nullptr) return -1;
+    }
+
+    const HistoryEdit history (*this);
+    int uid = 0;
+    if (sound != nullptr)
+    {
+        for (const auto& t : tracks)
+            if (sameSound (*t, *sound)) { uid = t->uid; break; }
+        if (uid == 0)
+        {
+            if ((int) tracks.size() >= kMaxTracks) { error = "You can have up to 16 tracks, one per MIDI channel"; return -1; }
+            sound->midiChannel = nextFreeChannel();
+            const int shown = currentTrack.load(), pad = selectedTrackPad;
+            addTrack (std::move (sound));
+            uid = tracks.back()->uid;
+            if (tracks.size() > 1) { currentTrack = shown; selectedTrackPad = pad; }   // the Tracks page stays as it was
+        }
+        for (auto& l : p.lanes)   // chops become the new track's pads: chop n is pad n
+        {
+            l.kind = seq::LaneKind::trackPad;
+            l.trackUid = uid;
+        }
+    }
+
+    const auto rowKind = uid != 0 ? seq::RowKind::track : part.kind;
+    editSequencer ([&p, slot] (seq::Sequencer& s) { s.patterns[(size_t) slot] = std::move (p); }, false);
+    // the row is there now: the block goes after the last one on it
+    editSequencer ([slot, rowKind, uid] (seq::Sequencer& s)
+    {
+        const auto& pat = s.patterns[(size_t) slot];
+        for (auto& row : s.song.rows)
+        {
+            const bool mine = rowKind == seq::RowKind::drums ? row.kind == seq::RowKind::drums && row.machine == seq::drumMachineOf (pat)
+                                                             : row.sameAs (rowKind, uid);
+            if (! mine) continue;
+            int start = 0;
+            for (const auto& b : row.blocks) start = juce::jmax (start, b.end());
+            const int bars = seq::patternBars (pat);
+            if (start + bars <= seq::kMaxSongBars) row.blocks.push_back ({ slot, start, bars });
+            break;
+        }
+    }, false);
+    return slot;
 }
 
 //==============================================================================

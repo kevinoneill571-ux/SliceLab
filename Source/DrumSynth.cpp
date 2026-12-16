@@ -454,10 +454,10 @@ DrumSynth::VoiceSettings DrumSynth::voiceSettings (int v, bool hybrid) const noe
     return settings;
 }
 
-DrumSynth::Kit DrumSynth::captureKit() const noexcept
+DrumSynth::Kit DrumSynth::captureKit (int machine) const noexcept
 {
     Kit kit;
-    kit.hybrid = isHybrid();
+    kit.hybrid = machine < 0 ? isHybrid() : machine == 1;
     kit.accent = param (p.accent, kit.accent);
     for (int v = 0; v < numVoices; ++v)
         kit.voices[(size_t) v] = voiceSettings (v, kit.hybrid);

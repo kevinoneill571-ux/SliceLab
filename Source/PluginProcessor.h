@@ -178,6 +178,32 @@ public:
     /** Copies the current sample and its chops into a new track on the next free MIDI channel.
         Returns the new track's index, or -1 (with `error` set). */
     int sliceToNewTrack (juce::String& error);
+
+    //==============================================================================
+    // Pull from project: one instrument's part of a pattern from another set, with what it needs
+    // to sound the same. Load the other set into a second processor (setStateInformation), list
+    // its parts there, and pull one into this one.
+
+    struct PullablePart
+    {
+        int pattern = 0;          // a slot, or one of the pages' working patterns (pullPatternName names it)
+        seq::RowKind kind = seq::RowKind::drums;
+        int trackUid = 0;         // a track part: the source's track
+        int machine = 0;          // a drums part: 0 Analog, 1 Hybrid
+        juce::String from;        // "Pattern 3", "Drums page" ...
+        juce::String instrument;  // "Drums (Analog)", "Bass", "Chops: Break", "Track: Keys"
+        int bars = 1, hits = 0;
+    };
+    /** Every part of every pattern here that has steps: the 16 slots, then the Drums, Bass and
+        Tracks pages' working patterns (what was on those pages, saved or not). */
+    std::vector<PullablePart> pullableParts() const;
+    /** Copies `part` of `source`'s pattern into the first empty pattern slot here and places it at
+        the end of its Grid row. A drums part brings its kit (the knobs it was made with). A track
+        part brings its track (audio, chops, pads), unless a track here already has the same sound;
+        a chops part, which plays the program on screen, comes as a track of that program, so it
+        sounds as it did there. A bass part plays this set's bass sound. One step of Undo. Returns
+        the pattern slot, or -1 with `error` (no empty slot, 16 tracks already ...). */
+    int pullPart (const SliceLabProcessor& source, const PullablePart& part, juce::String& error);
     void deleteTrack (int index);
     void renameTrack (int index, const juce::String& name);
     void setTrackChannel (int index, int channel);
@@ -227,6 +253,9 @@ public:
     void resetTrackPads (int track);
     void setTrackPadParams (int track, int pad, const std::function<void (slicelab::Slice&)>& fn);
     int  nextFreeChannel() const;
+    /** A new track of the program on screen, as Slice to New Track makes it (nullptr with `error`). */
+    std::unique_ptr<slicelab::Track> trackOfProgramOnScreen (juce::String& error) const;
+    const seq::Pattern* pullSource (int pattern, juce::String* name = nullptr, int* machine = nullptr) const;
 
     bool saveTrackToFile (int index, const juce::File& file, juce::String& error);
     int  loadTrackFromFile (const juce::File& file, juce::String& error);

@@ -45,7 +45,8 @@ public:
         static Kit fromTree (const juce::ValueTree&);
     };
 
-    Kit captureKit() const noexcept;
+    /** The knobs as they are now: of the machine selected (-1), or of `machine` (0 Analog, 1 Hybrid). */
+    Kit captureKit (int machine = -1) const noexcept;
     static void addParameters (juce::AudioProcessorValueTreeState::ParameterLayout&);
     void attach (juce::AudioProcessorValueTreeState&);
 
