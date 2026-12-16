@@ -517,6 +517,29 @@ public:
     /** "Kick", "Bass", the track's or program's name ... (message thread). */
     juce::String getStemName (int stem) const;
 
+    /** For a host that works on each instrument's sound before the mix (SliceBox's effects). With
+        no hook, or one that isn't active, SliceLab mixes as always and does no extra work. */
+    struct ChannelHook
+    {
+        enum class Kind { chops, track, bass, drums, hybridDrums };
+        /** Chops: the Edit page's program. A track's `trackUid` is its Track::uid. */
+        struct Channel { Kind kind = Kind::chops; int trackUid = 0; };
+
+        virtual ~ChannelHook() = default;
+        /** Audio thread, once a block, before the others. */
+        virtual bool isActive() noexcept = 0;
+        /** Audio thread: changes the channel's sound in place (stereo, before Master), or returns
+            false to leave it alone. The result is what's mixed (and what a stem export records). */
+        virtual bool process (const Channel&, float* left, float* right, int numSamples) noexcept = 0;
+        /** Message thread: the host's own settings, saved with the project (not undo history), and
+            read back after a project has loaded (a project without them: none). */
+        virtual void writeState (juce::ValueTree& root) = 0;
+        virtual void readState (const juce::ValueTree& root) = 0;
+    };
+    /** Plugs a hook in (nullptr: none) for blocks of up to `maxBlock` samples. Message thread,
+        with the audio running or not. The hook must outlive its use: unplug it first. */
+    void setChannelHook (ChannelHook*, int maxBlock);
+
     /** Turns the tap on (allocating room for blocks of up to `maxBlock`) or off (message thread). */
     void setStemTap (bool on, int maxBlock = 0);
     bool isStemTapOn() const noexcept { return stemTapOn.load(); }
@@ -719,6 +742,11 @@ private:
     int64_t sampleClock = 0;
     std::atomic<bool> stemTapOn { false };
     juce::AudioBuffer<float> stemBuf;
+    std::atomic<ChannelHook*> channelHook { nullptr };
+    juce::AudioBuffer<float> hookDry;          // a channel's sound before the hook (2 channels)
+    /** Room in stemBuf (and hookDry) for blocks of up to `maxBlock`, swapped in under dataLock. */
+    void ensureStemBuffer (int maxBlock);
+    void runChannelHook (ChannelHook&, juce::AudioBuffer<float>& out, int numSamples, bool monoOut);
     std::atomic<StemCapture*> capture { nullptr };
     std::atomic<double> lastHostBpm { 120.0 };
     /** Live: main input (off) and a stereo sidechain. The standalone app: one input bus, as many

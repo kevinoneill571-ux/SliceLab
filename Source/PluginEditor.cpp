@@ -143,6 +143,10 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p, SliceLabHostOptions hostOp
     projectButton.onClick = [this] { if (host.projectMenu) host.projectMenu (projectButton); };
     addChildComponent (projectButton);
     projectButton.setVisible (host.projectMenu != nullptr);
+    effectsButton.setTooltip ("Effects on each instrument's sound");
+    effectsButton.onClick = [this] { if (host.showEffects) host.showEffects(); };
+    addChildComponent (effectsButton);
+    effectsButton.setVisible (host.showEffects != nullptr);
 
     // ---- screen
     addAndMakeVisible (wave);
@@ -578,6 +582,11 @@ void SliceLabEditor::resized()
         projectButton.setBounds (h.removeFromRight (84).reduced (0, 7));
         h.removeFromRight (10);
     }
+    if (effectsButton.isVisible())
+    {
+        effectsButton.setBounds (h.removeFromRight (56).reduced (0, 7));
+        h.removeFromRight (10);
+    }
     if (gridMode() || patternsMode())
     {
         placeMaster();
@@ -730,6 +739,7 @@ void SliceLabEditor::setViewMode (int mode)
     exportButton.setVisible (host.showExport && ! showingDig);
     importButton.setVisible (host.importSamples != nullptr && ! showingDig);
     projectButton.setVisible (host.projectMenu != nullptr && ! showingDig);
+    effectsButton.setVisible (host.showEffects != nullptr && ! showingDig);
     master.setVisible (! showingDig);
     tempo.setVisible (! showingDig);
    #if SLICELAB_WITH_DIG

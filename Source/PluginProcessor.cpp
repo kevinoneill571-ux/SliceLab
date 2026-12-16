@@ -260,7 +260,10 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     // stems: each sound also goes to its own pair of channels
     auto* capturing = capture.load (std::memory_order_acquire);
     juce::AudioBuffer<float>* stems = nullptr;
-    if (stemTapOn.load (std::memory_order_acquire))
+    auto* hook = channelHook.load (std::memory_order_acquire);
+    if (hook != nullptr && ! hook->isActive()) hook = nullptr;
+    const bool tapOn = stemTapOn.load (std::memory_order_acquire);
+    if (tapOn || hook != nullptr)
     {
         if (numSamples <= stemBuf.getNumSamples())
         {
@@ -390,6 +393,7 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     }
     fireTimedBefore (numSamples);
     if (pos < numSamples) renderAll (pos, numSamples - pos);
+    if (hook != nullptr && stems != nullptr) runChannelHook (*hook, buffer, numSamples, monoOut);
 
     // Erase: the pads still held clear their steps as the playhead reaches them
     if (! eraseHeld.load (std::memory_order_relaxed)) numErasePads = 0;
@@ -400,7 +404,7 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     // Master: capped at 0 dB, the bottom of its range is silence; ramped over the block so moves don't click
     const float masterGain = juce::Decibels::decibelsToGain (masterParam->load(), kMasterMinDb);
     buffer.applyGainRamp (0, numSamples, lastMasterGain < 0.0f ? masterGain : lastMasterGain, masterGain);
-    if (stems != nullptr)
+    if (stems != nullptr && tapOn)
     {
         for (int v = 0; v < DrumSynth::numVoices; ++v)   // drum voices are mono
             for (const int voiceStem : { stemDrumVoice0 + v, stemHybridVoice0 + v })
@@ -1390,19 +1394,69 @@ void SliceLabProcessor::setStemTap (bool on, int maxBlock)
 {
     if (on)
     {
-        if (! stemTapOn.load())
-        {
-            stemBuf.setSize (2 * numStems, juce::jmax (maxBlock, 8192));
-            stemBuf.clear();
-        }
+        ensureStemBuffer (maxBlock);
         stemTapOn.store (true, std::memory_order_release);
         return;
     }
     stemTapOn.store (false, std::memory_order_release);
+    if (channelHook.load() != nullptr) return;   // the hook still uses it
+    juce::AudioBuffer<float> gone;
     {
         const juce::SpinLock::ScopedLockType lock (dataLock);   // waits out a block that's still using it
+        std::swap (gone, stemBuf);
     }
-    stemBuf.setSize (0, 0);
+}
+
+void SliceLabProcessor::ensureStemBuffer (int maxBlock)
+{
+    const int size = juce::jmax (maxBlock, 8192);
+    if (stemBuf.getNumSamples() >= size && hookDry.getNumSamples() >= size) return;
+    juce::AudioBuffer<float> stemsNew (2 * numStems, size), dryNew (2, size);
+    stemsNew.clear();
+    dryNew.clear();
+    {
+        const juce::SpinLock::ScopedLockType lock (dataLock);   // not while a block uses them
+        std::swap (stemsNew, stemBuf);
+        std::swap (dryNew, hookDry);
+    }
+}
+
+void SliceLabProcessor::setChannelHook (ChannelHook* hook, int maxBlock)
+{
+    if (hook != nullptr) ensureStemBuffer (maxBlock);
+    channelHook.store (hook, std::memory_order_release);
+    const juce::SpinLock::ScopedLockType lock (dataLock);   // a block still using the old one finishes first
+}
+
+void SliceLabProcessor::runChannelHook (ChannelHook& hook, juce::AudioBuffer<float>& out, int numSamples, bool monoOut)
+{
+    if (numSamples > hookDry.getNumSamples()) return;
+    float* outL = out.getWritePointer (0);
+    float* outR = monoOut ? nullptr : out.getWritePointer (1);
+    auto run = [&] (int stem, ChannelHook::Channel channel)
+    {
+        float* l = stemBuf.getWritePointer (2 * stem);
+        float* r = stemBuf.getWritePointer (2 * stem + 1);
+        float* dryL = hookDry.getWritePointer (0);
+        float* dryR = hookDry.getWritePointer (1);
+        juce::FloatVectorOperations::copy (dryL, l, numSamples);
+        juce::FloatVectorOperations::copy (dryR, r, numSamples);
+        if (! hook.process (channel, l, r, numSamples)) return;
+        // the mix already has the dry sound: swap it for the processed one
+        for (int i = 0; i < numSamples; ++i)
+        {
+            const float dl = l[i] - dryL[i], dr = r[i] - dryR[i];
+            if (outR != nullptr) { outL[i] += dl; outR[i] += dr; }
+            else outL[i] += 0.5f * (dl + dr);
+        }
+    };
+    using Kind = ChannelHook::Kind;
+    run (stemSampler, { Kind::chops, 0 });
+    for (int t = 0; t < juce::jmin ((int) tracks.size(), kMaxTracks); ++t)
+        run (stemTrack0 + t, { Kind::track, tracks[(size_t) t]->uid });
+    run (stemBass, { Kind::bass, 0 });
+    run (stemDrums, { Kind::drums, 0 });
+    run (stemHybridDrums, { Kind::hybridDrums, 0 });
 }
 
 void SliceLabProcessor::setStemCapture (StemCapture* c)
@@ -3611,6 +3665,8 @@ juce::ValueTree SliceLabProcessor::makeStateTree (bool history)
     }
     root.appendChild (lib, nullptr);
     if (! history) root.appendChild (exportPrefs.createCopy(), nullptr);
+    if (auto* hook = channelHook.load(); hook != nullptr && ! history)
+        hook->writeState (root);
     else
     {
         juce::ValueTree recordingTree ("CAPTURED_TAKE");
@@ -3776,4 +3832,6 @@ void SliceLabProcessor::restoreStateTree (const juce::ValueTree& root, bool hist
 
     publish (std::move (d), true);
     if (history) requestRender (true);
+    if (auto* hook = channelHook.load(); hook != nullptr && ! history)
+        hook->readState (root);
 }

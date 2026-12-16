@@ -187,6 +187,7 @@ private:
     juce::TextButton exportButton { "Export" };
     juce::TextButton importButton { "Import" };   // only when the host sets importSamples
     juce::TextButton projectButton { "Project" }; // only when the host sets projectMenu
+    juce::TextButton effectsButton { "FX" };      // only when the host sets showEffects
     ExportPanel exportPanel { proc, host };
     /** Adds samples as programs and opens the Edit page's Chop tab (Import's result). */
     void addImportedSamples (const juce::Array<juce::File>&);
