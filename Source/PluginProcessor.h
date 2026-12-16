@@ -201,7 +201,7 @@ public:
         the end of its Grid row. A drums part brings its kit (the knobs it was made with). A track
         part brings its track (audio, chops, pads), unless a track here already has the same sound;
         a chops part, which plays the program on screen, comes as a track of that program, so it
-        sounds as it did there. A bass part plays this set's bass sound. One step of Undo. Returns
+        sounds as it did there. A bass part brings its bass sound: it plays that, and the knobs here stay as they are (loading it on the Bass page turns them to it). One step of Undo. Returns
         the pattern slot, or -1 with `error` (no empty slot, 16 tracks already ...). */
     int pullPart (const SliceLabProcessor& source, const PullablePart& part, juce::String& error);
     void deleteTrack (int index);

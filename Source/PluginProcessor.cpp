@@ -352,7 +352,7 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             }
     if (const int e = bassUiEvent.exchange (0); e != 0)
     {
-        if (e > 0) { bass.noteOn (e - 1, 0.8f); recordHit (seq::LaneKind::bass, 0, 0, e - 1, false, 0.8f); noteBassKey (e - 1); }
+        if (e > 0) { bass.useSound (nullptr); bass.noteOn (e - 1, 0.8f); recordHit (seq::LaneKind::bass, 0, 0, e - 1, false, 0.8f); noteBassKey (e - 1); }
         else       { bass.noteOff (-e - 1);     recordHit (seq::LaneKind::bass, 0, 0, -e - 1, true); }
     }
     for (int i = 0; i < numSeq && numTimed < (int) timed.size(); ++i)
@@ -525,6 +525,7 @@ void SliceLabProcessor::handleMidi (const juce::MidiMessage& m)
             }
             bassMap[(size_t) ch][(size_t) note] = (uint8_t) (played + 1);
             ++bassKeysDown[(size_t) played];
+            bass.useSound (nullptr);   // the pads play the knobs
             bass.noteOn (played, m.getFloatVelocity());
             recordHit (seq::LaneKind::bass, 0, 0, played, false, m.getFloatVelocity());
             noteBassKey (played);
@@ -898,11 +899,16 @@ int SliceLabProcessor::captureBassPattern (juce::String& error)
         error = "All pattern slots are in use. Free one to save this bass line.";
         return -1;
     }
+    // a bassline that came with its own sound (pulled from another set) keeps one: the knobs as they are now
+    std::optional<BassSynth::Sound> sound;
+    if (const int from = sequencer.bassWorkFrom.load(); from >= 0 && from < sequencer.patternCount() && sequencer.patterns[(size_t) from].bassSound)
+        sound = BassSynth::captureSound (apvts, bassPresetName);
     // a copy, as a new pattern; the working pattern stays as it is (and keeps playing if it was)
-    editSequencer ([slot] (seq::Sequencer& s)
+    editSequencer ([slot, &sound] (seq::Sequencer& s)
     {
         auto line = s.bassWork;
         std::erase_if (line.lanes, [] (const seq::Lane& lane) { return lane.kind != seq::LaneKind::bass; });
+        line.bassSound = sound;
         line.drumKit.reset();
         line.drumDraft = false;
         s.patterns[(size_t) slot] = std::move (line);
@@ -915,16 +921,24 @@ int SliceLabProcessor::captureBassPattern (juce::String& error)
 bool SliceLabProcessor::loadBassWork (int index)
 {
     if (index < 0 || index >= sequencer.patternCount()) return false;
-    editSequencer ([index] (seq::Sequencer& s)
+    std::optional<BassSynth::Sound> sound;
+    editSequencer ([index, &sound] (seq::Sequencer& s)
     {
         auto work = s.patterns[(size_t) index];
         std::erase_if (work.lanes, [] (const seq::Lane& lane) { return lane.kind != seq::LaneKind::bass; });
+        sound = work.bassSound;
+        work.bassSound.reset();    // the working pattern plays the knobs as they are
         work.drumKit.reset();
         work.drumDraft = false;
         work.cutoff.fill (-1);
         s.bassWork = std::move (work);
         s.bassWorkFrom = index;
     });
+    if (sound)
+    {
+        BassSynth::applySound (*sound, apvts);   // the knobs go to the sound it came with
+        if (sound->preset.isNotEmpty()) bassPresetName = sound->preset;
+    }
     return true;
 }
 
@@ -1253,6 +1267,11 @@ void SliceLabProcessor::fireSequencerEvent (const seq::Event& e)
         // a pending note-off for the same note would cut this one short: drop it
         for (auto& o : pendingOffs)
             if (o.used && o.source == kBassSource && o.note == e.note) o.used = false;
+        // a saved pattern with a sound of its own plays it; everything else plays the knobs
+        const BassSynth::Sound* sound = nullptr;
+        if (e.pattern >= 0 && e.pattern < sequencer.patternCount())
+            if (const auto& saved = sequencer.patterns[(size_t) e.pattern].bassSound) sound = &*saved;
+        bass.useSound (sound);
         bass.noteOn (e.note, (e.playedVelocity >= 0.0f ? e.playedVelocity : e.accent ? 1.0f : 0.8f) * e.level);
         for (auto& o : pendingOffs)
             if (! o.used)
@@ -3041,6 +3060,11 @@ int SliceLabProcessor::pullPart (const SliceLabProcessor& source, const Pullable
         p.cutoff.fill (-1);
         p.drumKit.reset();
     }
+    if (part.kind == seq::RowKind::bass)
+    {
+        if (! p.bassSound) p.bassSound = BassSynth::captureSound (source.apvts, source.bassPresetName);   // the sound it played there
+    }
+    else p.bassSound.reset();
     if (seq::partsOf (p).empty()) { error = "That part has no steps"; return -1; }
 
     const int slot = sequencer.emptyPatternSlot();

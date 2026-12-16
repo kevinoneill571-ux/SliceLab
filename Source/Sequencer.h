@@ -2,6 +2,7 @@
 
 #include <juce_data_structures/juce_data_structures.h>
 #include "DrumSynth.h"
+#include "BassSynth.h"
 #include <array>
 #include <atomic>
 #include <functional>
@@ -102,6 +103,9 @@ namespace seq
         std::vector<Lane> lanes;
         bool drumDraft = false;      // first save of a drum part made alongside another instrument
         std::optional<DrumSynth::Kit> drumKit; // recorded knob positions; older patterns use the live kit
+        /** The bass sound its notes play (a bassline pulled from another set brings its own); none = the
+            Bass page's knobs, as they are. */
+        std::optional<BassSynth::Sound> bassSound;
         /** Filter automation: the drum filter's cutoff on each step, 0..255 of the
             knob's turn, -1 = none. The value holds until the next step that has one. */
         std::array<int16_t, kMaxSteps> cutoff;

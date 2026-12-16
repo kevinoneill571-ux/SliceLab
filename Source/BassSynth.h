@@ -2,6 +2,7 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <array>
+#include <optional>
 #include <vector>
 
 /** The Bass page's mono synth, modelled on the MPC's Bassline: one oscillator that morphs
@@ -18,6 +19,24 @@
 class BassSynth
 {
 public:
+    /** A bass sound: every setting the synth plays from (soundIds() order; NaN = not saved, the knob
+        plays). A pattern can carry one, so it sounds as it did where it was made. */
+    struct Sound
+    {
+        std::vector<float> values;
+        juce::String preset;          // the preset it was, for its name
+        juce::ValueTree toTree() const;
+        static std::optional<Sound> fromTree (const juce::ValueTree&);
+    };
+    /** The ids of the settings a Sound holds, in its order. */
+    static const juce::StringArray& soundIds();
+    /** The knobs as they are now. */
+    static Sound captureSound (const juce::AudioProcessorValueTreeState&, const juce::String& preset);
+    /** Turns the knobs to `sound`. */
+    static void applySound (const Sound&, juce::AudioProcessorValueTreeState&);
+    /** Audio thread: the notes from now on play `sound` (nullptr: the knobs). */
+    void useSound (const Sound*) noexcept;
+
     /** Adds every bass_* parameter. */
     static void addParameters (juce::AudioProcessorValueTreeState::ParameterLayout&);
     /** Finds the parameters (call once, after the tree exists). */
@@ -99,7 +118,15 @@ private:
             std::array<std::atomic<float>*, lfoSlots> target {}, amount {};
         };
         std::array<Lfo, numLfos> lfo {};
-    } p;
+    };
+    /** Points `out` at each setting, as `get (id)` gives it. */
+    template <typename Get> static void bind (P& out, Get&& get);
+    P live, own;                 // the knobs; and a sound a pattern carries, copied into ownValues
+    const P* pp = &live;         // what plays now
+    static constexpr int maxSoundValues = 128;
+    std::array<std::atomic<float>, maxSoundValues> ownValues {};
+    std::vector<std::atomic<float>*> ownTargets;   // lfoTargets() in ownValues
+    std::vector<std::atomic<float>*> liveValues;   // the knobs, in soundIds() order
 
     /** A setting, moved by the LFO if it is one of its targets. */
     float val (const std::atomic<float>* a) const noexcept;
@@ -108,7 +135,7 @@ private:
     float nextRandom() noexcept;
 
     struct TargetInfo { std::atomic<float>* raw = nullptr; juce::RangedAudioParameter* param = nullptr; };
-    std::vector<TargetInfo> targetInfo;          // by lfoTargets() order
+    std::vector<TargetInfo> targetInfo;          // by lfoTargets() order (the knobs)
     struct ActiveMod { const std::atomic<float>* raw = nullptr; juce::RangedAudioParameter* param = nullptr; float offset = 0.0f; };
     std::array<ActiveMod, numLfos * lfoSlots> activeMods {};
     int numActiveMods = 0;

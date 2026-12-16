@@ -368,6 +368,7 @@ namespace
             pattern.drumKit.reset();
             pattern.drumDraft = false;
         }
+        if (source.kind != RowKind::bass) pattern.bassSound.reset();
     }
 }
 
@@ -606,8 +607,11 @@ void Sequencer::deletePart (int index, RowKind kind, int trackUid)
         p.drumDraft = false;
     }
     else
+    {
         p.lanes.erase (std::remove_if (p.lanes.begin(), p.lanes.end(), [&] (const Lane& l) { return laneInPart (l, kind, trackUid); }),
                        p.lanes.end());
+        if (kind == RowKind::bass) p.bassSound.reset();
+    }
     if (! patternInstrument (p))
         for (auto& layer : auditionLayers)
             if (layer.load (std::memory_order_relaxed) == index) layer.store (-1, std::memory_order_relaxed);
@@ -1406,6 +1410,7 @@ juce::ValueTree Sequencer::toTree (const std::function<int (int)>& uidToIndex) c
         if (p.swingDivision != 16) pt.setProperty ("swingDivision", p.swingDivision, nullptr);
         if (p.drumDraft) pt.setProperty ("drumDraft", true, nullptr);
         if (p.drumKit) pt.appendChild (p.drumKit->toTree(), nullptr);
+        if (p.bassSound) pt.appendChild (p.bassSound->toTree(), nullptr);
         if (p.hasCutoff())
         {
             juce::StringArray cs;   // "step:value"
@@ -1576,6 +1581,7 @@ void Sequencer::fromTree (const juce::ValueTree& t, const std::function<int (int
         p.drumDraft = (bool) pt.getProperty ("drumDraft", false);
         if (const auto kit = pt.getChildWithName ("DRUM_KIT"); kit.isValid())
             p.drumKit = DrumSynth::Kit::fromTree (kit);
+        p.bassSound = BassSynth::Sound::fromTree (pt.getChildWithName ("BASS_SOUND"));
         p.cutoff.fill (-1);
         for (const auto& tok : juce::StringArray::fromTokens (pt.getProperty ("cutoff").toString(), " ", {}))
         {
