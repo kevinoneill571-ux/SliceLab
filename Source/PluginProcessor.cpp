@@ -114,7 +114,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout SliceLabProcessor::createLay
     juce::AudioProcessorValueTreeState::ParameterLayout layout;
     layout.add (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "master", 1 }, "Master",
-        juce::NormalisableRange<float> (-48.0f, 12.0f, 0.1f), 0.0f,
+        juce::NormalisableRange<float> (kMasterMinDb, 0.0f, 0.1f), kMasterDefaultDb,
         juce::AudioParameterFloatAttributes().withLabel ("dB")));
     BassSynth::addParameters (layout);
     DrumSynth::addParameters (layout);
@@ -145,6 +145,8 @@ void SliceLabProcessor::prepareToPlay (double sampleRate, int)
     bassKeysDown.fill (0);
     drums.prepare (sampleRate);
     for (auto& o : pendingOffs) o.used = false;
+    lastMasterGain = -1.0f;
+    limiterGain = 1.0f;
 }
 
 //==============================================================================
@@ -392,14 +394,15 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     sampleClock += numSamples;
     bassNoteShown.store (bass.getCurrentNote(), std::memory_order_relaxed);
 
-    const float masterGain = juce::Decibels::decibelsToGain (masterParam->load());
-    buffer.applyGain (masterGain);
+    // Master: capped at 0 dB, the bottom of its range is silence; ramped over the block so moves don't click
+    const float masterGain = juce::Decibels::decibelsToGain (masterParam->load(), kMasterMinDb);
+    buffer.applyGainRamp (0, numSamples, lastMasterGain < 0.0f ? masterGain : lastMasterGain, masterGain);
     if (stems != nullptr)
     {
         for (int v = 0; v < DrumSynth::numVoices; ++v)   // drum voices are mono
             for (const int voiceStem : { stemDrumVoice0 + v, stemHybridVoice0 + v })
                 stems->copyFrom (2 * voiceStem + 1, 0, *stems, 2 * voiceStem, 0, numSamples);
-        stems->applyGain (0, numSamples, masterGain);
+        stems->applyGainRamp (0, numSamples, lastMasterGain < 0.0f ? masterGain : lastMasterGain, masterGain);
         if (capturing != nullptr)
             captureBlock (*capturing, buffer, numSamples, hostPlaying, hostPpq, barStartPpq, beatsPerBar, hostBpm);
     }
@@ -407,7 +410,7 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     if (sampler.source == RecSource::resample)
         recordBlock (buffer.getReadPointer (0), buffer.getReadPointer (juce::jmin (1, buffer.getNumChannels() - 1)), numSamples);
 
-    // Rec's metronome click: heard only (not in stems, exports or resampling)
+    // Rec's metronome click: heard only (not in stems, exports or resampling), at the Master level
     {
         const seq::Click* cl = nullptr;
         const int nc = sequencer.getClicks (cl);
@@ -423,11 +426,29 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
                 clickDecay = (float) std::exp (-1.0 / (0.008 * hostRate));
             }
             if (clickLeft <= 0) continue;
-            const float v = clickGain * (float) std::sin (clickPhase);
+            const float v = clickGain * masterGain * (float) std::sin (clickPhase);   // follows Master
             clickPhase += clickInc;
             clickGain *= clickDecay;
             --clickLeft;
             for (int c = 0; c < numOuts; ++c) buffer.addSample (c, i, v);
+        }
+    }
+    lastMasterGain = masterGain;
+
+    // A gentle safety limiter on what's heard (not in stems, exports or resampling): a loud mix never
+    // goes past the ceiling. Instant attack, ~150 ms release, stereo-linked; it does nothing below the ceiling.
+    {
+        constexpr float ceiling = 0.891f;   // -1 dBFS
+        const float release = 1.0f - std::exp (-1.0f / (0.15f * (float) hostRate));
+        auto* const* out = buffer.getArrayOfWritePointers();
+        for (int i = 0; i < numSamples; ++i)
+        {
+            float peak = 0.0f;
+            for (int c = 0; c < numOuts; ++c) peak = juce::jmax (peak, std::abs (out[c][i]));
+            const float target = peak > ceiling ? ceiling / peak : 1.0f;
+            limiterGain = target < limiterGain ? target : limiterGain + (target - limiterGain) * release;
+            if (limiterGain < 1.0f)
+                for (int c = 0; c < numOuts; ++c) out[c][i] *= limiterGain;
         }
     }
 

@@ -3029,6 +3029,8 @@ int main()
         {
             p.setPlayConfigDetails (2, 2, SR, 512);
             p.prepareToPlay (SR, 512);
+            auto* master = p.apvts.getParameter ("master");   // these tests measure the voice at full level
+            master->setValueNotifyingHost (master->convertTo0to1 (0.0f));
             SampleData d;
             d.sampleRate = SR;
             d.audio = makeSine (freq, (int) (seconds * SR));
@@ -3085,6 +3087,30 @@ int main()
             f.setSliceParams (0, [] (Slice& s) { s.filter = FilterType::highPass; s.cutoffHz = 200.0f; });
             const auto hp = play (f, 8, [] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOn (1, 36, 1.0f), 0); });
             CHECK (rms (lp) < 0.1f * rms (hp) && rms (hp) > 0.2f, "low pass at 200 Hz cuts a 5 kHz tone, high pass keeps it");
+        }
+
+        // Master: starts at a safe -12 dB, can't boost past 0 dB, Off is silence, and a limiter keeps a loud mix under -1 dBFS
+        {
+            SliceLabProcessor m;
+            auto* master = m.apvts.getParameter ("master");
+            CHECK (std::abs (m.apvts.getRawParameterValue ("master")->load() - SliceLabProcessor::kMasterDefaultDb) < 0.01f,
+                   "Master starts at -12 dB");
+            master->setValueNotifyingHost (1.0f);
+            CHECK (std::abs (m.apvts.getRawParameterValue ("master")->load()) < 0.01f, "Master's top is 0 dB: no boost");
+            m.setPlayConfigDetails (2, 2, SR, 512);
+            m.prepareToPlay (SR, 512);
+            SampleData d;
+            d.sampleRate = SR;
+            d.audio = makeSine (440.0, (int) SR);
+            d.audio.applyGain (8.0f);   // a tone far past full scale (+12 dBFS)
+            m.addProgramFromAudio (d, "loud");
+            const auto loud = play (m, 20, [] (int k, juce::MidiBuffer& mb) { if (k == 0) mb.addEvent (juce::MidiMessage::noteOn (1, 36, 1.0f), 0); });
+            CHECK (loud.getMagnitude (0, loud.getNumSamples()) <= 0.8913f && rms (loud) > 0.4f,
+                   "the limiter keeps a +12 dBFS tone under -1 dBFS (" + std::to_string (loud.getMagnitude (0, loud.getNumSamples())) + ")");
+            master->setValueNotifyingHost (0.0f);
+            play (m, 1, nullptr);   // the gain ramps down over one block
+            const auto off = play (m, 4, nullptr);
+            CHECK (off.getMagnitude (0, off.getNumSamples()) == 0.0f, "Master at the bottom is Off: silence");
         }
 
         // loops: a 0.1 s slice keeps sounding while the key is held, in every loop mode
@@ -4076,7 +4102,8 @@ int main()
             run (p, 2, [] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOff (1, 36), 0); });
             CHECK (p.getBassNote() == -1, "note off still stops it after the bank changed");
 
-            // amp decay below 100% fades a held note
+            // amp decay below 100% fades a held note (measured with Master at 0 dB)
+            setParam (p, "master", 0.0f);
             setParam (p, "bass_ampDecay", 10.0f);
             const auto dec = run (p, 120, [] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOn (16, 48, 1.0f), 0); });
             CHECK (rmsOf (dec, 1, 4) > 0.05f && rmsOf (dec, 110, 10) < 1.0e-3f, "Amp decay fades out a held note");

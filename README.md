@@ -102,6 +102,10 @@ Preview, navigation, and writes to files do not create history entries.
 
 SliceLab also runs as its own app: **SliceLab** in Applications. Everything works as in Live, with these differences:
 - **Options** (top left of the window) > **Audio/MIDI Settings**: pick your audio interface, its output, and your MIDI keyboard.
+- **Master** (top right) sets the output level, from **Off** up to **0 dB** (no boost, so it can't push the mix
+  into your interface). It starts at **-12 dB** every time, so the first hit isn't full level in your headphones, and
+  a gentle limiter keeps a loud mix just under full scale (-1 dB). The limiter is on what you hear only: stems,
+  exports and resampling are left as they are.
 - **Tempo** (next to Master, only in the app) sets the tempo for the sequencer, the Grid song and the bass.
   It's saved with your work. The Play buttons on the Drums, Sequencer and Grid pages run SliceLab's own transport.
 - The Sampler's **Input** lists your interface's inputs: stereo pairs (*In 1+2*, *In 3+4* ...), then each input

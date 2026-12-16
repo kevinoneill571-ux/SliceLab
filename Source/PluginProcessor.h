@@ -24,6 +24,8 @@ public:
     static constexpr int kMaxVoices = 32;
     static constexpr int kMaxSlices = 128;
     static constexpr int kMaxTracks = 16;
+    static constexpr float kMasterMinDb = -60.0f;       // Master's bottom: silence (shown as Off)
+    static constexpr float kMasterDefaultDb = -12.0f;   // Master at power-on and when reset: a safe level
 
     /** "Source" ids: -1 is the sample editor, 0..kMaxTracks-1 are tracks. */
     static constexpr int kEditorSource = -1;
@@ -717,6 +719,8 @@ private:
     int clickLeft = 0;                                     // Rec's metronome click (audio thread)
     double clickPhase = 0.0, clickInc = 0.0;
     float clickGain = 0.0f, clickDecay = 1.0f;
+    float lastMasterGain = -1.0f;                          // Master's gain at the end of the last block (-1 = none yet)
+    float limiterGain = 1.0f;                              // the output safety limiter's gain (audio thread)
     std::array<std::array<uint8_t, 128>, 17> bassMap {};   // per channel and key: bass note + 1 it started (0 = none)
     std::array<uint8_t, 128> bassKeysDown {};               // per bass note: how many keys hold it right now
     void releaseSequencedBass (int note);                    // a sequenced note's end: lets go unless a key holds it

@@ -94,10 +94,15 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p, SliceLabHostOptions hostOp
     addAndMakeVisible (toolbarRecord);
     addAndMakeVisible (toolbarRecordSetup);
 
-    master.setRange (-48.0, 12.0, 0.1);
+    master.setRange (SliceLabProcessor::kMasterMinDb, 0.0, 0.1);   // capped at 0 dB; the bottom is Off
     master.setDragScale (0.15);
     master.setWheelStep (0.5);
-    master.textFromValue = [] (double v) { return (v > 0 ? "+" : "") + juce::String (v, 1) + " dB"; };
+    master.textFromValue = [] (double v) { return v <= SliceLabProcessor::kMasterMinDb ? juce::String ("Off")
+                                                                                      : juce::String (v, 1) + " dB"; };
+    master.valueFromText = [] (const juce::String& t)
+    {
+        return t.trim().equalsIgnoreCase ("off") ? (double) SliceLabProcessor::kMasterMinDb : t.getDoubleValue();
+    };
     masterAttachment = std::make_unique<juce::ParameterAttachment> (*proc.apvts.getParameter ("master"),
                                                                     [this] (float v) { master.setValue (v); });
     master.onGestureStart = [this] { proc.beginHistoryEdit(); masterAttachment->beginGesture(); };
@@ -110,6 +115,11 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p, SliceLabHostOptions hostOp
             const SliceLabProcessor::HistoryEdit history (proc);
             masterAttachment->setValueAsCompleteGesture ((float) master.getValue());
         }
+    };
+    master.onReset = [this]   // back to the safe power-on level, not full volume
+    {
+        const SliceLabProcessor::HistoryEdit history (proc);
+        masterAttachment->setValueAsCompleteGesture (SliceLabProcessor::kMasterDefaultDb);
     };
     masterAttachment->sendInitialUpdate();
     addAndMakeVisible (master);

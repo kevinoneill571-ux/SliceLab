@@ -34,6 +34,8 @@ public:
     std::function<juce::String (double)> textFromValue;
     std::function<double (const juce::String&)> valueFromText;
     std::function<void()> onChange, onGestureStart, onGestureEnd;
+    /** Puts the value back to its default (an encoder's push on the panel); none = the field has no reset. */
+    std::function<void()> onReset;
 
     void paint (juce::Graphics&) override;
     void resized() override;
