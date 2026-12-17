@@ -4414,6 +4414,28 @@ int main()
                 run (p, 2, [] (int k, juce::MidiBuffer& m) { if (k == 0) m.addEvent (juce::MidiMessage::noteOn (16, 38, (juce::uint8) 100), 0); });
                 const uint32_t after = p.getBassKeyPresses (note);
                 CHECK (after == before + 1 && note == 38, "a bass key press reaches the step row");
+
+                // the page buttons: past the end of the pattern they lengthen it
+                std::vector<juce::TextButton*> pg;
+                for (auto* c : strip->getChildren())
+                    if (auto* b = dynamic_cast<juce::TextButton*> (c); b != nullptr && b->getButtonText().contains ("-")) pg.push_back (b);
+                const auto shown = [&] { juce::String t; for (auto* b : pg) t << (b->getToggleState() ? "1" : "0"); return t; };
+                const int notesBefore = (int) std::count_if (bassLane()->steps.begin(), bassLane()->steps.end(), [] (const seq::Step& st) { return st.on; });
+                CHECK (pg.size() == 4 && s.pattern().length == 16 && pg[1]->isEnabled() && pg[3]->isEnabled() && shown() == "1000",
+                       "a 16-step bassline: 17-32 to 49-64 can be pressed, to lengthen it");
+                pg[1]->onClick();
+                CHECK (s.pattern().length == 32 && shown() == "1100"
+                       && (int) std::count_if (bassLane()->steps.begin(), bassLane()->steps.end(), [] (const seq::Step& st) { return st.on; }) == notesBefore,
+                       "17-32 makes it 32 steps and shows them, keeping its notes: " + juce::String (s.pattern().length) + " " + shown());
+                pg[1]->onClick();
+                CHECK (s.pattern().length == 32 && shown() == "1000", "pressed again it hides them, as before (the length stays)");
+                pg[1]->onClick();
+                CHECK (s.pattern().length == 32 && shown() == "1100", "and shows them again");
+                pg[3]->onClick();
+                CHECK (s.pattern().length == 64 && shown() == "1111", "49-64 makes it 64 steps: " + shown());
+                p.undo();
+                strip->tick();
+                CHECK (s.pattern().length == 32, "one Undo takes it back to 32");
             }
         }
 

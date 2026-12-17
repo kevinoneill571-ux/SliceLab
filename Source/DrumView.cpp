@@ -127,7 +127,8 @@ namespace
 
     /** Up to 64 steps: four page buttons, each on or off (the pages on show stacked). Longer patterns
         (up to 16 bars): ◀ [Bar 5 of 16] ▶, one page at a time, the middle two buttons' room taken by the label. */
-    void refreshPages (std::array<juce::TextButton, 4>& pages, const std::vector<int>& shown, int length, int stepSize)
+    void refreshPages (std::array<juce::TextButton, 4>& pages, const std::vector<int>& shown, int length, int stepSize,
+                       bool extends = false)   // the Bass page: a page past the end lengthens the pattern to it
     {
         const int numPages = (juce::jmax (1, length) + 15) / 16;
         const bool pager = numPages > 4;
@@ -142,10 +143,11 @@ namespace
             for (int i = 0; i < 4; ++i)
             {
                 pages[(size_t) i].setButtonText (names[i]);
-                pages[(size_t) i].setEnabled (i * 16 < length);
+                pages[(size_t) i].setEnabled (extends || i * 16 < length);
                 pages[(size_t) i].setToggleState (std::find (shown.begin(), shown.end(), i) != shown.end(), juce::dontSendNotification);
-                pages[(size_t) i].setTooltip ("Show or hide steps " + juce::String (names[i])
-                                              + ". With several on, they stack, one row of 16 each.");
+                pages[(size_t) i].setTooltip (i * 16 >= length ? "Make the pattern " + juce::String ((i + 1) * 16) + " steps long and show steps " + names[i]
+                                                               : "Show or hide steps " + juce::String (names[i])
+                                                                 + ". With several on, they stack, one row of 16 each.");
             }
             return;
         }
@@ -881,13 +883,32 @@ BassSteps::BassSteps (SliceLabProcessor& p) : proc (p), cells (p)
         pages[(size_t) i].setButtonText (pageNames[i]);
         pages[(size_t) i].setColour (juce::TextButton::buttonOnColourId, theme::pale);
         pages[(size_t) i].setColour (juce::TextButton::textColourOnId, theme::paleText);
-        pages[(size_t) i].onClick = [this, i] { clickPage (cells.pages, i, proc.getSequencer().pattern().length); refresh(); };
+        pages[(size_t) i].onClick = [this, i]
+        {
+            const int len = proc.getSequencer().pattern().length;
+            if (len <= 64 && i * 16 >= len)
+            {
+                // a page past the end: the pattern grows to it (its notes stay), and the new steps show
+                const SliceLabProcessor::HistoryEdit history (proc);
+                proc.editSequencer ([to = (i + 1) * 16] (seq::Sequencer& s)
+                {
+                    if (s.selectInstrumentPattern ({ seq::RowKind::bass })) s.pattern().length = to;
+                });
+                refresh();
+                if (std::find (cells.pages.begin(), cells.pages.end(), i) == cells.pages.end()) clickPage (cells.pages, i, proc.getSequencer().pattern().length);
+                refresh();
+                return;
+            }
+            clickPage (cells.pages, i, len);
+            refresh();
+        };
         addAndMakeVisible (pages[(size_t) i]);
     }
 
     length.setRange (1, seq::kMaxSteps, 1);
     length.textFromValue = [] (double v) { return juce::String (juce::roundToInt (v)) + " steps"; };
-    length.setTooltip ("Steps in this pattern (up to 256: 16 bars of 16ths). Drag or scroll to change it");
+    length.setTooltip ("Steps in this pattern (up to 256: 16 bars of 16ths). Drag or scroll to change it. "
+                       "The 17-32, 33-48 and 49-64 buttons lengthen a shorter one too");
     length.onGestureStart = [this] { proc.beginHistoryEdit(); };
     length.onGestureEnd = [this] { proc.endHistoryEdit(); };
     length.onChange = [this]
@@ -972,7 +993,7 @@ void BassSteps::refresh()
         shownLength = pat.length;
     }
     clampPages (cells.pages, pat.length);
-    refreshPages (pages, cells.pages, pat.length, pat.stepSize);
+    refreshPages (pages, cells.pages, pat.length, pat.stepSize, true);
     if (! length.isDragging()) length.setValue (pat.length);
     cells.repaint();
     repaint();
@@ -1006,7 +1027,7 @@ void BassSteps::resized()
     length.setBounds (top.removeFromRight (110));
     top.removeFromRight (10);
     layoutPages (pages, top.removeFromRight (juce::jmin (240, top.getWidth() / 3)));
-    refreshPages (pages, cells.pages, proc.getSequencer().pattern().length, proc.getSequencer().pattern().stepSize);
+    refreshPages (pages, cells.pages, proc.getSequencer().pattern().length, proc.getSequencer().pattern().stepSize, true);
     top.removeFromRight (10);
     editMode.setBounds (top.removeFromRight (juce::jmin (240, top.getWidth() / 2)));
     hintArea = top;

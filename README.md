@@ -211,6 +211,9 @@ no pads on screen, but your controller's pads play it.
   playing, after a count-in from a stop. **Rec** again stops; Undo takes back the whole recording. Its menu also loads a saved bass
   pattern into it (opening a bass pattern from the Patterns or Seq page does the same) and clears it. While the Grid
   plays, the working pattern plays in place of the Grid's Bass row, so you hear it against the arrangement.
+- **A longer bass line**: its step row's **17-32 / 33-48 / 49-64** buttons show and hide pages as on the Drums
+  page, and one past the end of the pattern lengthens it to that page (a 16-step line, **33-48**: 48 steps), its notes
+  kept; one Undo takes it back. The length field beside them sets any length, up to 256 steps.
 - **Octave** (Performance section) moves everything you play down or up, up to 4 octaves each way, and
   the "Pads play" range at the bottom follows it. Live's computer keyboard starts at C3 (the A key):
   set Octave to -2 to play it down at C1. Presets don't change it.
