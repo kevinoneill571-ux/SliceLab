@@ -252,7 +252,8 @@ public:
     void mirrorWorkLocked();
     void reloadTrackWorkLocked();
     void reloadBassWorkLocked();
-    /** Start new pattern (Tracks or Bass): an empty working pattern, bound to no slot until something
+    void reloadDrumWorkLocked();
+    /** Start new pattern (Drums, Tracks or Bass): an empty working pattern, bound to no slot until something
         goes into it. The pattern it was stays as it is. */
     void startNewWorkPattern (bool recordHistory = true);
     /** Rec on the Tracks or Bass page: a new pattern for that track (or the bass), recorded as it loops
@@ -471,6 +472,11 @@ public:
         stop after a count-in), until stopDrumRecording, Stop or leaving the page. One Undo takes back
         one pass. */
     void startDrumRecording();
+    /** Rec on the Drums page: a new pattern for the machine selected, recorded as it loops until Rec
+        again (as recordNewPattern on Tracks and Bass). The pattern you were on stays as it is (if it's
+        still empty, Rec records into it); one Undo takes the recording back to it. Overdub (Shift+Rec)
+        is startDrumRecording, which adds to the pattern you're on. */
+    void recordNewDrumPattern();
     void stopDrumRecording();
     bool isDrumRecording() const noexcept { return sequencer.isDrumOverdub(); }
     /** Message thread: writes the hits recorded so far into the working pattern (the editor calls it). */

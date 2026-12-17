@@ -1165,19 +1165,9 @@ void SliceLabEditor::toggleToolbarRecord()
     }
     if (sequencer.getTakeState() != seq::TakeState::idle)
         sequencer.stopTake();
-    else if (drumMode() && ! juce::ModifierKeys::currentModifiers.isShiftDown())
+    else if (drumMode() || bassMode() || tracksMode())
     {
-        // Rec records the pads into the working pattern as it loops; Rec again stops recording
-        if (proc.isDrumRecording()) proc.stopDrumRecording();
-        else proc.startDrumRecording();
-    }
-    else if (drumMode())
-    {
-        saveDrumPattern();
-    }
-    else if (bassMode() || tracksMode())
-    {
-        // Tracks and Bass: Rec records a new pattern; Shift+Rec (or Overdub) adds to the one you're on
+        // Drums, Tracks and Bass: Rec records a new pattern; Shift+Rec (or Overdub) adds to the one you're on
         recordPagePattern (juce::ModifierKeys::currentModifiers.isShiftDown());
         return;
     }
@@ -1196,6 +1186,19 @@ void SliceLabEditor::toggleToolbarRecord()
 void SliceLabEditor::recordPagePattern (bool overdub)
 {
     auto& sequencer = proc.getSequencerUnlocked();
+    if (drumMode())
+    {
+        // the Drums page records the pads onto the steps as the pattern loops
+        if (proc.isDrumRecording()) proc.stopDrumRecording();   // Rec or Overdub again: stop
+        else if (overdub) proc.startDrumRecording();
+        else proc.recordNewDrumPattern();
+        overdubbing = overdub && proc.isDrumRecording();
+        transport.overdubLit = overdubbing;
+        transport.refresh();
+        refreshPadSource();
+        refreshToolbarPlayback();
+        return;
+    }
     if (sequencer.getTakeState() != seq::TakeState::idle)
         sequencer.stopTake();   // Rec or Overdub again: stop
     else
@@ -1227,8 +1230,8 @@ void SliceLabEditor::saveDrumPattern()
     if (slot < 0) setStatus (error, true);
     else
     {
-        setStatus ("Saved as Pattern " + juce::String (slot + 1) + ", ready for the Grid. Keep changing the working pattern and "
-                   "save again (Shift+Rec) for the next version.");
+        setStatus ("Duplicated as Pattern " + juce::String (slot + 1) + ", and that's the one you're on now: changes go into it, "
+                   "and the pattern you copied stays as it was.");
         transport.refresh();
     }
     refreshToolbarPlayback();
@@ -1547,7 +1550,7 @@ void SliceLabEditor::timerCallback()
     pads.tick();
     refreshToolbarPlayback();
     // Overdub stays lit while its recording runs (stopped by Stop or another page too)
-    if (overdubbing && proc.getSequencer().getTakeState() == seq::TakeState::idle) overdubbing = false;
+    if (overdubbing && proc.getSequencer().getTakeState() == seq::TakeState::idle && ! proc.isDrumRecording()) overdubbing = false;
     transport.overdubLit = overdubbing;
     if (bassMode()) { bassView.tick(); transport.tick(); }
     else if (drumMode()) { drumView.tick(); transport.tick(); }

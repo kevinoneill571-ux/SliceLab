@@ -44,11 +44,14 @@ private:
     /** The Tracks or Bass page's working pattern (else the Drums page's), and what it was saved as or loaded from. */
     bool tracksWork() const noexcept { return proc.getSequencer().trackWorkMode.load(); }
     bool bassWork() const noexcept { return proc.getSequencer().bassWorkMode.load(); }
-    /** Tracks and Bass: the working pattern stands for a real pattern (no saving), with arrows through
-        that instrument's patterns and Start new pattern in its menu. */
-    bool boundWork() const noexcept { return tracksWork() || bassWork(); }
+    bool drumsWork() const noexcept { return proc.getSequencer().drumWorkMode.load(); }
+    /** Drums, Tracks and Bass: the working pattern stands for a real pattern (no saving), with arrows
+        through that instrument's patterns and Start new pattern in its menu. */
+    bool boundWork() const noexcept { return drumsWork() || tracksWork() || bassWork(); }
     bool showArrows() const noexcept { return ! workMode() || boundWork(); }
-    /** The patterns holding this page's instrument (the selected track's pads, or the bass), in order. */
+    /** The patterns holding this page's instrument (the selected track's pads, the bass, or the drums
+        of the machine selected), in order. */
+    void openOwn (int pattern);
     std::vector<int> ownPatterns() const;
     int workFrom() const noexcept;
     void layout();

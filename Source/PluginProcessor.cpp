@@ -724,7 +724,7 @@ int SliceLabProcessor::startRecordingTake (juce::String& error, std::optional<se
         if (source->kind == seq::LaneKind::drum) p.lanes = seq::Sequencer::defaultLanes();
         p.stepSize = seq::sixteenth;
         p.length = juce::jlimit (1, seq::kMaxSteps, juce::jlimit (1, 16, s.takeBars.load()) * 16);
-        if (source && source->kind == seq::LaneKind::drum) p.drumKit = drums.captureKit();
+        if (source && source->kind == seq::LaneKind::drum) p.drumMachine = drums.isHybrid() ? 1 : 0;
         s.startTake (target, source);
     }, false);
     if (target >= 0)
@@ -742,6 +742,16 @@ void SliceLabProcessor::startDrumRecording()
     drainDrumRecording();
     overdubHistoryStart = makeStateTree (true);
     sequencer.startDrumOverdub();
+}
+
+void SliceLabProcessor::recordNewDrumPattern()
+{
+    if (viewMode.load() != kDrumPage || sequencer.isDrumOverdub()) return;
+    drainDrumRecording();
+    auto before = makeStateTree (true);   // Undo goes back to the pattern you were on
+    if (! seq::partsOf (sequencer.drumWork).empty()) startNewWorkPattern (false);
+    sequencer.startDrumOverdub();
+    overdubHistoryStart = std::move (before);
 }
 
 void SliceLabProcessor::stopDrumRecording()
@@ -816,12 +826,12 @@ int SliceLabProcessor::captureDrumPattern (juce::String& error)
         return -1;
     }
 
-    // a copy of the working pattern, with the knobs as they are now, as a new pattern. Nothing starts
-    // or stops: the working pattern stays as it is (and keeps playing if it was).
-    editSequencer ([slot, kit = drums.captureKit()] (seq::Sequencer& s)
+    // Duplicate: a copy of the pattern you're on, as a new pattern, and that's the one you're on now
+    // (the one you copied stays as it was). Nothing starts or stops.
+    editSequencer ([slot] (seq::Sequencer& s)
     {
         auto beat = s.drumWork;
-        beat.drumKit = kit;
+        beat.drumMachine = s.drumWorkMachine.load();
         beat.drumDraft = false;
         std::erase_if (beat.lanes, [] (const seq::Lane& lane)
         {
@@ -837,24 +847,25 @@ int SliceLabProcessor::captureDrumPattern (juce::String& error)
 bool SliceLabProcessor::loadDrumWork (int index)
 {
     if (index < 0 || index >= sequencer.patternCount()) return false;
-    std::optional<DrumSynth::Kit> kit;
-    editSequencer ([index, &kit] (seq::Sequencer& s)
+    // a pattern of the other machine: switch the Drums page to that machine first (the pattern you
+    // were on stays in its own machine's place)
+    if (const int machine = seq::drumMachineOf (sequencer.patterns[(size_t) index]); machine != (drums.isHybrid() ? 1 : 0))
+        if (auto* hybrid = apvts.getParameter ("drum_hybrid"))
+            hybrid->setValueNotifyingHost (machine == 1 ? 1.0f : 0.0f);
+    editSequencer ([index] (seq::Sequencer& s)
     {
         const auto& saved = s.patterns[(size_t) index];
-        if (saved.drumKit) s.selectDrumWork (seq::drumMachineOf (saved));   // into its own machine's working pattern
+        s.selectDrumWork (seq::drumMachineOf (saved));   // into its own machine's working pattern
         auto work = saved;
         std::erase_if (work.lanes, [] (const seq::Lane& lane)
         {
             return lane.kind != seq::LaneKind::drum && lane.kind != seq::LaneKind::accent;
         });
         if (work.lanes.empty()) work.lanes = seq::Sequencer::defaultLanes();
-        work.drumKit.reset();      // the working pattern always plays the knobs as they are
         work.drumDraft = false;
-        kit = saved.drumKit;
         s.drumWork = std::move (work);
         s.drumWorkFrom = index;
     });
-    if (kit) kit->applyTo (apvts);   // the knobs go to where they were when it was saved
     return true;
 }
 
@@ -870,7 +881,7 @@ void SliceLabProcessor::clearDrumWork()
         s.drumWork.stepSize = stepSize;
         s.drumWork.swing = swing;
         s.drumWork.swingDivision = swingDivision;
-        s.drumWorkFrom = -1;
+        // it stays the same pattern: Clear empties that pattern (Start new pattern makes a new one)
     });
 }
 
@@ -883,8 +894,12 @@ void SliceLabProcessor::setDrumWorkMode (bool on)
     if (sequencer.toolbarTarget() == 0 && sequencer.isInternalPlay() && sequencer.getTakeState() == seq::TakeState::idle && ! sequencer.playsSong())
         sequencer.setInternalPlay (false);
     syncDrumWorkLocked();
-    if (on) matchDrumWorkToGridLoop();
     sequencer.drumWorkMode = on;
+    if (on)
+    {
+        reloadDrumWorkLocked();   // as its pattern is now (the Seq or Grid page may have changed it)
+        matchDrumWorkToGridLoop();
+    }
     ++seqVersion;
 }
 
@@ -913,7 +928,6 @@ int SliceLabProcessor::captureBassPattern (juce::String& error)
         auto line = s.bassWork;
         std::erase_if (line.lanes, [] (const seq::Lane& lane) { return lane.kind != seq::LaneKind::bass; });
         line.bassSound = sound;
-        line.drumKit.reset();
         line.drumDraft = false;
         s.claim (slot) = std::move (line);
         s.bassWorkFrom = slot;
@@ -932,7 +946,6 @@ bool SliceLabProcessor::loadBassWork (int index)
         std::erase_if (work.lanes, [] (const seq::Lane& lane) { return lane.kind != seq::LaneKind::bass; });
         sound = work.bassSound;
         work.bassSound.reset();    // the working pattern plays the knobs as they are
-        work.drumKit.reset();
         work.drumDraft = false;
         s.bassWork = std::move (work);
         s.bassWorkFrom = index;
@@ -988,28 +1001,37 @@ bool SliceLabProcessor::syncTrackWorkLocked()
 
 namespace
 {
-    // the Tracks / Bass working pattern's own lanes: track `uid`'s pads, or the bass (uid 0)
+    // Which working pattern: track `uid`'s pads (uid > 0), the bass (0), or the drums of a machine
+    // (drumsUid (0) Analog, drumsUid (1) Hybrid).
+    constexpr int drumsUid (int machine) noexcept { return -1 - machine; }
+    constexpr int drumsMachine (int uid) noexcept { return -1 - uid; }
+
+    // the working pattern's own lanes
     bool ownLane (const seq::Lane& lane, int uid) noexcept
     {
+        if (uid < 0) return lane.kind == seq::LaneKind::drum || lane.kind == seq::LaneKind::accent;
         return uid > 0 ? lane.kind == seq::LaneKind::trackPad && lane.trackUid == uid : lane.kind == seq::LaneKind::bass;
     }
     bool ownPart (const seq::PatternPart& part, int uid) noexcept
     {
+        if (uid < 0) return part.kind == seq::RowKind::drums;
         return uid > 0 ? part.kind == seq::RowKind::track && part.trackUid == uid : part.kind == seq::RowKind::bass;
     }
-    // a pattern slot holding another instrument's part: not this working pattern's any more
+    // a pattern slot holding another instrument's part (or the other drum machine's): not this
+    // working pattern's any more
     bool heldByOther (const seq::Pattern& p, int uid)
     {
         const auto parts = seq::partsOf (p);
+        if (uid < 0 && ! parts.empty() && seq::drumMachineOf (p) != drumsMachine (uid)) return true;
         return std::any_of (parts.begin(), parts.end(), [uid] (const seq::PatternPart& part) { return ! ownPart (part, uid); });
     }
     seq::Pattern ownCopy (const seq::Pattern& p, int uid)
     {
         auto copy = p;
         std::erase_if (copy.lanes, [uid] (const seq::Lane& lane) { return ! ownLane (lane, uid); });
-        copy.drumKit.reset();
         copy.drumDraft = false;
-        if (uid > 0) copy.cutoff.fill (-1);
+        if (uid >= 0) copy.cutoff.fill (-1);   // the filter automation belongs to the drums
+        copy.drumMachine = uid < 0 ? drumsMachine (uid) : 0;
         return copy;
     }
 
@@ -1025,6 +1047,7 @@ namespace
             if (! content) { from = -1; return; }   // nothing yet: no slot taken
             slot = s.emptyPatternSlot();
             if (slot < 0) return;                    // the most patterns a set can have: it stays on this page
+            if (s.lastTake.load() == slot) s.lastTake = -1;   // Delete take no longer means this pattern
         }
         auto& dest = s.claim (slot);
         if (! content)
@@ -1036,6 +1059,7 @@ namespace
             fresh.stepSize = copy.stepSize;
             fresh.swing = copy.swing;
             fresh.swingDivision = copy.swingDivision;
+            fresh.drumMachine = copy.drumMachine;
             dest = std::move (fresh);
         }
         else
@@ -1063,12 +1087,14 @@ namespace
             fresh.stepSize = work.stepSize;
             fresh.swing = work.swing;
             fresh.swingDivision = work.swingDivision;
+            if (uid < 0) fresh.lanes = seq::Sequencer::defaultLanes();
             work = std::move (fresh);
             from = -1;
             return;
         }
         auto copy = ownCopy (p, uid);
         copy.bassSound.reset();
+        if (uid < 0 && copy.lanes.empty()) copy.lanes = seq::Sequencer::defaultLanes();
         work = std::move (copy);
     }
 }
@@ -1076,6 +1102,7 @@ namespace
 void SliceLabProcessor::mirrorWorkLocked()
 {
     auto& s = sequencer;
+    if (s.drumWorkMode.load()) mirrorWork (s, s.drumWork, s.drumWorkFrom, drumsUid (s.drumWorkMachine.load()));
     if (s.trackWorkMode.load() && s.trackWorkUid.load() > 0) mirrorWork (s, s.trackWork, s.trackWorkFrom, s.trackWorkUid.load());
     if (s.bassWorkMode.load()) mirrorWork (s, s.bassWork, s.bassWorkFrom, 0);
 }
@@ -1084,6 +1111,12 @@ void SliceLabProcessor::reloadTrackWorkLocked()
 {
     auto& s = sequencer;
     if (s.trackWorkMode.load() && s.trackWorkUid.load() > 0) reloadWork (s, s.trackWork, s.trackWorkFrom, s.trackWorkUid.load());
+}
+
+void SliceLabProcessor::reloadDrumWorkLocked()
+{
+    auto& s = sequencer;
+    if (s.drumWorkMode.load()) reloadWork (s, s.drumWork, s.drumWorkFrom, drumsUid (s.drumWorkMachine.load()));
 }
 
 void SliceLabProcessor::reloadBassWorkLocked()
@@ -1123,7 +1156,12 @@ void SliceLabProcessor::startNewWorkPattern (bool recordHistory)
             w = std::move (p);
             from = -1;   // before the mirror: the pattern it was keeps its steps
         };
-        if (s.trackWorkMode.load()) fresh (s.trackWork, s.trackWorkFrom);
+        if (s.drumWorkMode.load())
+        {
+            fresh (s.drumWork, s.drumWorkFrom);
+            s.drumWork.lanes = seq::Sequencer::defaultLanes();
+        }
+        else if (s.trackWorkMode.load()) fresh (s.trackWork, s.trackWorkFrom);
         else if (s.bassWorkMode.load()) fresh (s.bassWork, s.bassWorkFrom);
     }, recordHistory);
 }
@@ -1162,7 +1200,6 @@ int SliceLabProcessor::captureTrackPattern (juce::String& error)
     {
         auto copy = s.trackWork;
         std::erase_if (copy.lanes, [uid] (const seq::Lane& lane) { return lane.kind != seq::LaneKind::trackPad || lane.trackUid != uid; });
-        copy.drumKit.reset();
         copy.drumDraft = false;
         copy.cutoff.fill (-1);
         s.claim (slot) = std::move (copy);
@@ -1182,7 +1219,6 @@ bool SliceLabProcessor::loadTrackWork (int index)
         if (uid <= 0) return;
         auto work = s.patterns[(size_t) index];
         std::erase_if (work.lanes, [uid] (const seq::Lane& lane) { return lane.kind != seq::LaneKind::trackPad || lane.trackUid != uid; });
-        work.drumKit.reset();
         work.drumDraft = false;
         work.cutoff.fill (-1);
         s.trackWork = std::move (work);
@@ -1227,6 +1263,7 @@ bool SliceLabProcessor::syncDrumWorkLocked()
     // Each machine has its own working pattern: picking the other machine brings its beat
     // forward (a fresh one the first time), and the one you leave keeps its steps for later.
     if (! sequencer.selectDrumWork (drums.isHybrid() ? 1 : 0)) return false;
+    reloadDrumWorkLocked();   // as its pattern is now
     if (sequencer.drumWorkMode.load()) matchDrumWorkToGridLoop();
     return true;
 }
@@ -1243,10 +1280,10 @@ void SliceLabProcessor::syncDrumWorkMachine()
 
 void SliceLabProcessor::matchDrumWorkToGridLoop()
 {
-    // With a Grid loop on, the working pattern is as long as the loop. A shorter beat is repeated
-    // to fill it, so it sounds the same; a longer one keeps its steps past the end, out of sight.
+    // With a Grid loop on, a new (still empty) drum pattern starts as long as the loop. A pattern
+    // with steps is a real pattern, maybe on the Grid: its length is yours to change.
     const auto& song = sequencer.song;
-    if (! song.loop) return;
+    if (! song.loop || ! seq::partsOf (sequencer.drumWork).empty()) return;
     auto& work = sequencer.drumWork;
     const int bars = juce::jmax (1, song.loopEnd - song.loopStart + 1);
     const int steps = juce::jlimit (1, seq::kMaxSteps, juce::roundToInt (bars * seq::kBeatsPerBar / seq::stepBeats (work.stepSize)));
@@ -1404,13 +1441,13 @@ void SliceLabProcessor::fireSequencerEvent (const seq::Event& e)
     if (e.kind == seq::LaneKind::drum)
     {
         const bool played = e.playedVelocity >= 0.0f;
-        // a saved pattern plays its saved knob positions; the Drums page's working pattern plays the knobs as they are.
-        // On the Grid, a Drums row plays its own machine.
-        const DrumSynth::Kit* kit = nullptr;
-        if (e.pattern >= 0 && e.pattern < sequencer.patternCount())
-            if (const auto& saved = sequencer.patterns[(size_t) e.pattern].drumKit) kit = &*saved;
+        // every drum pattern plays the knobs as they are, on its own machine (on the Grid, the
+        // Drums row's machine; the Drums page's working pattern, the machine selected there)
+        int machine = e.machine;
+        if (machine < 0 && e.pattern >= 0 && e.pattern < sequencer.patternCount())
+            machine = seq::drumMachineOf (sequencer.patterns[(size_t) e.pattern]);
         drums.trigger (e.index, e.accent || (played && e.playedVelocity >= 110.0f / 127.0f),
-                       e.level * (played ? e.playedVelocity : 1.0f), kit, e.machine);
+                       e.level * (played ? e.playedVelocity : 1.0f), nullptr, machine);
         return;
     }
     if (e.kind == seq::LaneKind::bass)
@@ -1472,13 +1509,11 @@ void SliceLabProcessor::setToolbarPlayback (int target, bool play)
 void SliceLabProcessor::openPattern (int index, bool recallDrumKit)
 {
     const HistoryEdit history (*this);
-    std::optional<DrumSynth::Kit> kit;
+    juce::ignoreUnused (recallDrumKit);   // drum patterns play the knobs as they are
     {
         const juce::SpinLock::ScopedLockType lock (dataLock);
         sequencer.current = sequencer.patternIndex (index);
-        if (recallDrumKit) kit = sequencer.patterns[(size_t) sequencer.current.load()].drumKit;
     }
-    if (kit) kit->applyTo (apvts);
     ++seqVersion;
 }
 
@@ -1486,13 +1521,10 @@ void SliceLabProcessor::auditionPattern (int index)
 {
     const int previous = sequencer.current.load();
     const HistoryEdit history (*this);
-    std::optional<DrumSynth::Kit> kit;
     {
         const juce::SpinLock::ScopedLockType lock (dataLock);
         sequencer.auditionAlongside (index, previous);
-        if (index != previous) kit = sequencer.patterns[(size_t) sequencer.patternIndex (index)].drumKit;
     }
-    if (kit) kit->applyTo (apvts);
     ++seqVersion;
 }
 
@@ -3255,12 +3287,12 @@ int SliceLabProcessor::pullPart (const SliceLabProcessor& source, const Pullable
     p.drumDraft = false;
     if (part.kind == seq::RowKind::drums)
     {
-        if (! p.drumKit) p.drumKit = source.drums.captureKit (machine);   // the knobs it played with there
+        p.drumMachine = machine;   // on the same machine as there; it plays this set's knobs
     }
     else
     {
         p.cutoff.fill (-1);
-        p.drumKit.reset();
+        p.drumMachine = 0;
     }
     if (part.kind == seq::RowKind::bass)
     {

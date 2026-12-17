@@ -91,7 +91,7 @@ On every page, they sit at the right end of the banner directly below the naviga
 Next to them are the master transport buttons: green **Play** plays the Grid arrangement as arranged (an empty Grid
 plays nothing), except on the **Drums** and **Bass** pages, where it loops that page's own pattern, so you can start
 a song there and hear the beat or bass line as you build it. **Stop** stops whatever is playing, and red **Rec**
-records a new pattern for the page that's open (on Drums: the pads, into the working pattern).
+records a new pattern for the page that's open (on Drums: the pads, onto the steps as it loops).
 A short note beside them says what Play and Rec will do on this page.
 **Erase** (as on an MPC; no button yet: SliceBox's control panel holds it with Shift + Tap Tempo, through
 `setErase`): while it's held and a pattern plays, each pad or key you hold clears its own steps as the
@@ -328,35 +328,36 @@ A step sequencer runs across the whole plugin: it plays the drums, and also **ch
 - **Bass lane**: **+ ADD LANE → Bass** gives the pattern its own bass notes, played by the Bass page's synth.
   Each on-step shows its note (C1 ...) and length (L2 = two steps). Drag a step up or down (or use the mouse
   wheel) to change its note; a click without dragging switches it off. In **Repeat** mode a click lengthens the note.
-- On **Drums** you build a **working pattern**. It isn't in the bank, the Patterns page or the Grid. The strip above
-  the voices shows what it is based on ("Working pattern · based on Pattern 3", or "not saved yet"). The strip's own
-  **Play** loops it on its own, always with the knobs as they are now, so every step and knob change is heard
-  straight away. Click the strip to **load** a saved drum pattern into it (this also sets the knobs it was saved
-  with) or to clear all steps. Leaving the Drums page stops it.
-- **Each machine has its own working pattern**, like two tracks sharing one page. Picking Hybrid brings up
-  Hybrid's beat (empty the first time) and Analog's waits, steps intact, until you pick Analog again. A beat
-  always plays on its own machine, so switching never changes how another beat sounds. Loading a saved
-  pattern puts it on the machine it was saved with.
-- While the **Grid** plays (top Play), the working pattern plays along with it in place of the Grid's Drums row
-  for the machine selected (Analog or Hybrid). The other machine's row keeps playing, so you can try out a
-  Hybrid beat over the Analog one you already arranged, or the other way round. You hear new steps against
-  your arranged samples and bass, and its playhead moves. With the Grid's **Loop** on,
-  the working pattern is as long as the loop and the step pages show all of it (a 4-bar loop shows steps 1-64).
-  A shorter beat is repeated to fill the loop, so it sounds the same.
-- The top **Play** on Drums loops the working pattern (the strip's own Play does the same).
-- The top **Rec** on Drums **records the pads** into the working pattern as it loops, like overdubbing on an MPC:
-  from a stop it counts in (Rec's count-in bars, with the click) and starts the loop; while it plays it records
-  straight away. Each hit lands on the nearest step, a hit of velocity 110 or more on the Accent lane too, and the
-  loop keeps going, so you can add the kick, then the snare, then the hats. **Rec** again (or Stop, or leaving the
-  page) stops recording. One **Undo** takes back one pass.
-- **Shift+Rec** (or **Save as a new pattern** in the working pattern's menu) saves the working pattern as a
-  **new pattern** in the next free slot, with the drum machine
-  (it then shows in that machine's Grid row drop-down, ready to place) and every voice knob (hi-hat Decay, Tune, Tone where available, and Level). Nothing starts or stops, and the working
-  pattern stays as it is. Keep changing it and save again for the next version as another pattern.
-  Saved patterns play with the knobs they were saved with; to change one, load it, adjust, and save again.
+- **Drums: the pattern bar.** The bar above the voices shows the drum pattern you're on: a real pattern, the same
+  one the Seq, Patterns and Grid pages show, kept as you go, so there's nothing to save. Its own **Play** loops it.
+  **Every drum pattern plays the knobs as they are now**, on the Drums page, the Seq page and the Grid alike: the
+  sound belongs to the drum machine, not to the pattern, so a knob change is heard in every beat that machine
+  plays. Opening a pattern never moves the knobs. Leaving the Drums page stops the loop.
+- The top **Rec** on Drums records a **new** drum pattern, **recording the pads** onto its steps as it loops, like
+  overdubbing on an MPC: from a stop it counts in (Rec's count-in bars, with the click) and starts the loop; while
+  it plays it records straight away. Each hit lands on the nearest step, a hit of velocity 110 or more on the Accent
+  lane too, and the loop keeps going, so you can add the kick, then the snare, then the hats. The pattern you were
+  on stays as it is (if it's still empty, Rec records into it). **Overdub** (beside the bar's Play, or
+  **Shift+Rec**) records on top of the pattern you're on instead. **Rec** or **Overdub** again (or Stop, or leaving
+  the page) stops recording. One **Undo** takes back one pass (after Rec, to the pattern you were on).
+- The **arrows** step through the selected machine's drum patterns; past the last one is a new, empty pattern.
+  The bar's menu also has **Start new pattern**, **Open another drum pattern**, **Duplicate as a new pattern**
+  (for a variation: you're on the copy afterwards, and the original stays as it was) and **Clear this pattern's
+  steps**.
+- **Each machine has its own patterns**, like two tracks sharing one page. Picking Hybrid brings up the Hybrid
+  pattern you were last on (an empty one the first time), and Analog's waits until you pick Analog again. A drum
+  pattern always plays on its own machine and goes on that machine's Grid row. Opening a pattern of the other
+  machine switches the page to that machine.
+- While the **Grid** plays (top Play), the pattern on the Drums page plays along with it in place of the Grid's
+  Drums row for the machine selected (Analog or Hybrid). The other machine's row keeps playing, so you can try out
+  a Hybrid beat over the Analog one you already arranged, or the other way round. With the Grid's **Loop** on, a
+  new, empty drum pattern starts as long as the loop.
+- Sets saved when the Drums page had a working pattern you saved by hand open with it as the pattern it was
+  saved as, or, if it had changed since, as a new pattern of its own (the saved one stays as it was). Their saved
+  drum patterns now play the knobs as they are.
 - For live **takes**, **Rec** records the Bass synth on Bass and the selected track on the other pages.
   On Drums, choose **Record live drum hits** in the menu beside Rec. The source is fixed when you arm
-  the take. A live drum take saves its knob positions when armed. Other instruments can sound in the
+  the take. A live drum take goes on the machine selected. Other instruments can sound in the
   background without adding notes to it.
   A bass key sounds for exactly as long as you hold it, while recording or not: the note being recorded
   isn't played back over your key, and a sequenced note of the same pitch ending doesn't cut it short.
@@ -382,7 +383,7 @@ A step sequencer runs across the whole plugin: it plays the drums, and also **ch
 ## Patterns
 
 The **PATTERNS** page lists every pattern with steps or recorded hits. Each row shows its instrument, length,
-and steps. **Open** goes to its instrument page and restores a saved drum kit on **Drums**.
+and steps. **Open** goes to its instrument page and shows the pattern there (a drum pattern switches the Drums page to its machine).
 
 Use **▶** on patterns from different instruments to hear them together, or the same instrument to switch
 variations. **❚❚** pauses audition playback. **■** stops it and goes back to the start. These controls are
@@ -395,7 +396,7 @@ project opens, SliceLab splits mixed patterns into separate instrument patterns 
 The **GRID** page builds a song from your patterns, one row per instrument: the **drums** (a **Drums Analog**
 and a **Drums Hybrid** row, one per drum machine), the **chops** of the program on screen, the **bass**, and each
 **track**, in the order you made them (track 1 at the top). A row shows up as soon as a pattern has steps for
-that instrument. A drum pattern goes on the row of the machine it was saved with, and that row's drop-down only
+that instrument. A drum pattern goes on the row of the machine it was made on, and that row's drop-down only
 lists those patterns; both Drums rows can play at once. Sets saved before there were two rows move their Hybrid
 patterns' blocks to the Hybrid row.
 

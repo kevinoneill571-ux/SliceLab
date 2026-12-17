@@ -368,10 +368,42 @@ namespace
         if (source.kind != RowKind::drums)
         {
             pattern.cutoff.fill (-1);
-            pattern.drumKit.reset();
+            pattern.drumMachine = 0;
             pattern.drumDraft = false;
         }
         if (source.kind != RowKind::bass) pattern.bassSound.reset();
+    }
+}
+
+namespace
+{
+    bool sameDrums (const Pattern& a, const Pattern& b)
+    {
+        if (a.length != b.length || a.stepSize != b.stepSize || a.swing != b.swing || a.swingDivision != b.swingDivision
+            || a.cutoff != b.cutoff)
+            return false;
+        const auto drumLanes = [] (const Pattern& p)
+        {
+            std::vector<const Lane*> v;
+            for (const auto& l : p.lanes)
+                if ((l.kind == LaneKind::drum || l.kind == LaneKind::accent)
+                    && (! l.hits.empty() || std::any_of (l.steps.begin(), l.steps.end(), [] (const Step& st) { return st.on; })))
+                    v.push_back (&l);
+            return v;
+        };
+        const auto la = drumLanes (a), lb = drumLanes (b);
+        if (la.size() != lb.size()) return false;
+        for (size_t i = 0; i < la.size(); ++i)
+        {
+            const auto& x = *la[i];
+            const auto& y = *lb[i];
+            if (x.kind != y.kind || x.index != y.index || x.length != y.length || x.steps != y.steps || x.hits.size() != y.hits.size())
+                return false;
+            for (size_t h = 0; h < x.hits.size(); ++h)
+                if (x.hits[h].step != y.hits[h].step || x.hits[h].phase != y.hits[h].phase || x.hits[h].velocity != y.hits[h].velocity)
+                    return false;
+        }
+        return true;
     }
 }
 
@@ -618,7 +650,6 @@ void Sequencer::deletePart (int index, RowKind kind, int trackUid)
     {
         for (auto& l : p.lanes) if (laneInPart (l, kind, trackUid)) l.clear();
         p.cutoff.fill (-1);
-        p.drumKit.reset();
         p.drumDraft = false;
     }
     else
@@ -701,7 +732,7 @@ bool Sequencer::selectTrackWork (int uid)
 
 int drumMachineOf (const Pattern& p) noexcept
 {
-    return p.drumKit && p.drumKit->hybrid ? 1 : 0;
+    return p.drumMachine == 1 ? 1 : 0;
 }
 
 bool patternHasRow (const Pattern& p, const SongRow& row) noexcept
@@ -1424,7 +1455,7 @@ juce::ValueTree Sequencer::toTree (const std::function<int (int)>& uidToIndex) c
         if (p.swing != 50) pt.setProperty ("swing", p.swing, nullptr);
         if (p.swingDivision != 16) pt.setProperty ("swingDivision", p.swingDivision, nullptr);
         if (p.drumDraft) pt.setProperty ("drumDraft", true, nullptr);
-        if (p.drumKit) pt.appendChild (p.drumKit->toTree(), nullptr);
+        if (p.drumMachine == 1) pt.setProperty ("machine", 1, nullptr);
         if (p.bassSound) pt.appendChild (p.bassSound->toTree(), nullptr);
         if (p.hasCutoff())
         {
@@ -1487,6 +1518,7 @@ juce::ValueTree Sequencer::toTree (const std::function<int (int)>& uidToIndex) c
             const int from = m == machine ? drumWorkFrom.load() : drumWorkOtherFrom;
             juce::ValueTree wt ("DRUM_WORK");
             wt.setProperty ("machine", m, nullptr);
+            wt.setProperty ("bound", true, nullptr);   // it is that pattern (no separate save)
             if (from >= 0) wt.setProperty ("from", from, nullptr);
             wt.appendChild (patternTree (work), nullptr);
             t.appendChild (wt, nullptr);
@@ -1595,8 +1627,10 @@ void Sequencer::fromTree (const juce::ValueTree& t, const std::function<int (int
         p.swing = juce::jlimit (kSwingMin, kSwingMax, (int) pt.getProperty ("swing", legacySwing));
         p.swingDivision = (int) pt.getProperty ("swingDivision", p.stepSize == eighth ? 8 : 16) == 8 ? 8 : 16;
         p.drumDraft = (bool) pt.getProperty ("drumDraft", false);
+        // sets from before drum patterns played the knobs kept a copy of them: only its machine counts now
         if (const auto kit = pt.getChildWithName ("DRUM_KIT"); kit.isValid())
-            p.drumKit = DrumSynth::Kit::fromTree (kit);
+            p.drumMachine = DrumSynth::Kit::fromTree (kit).hybrid ? 1 : 0;
+        p.drumMachine = juce::jlimit (0, 1, (int) pt.getProperty ("machine", p.drumMachine));
         p.bassSound = BassSynth::Sound::fromTree (pt.getChildWithName ("BASS_SOUND"));
         p.cutoff.fill (-1);
         for (const auto& tok : juce::StringArray::fromTokens (pt.getProperty ("cutoff").toString(), " ", {}))
@@ -1658,6 +1692,7 @@ void Sequencer::fromTree (const juce::ValueTree& t, const std::function<int (int
 
     int pi = 0;
     bool hadWork = false;
+    std::array<bool, 2> drumWorkBound { false, false };
     for (const auto& pt : t)
     {
         if (pt.hasType ("SONG"))
@@ -1721,10 +1756,25 @@ void Sequencer::fromTree (const juce::ValueTree& t, const std::function<int (int
             auto& work = machine == 0 ? drumWork : drumWorkOther;
             if (const auto w = pt.getChildWithName ("PATTERN"); w.isValid()) readPattern (work, w);
             if (machine == 0) drumWorkFrom = from; else drumWorkOtherFrom = from;
+            drumWorkBound[(size_t) machine] = (bool) pt.getProperty ("bound", false);
             continue;
         }
         if (! pt.hasType ("PATTERN") || pi >= patternCount()) continue;
         readPattern (patterns[(size_t) pi++], pt);
+    }
+
+    // A set saved while the Drums page's working pattern was a draft you saved by hand: if it had
+    // changed since it was saved, it becomes a new pattern of its own (the saved one, maybe on the
+    // Grid, stays as it was). Now the working pattern is the pattern it shows.
+    for (int machine = 0; machine < 2; ++machine)
+    {
+        const auto& work = machine == 0 ? drumWork : drumWorkOther;
+        const int from = machine == 0 ? drumWorkFrom.load() : drumWorkOtherFrom;
+        if (! hadWork || drumWorkBound[(size_t) machine] || from < 0 || from >= patternCount()) continue;
+        if (! sameDrums (work, patterns[(size_t) from]))
+        {
+            if (machine == 0) drumWorkFrom = -1; else drumWorkOtherFrom = -1;
+        }
     }
 
     // a set saved before the working pattern: start it from the drums of the pattern that was open
@@ -1738,7 +1788,6 @@ void Sequencer::fromTree (const juce::ValueTree& t, const std::function<int (int
             auto& work = hybrid ? drumWorkOther : drumWork;
             work = patterns[(size_t) open];
             std::erase_if (work.lanes, [] (const Lane& l) { return l.kind != LaneKind::drum && l.kind != LaneKind::accent; });
-            work.drumKit.reset();
             work.drumDraft = false;
             if (hybrid) drumWorkOtherFrom = open; else drumWorkFrom = open;
         }

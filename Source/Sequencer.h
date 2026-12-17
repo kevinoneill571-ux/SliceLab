@@ -103,7 +103,9 @@ namespace seq
         int swingDivision = 16;      // 16 = swing the 16ths, 8 = swing the 8ths
         std::vector<Lane> lanes;
         bool drumDraft = false;      // first save of a drum part made alongside another instrument
-        std::optional<DrumSynth::Kit> drumKit; // recorded knob positions; older patterns use the live kit
+        /** Drum patterns: the machine they play on (0 Analog, 1 Hybrid). They play that machine's
+            knobs as they are: the sound belongs to the drums, not to the pattern. */
+        int drumMachine = 0;
         /** The bass sound its notes play (a bassline pulled from another set brings its own); none = the
             Bass page's knobs, as they are. */
         std::optional<BassSynth::Sound> bassSound;
@@ -181,8 +183,7 @@ namespace seq
     int patternBars (const Pattern&) noexcept;
     /** Does this pattern have any steps for this row's instrument? */
     bool patternHasRow (const Pattern&, const SongRow&) noexcept;
-    /** The drum machine a pattern was saved with: 0 Analog, 1 Hybrid. Patterns without saved
-        knobs (older sets) count as Analog. Its blocks go on that machine's Drums row. */
+    /** The drum machine a pattern plays on: 0 Analog, 1 Hybrid. Its blocks go on that machine's Drums row. */
     int drumMachineOf (const Pattern&) noexcept;
 
     struct RecordingSource

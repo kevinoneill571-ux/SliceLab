@@ -255,39 +255,51 @@ SeqTransport::SeqTransport (SliceLabProcessor& p) : proc (p)
 std::vector<int> SeqTransport::ownPatterns() const
 {
     const auto& s = proc.getSequencer();
-    const bool tracks = tracksWork();
-    const int uid = s.trackWorkUid.load();
+    const bool tracks = tracksWork(), bass = ! tracks && bassWork();
+    const int uid = s.trackWorkUid.load(), machine = s.drumWorkMachine.load();
     std::vector<int> own;
     for (int i = 0; i < s.patternCount(); ++i)
     {
-        const auto parts = seq::partsOf (s.patterns[(size_t) i]);
-        if (std::any_of (parts.begin(), parts.end(), [tracks, uid] (const seq::PatternPart& part)
-                         { return tracks ? part.kind == seq::RowKind::track && part.trackUid == uid : part.kind == seq::RowKind::bass; }))
+        const auto& p = s.patterns[(size_t) i];
+        const auto parts = seq::partsOf (p);
+        if (std::any_of (parts.begin(), parts.end(), [&] (const seq::PatternPart& part)
+                         {
+                             if (tracks) return part.kind == seq::RowKind::track && part.trackUid == uid;
+                             if (bass) return part.kind == seq::RowKind::bass;
+                             return part.kind == seq::RowKind::drums && seq::drumMachineOf (p) == machine;
+                         }))
             own.push_back (i);
     }
     return own;
+}
+
+void SeqTransport::openOwn (int pattern)
+{
+    if (tracksWork()) proc.loadTrackWork (pattern);
+    else if (bassWork()) proc.loadBassWork (pattern);
+    else proc.loadDrumWork (pattern);
 }
 
 void SeqTransport::stepPattern (int delta)
 {
     if (boundWork())
     {
-        // Tracks and Bass: through this instrument's patterns; past the last, a new one
+        // Drums, Tracks and Bass: through this instrument's patterns; past the last, a new one
         const auto own = ownPatterns();
         const int from = workFrom();
         const auto at = std::find (own.begin(), own.end(), from);
         const SliceLabProcessor::HistoryEdit history (proc);
         if (at == own.end())
         {
-            if (delta < 0 && ! own.empty()) { if (tracksWork()) proc.loadTrackWork (own.back()); else proc.loadBassWork (own.back()); }
+            if (delta < 0 && ! own.empty()) openOwn (own.back());
         }
         else if (delta < 0 && at != own.begin())
         {
-            if (tracksWork()) proc.loadTrackWork (*(at - 1)); else proc.loadBassWork (*(at - 1));
+            openOwn (*(at - 1));
         }
         else if (delta > 0)
         {
-            if (at + 1 != own.end()) { if (tracksWork()) proc.loadTrackWork (*(at + 1)); else proc.loadBassWork (*(at + 1)); }
+            if (at + 1 != own.end()) openOwn (*(at + 1));
             else proc.startNewWorkPattern();
         }
         refresh();
@@ -338,57 +350,37 @@ void SeqTransport::showWorkMenu()
 {
     const auto& s = proc.getSequencer();
     const bool tracks = tracksWork(), bass = ! tracks && bassWork();
-    const int uid = s.trackWorkUid.load();
     juce::PopupMenu load;
-    for (int i = 0; i < s.patternCount(); ++i)
+    for (const int i : ownPatterns())
     {
-        const auto parts = seq::partsOf (s.patterns[(size_t) i]);
-        for (const auto& part : parts)
-            if (tracks ? part.kind == seq::RowKind::track && part.trackUid == uid
-                       : part.kind == (bass ? seq::RowKind::bass : seq::RowKind::drums))
-            {
-                const double bars = part.steps * seq::stepBeats (s.patterns[(size_t) i].stepSize) / seq::kBeatsPerBar;
-                load.addItem (100 + i, "Pattern " + juce::String (i + 1) + juce::String::fromUTF8 (" \xc2\xb7 ") + seq::barsText (bars));
-                break;
-            }
+        const auto& p = s.patterns[(size_t) i];
+        int steps = 0;
+        for (const auto& part : seq::partsOf (p)) steps = juce::jmax (steps, part.steps);
+        const double bars = steps * seq::stepBeats (p.stepSize) / seq::kBeatsPerBar;
+        load.addItem (100 + i, "Pattern " + juce::String (i + 1) + juce::String::fromUTF8 (" \xc2\xb7 ") + seq::barsText (bars),
+                      i != workFrom());
     }
+    // the pattern itself: nothing to save
     juce::PopupMenu m;
-    if (tracks || bass)
-    {
-        // the pattern itself: nothing to save
-        m.addItem (3, "Start new pattern (or just Rec)");
-        m.addItem (4, "Overdub this pattern (Shift+Rec)", onOverdub != nullptr);
-        m.addSubMenu (tracks ? "Open another pattern of this track" : "Open another bass pattern", load, load.getNumItems() > 0);
-        m.addItem (2, "Duplicate as a new pattern", onSaveWork != nullptr && workFrom() >= 0);
-        m.addItem (1, "Clear this pattern's steps", workFrom() >= 0);
-    }
-    else
-    {
-        m.addItem (2, "Save as a new pattern (Shift+Rec)", onSaveWork != nullptr);
-        m.addSubMenu ("Load a saved drum pattern", load, load.getNumItems() > 0);
-        m.addItem (1, "Clear all steps");
-    }
+    m.addItem (3, "Start new pattern (or just Rec)");
+    m.addItem (4, "Overdub this pattern (Shift+Rec)", onOverdub != nullptr);
+    m.addSubMenu (tracks ? "Open another pattern of this track" : bass ? "Open another bass pattern" : "Open another drum pattern",
+                  load, load.getNumItems() > 0);
+    m.addItem (2, "Duplicate as a new pattern", onSaveWork != nullptr && workFrom() >= 0);
+    m.addItem (1, "Clear this pattern's steps", workFrom() >= 0);
     juce::Component::SafePointer<SeqTransport> safe (this);
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (patternBox), [safe, tracks, bass] (int r)
     {
         if (safe == nullptr || r <= 0) return;
         if (r == 3) safe->proc.startNewWorkPattern();
         else if (r == 4) { if (safe->onOverdub) safe->onOverdub(); }
-        else if (tracks && r != 2)
+        else if (r == 2) { if (safe->onSaveWork) safe->onSaveWork(); }
+        else
         {
             const SliceLabProcessor::HistoryEdit history (safe->proc);
-            if (r >= 100) safe->proc.loadTrackWork (r - 100);
-            else if (r == 1) safe->proc.clearTrackWork();
+            if (r >= 100) safe->openOwn (r - 100);
+            else if (r == 1) { if (tracks) safe->proc.clearTrackWork(); else if (bass) safe->proc.clearBassWork(); else safe->proc.clearDrumWork(); }
         }
-        else if (bass && r != 2)
-        {
-            const SliceLabProcessor::HistoryEdit history (safe->proc);
-            if (r >= 100) safe->proc.loadBassWork (r - 100);
-            else if (r == 1) safe->proc.clearBassWork();
-        }
-        else if (r >= 100) safe->proc.loadDrumWork (r - 100);
-        else if (r == 1) safe->proc.clearDrumWork();
-        else if (r == 2 && safe->onSaveWork) safe->onSaveWork();
         safe->refresh();
     });
 }
@@ -407,11 +399,11 @@ void SeqTransport::refresh()
         const int w = patternBox.getWidth();
         patternBox.setButtonText ((from >= 0 ? (w < 80 ? "Pat " : "Pattern ") + juce::String (from + 1)
                                              : juce::String (w < 110 ? "New" : "New pattern")) + arrow);
-        patternBox.setTooltip (juce::String (tracksWork() ? "This track's pattern: " : "The bass pattern: ")
+        patternBox.setTooltip (juce::String (tracksWork() ? "This track's pattern: " : bassWork() ? "The bass pattern: " : "The drum pattern: ")
             + "what Play loops, the same pattern the Seq and Grid pages show, "
-              "kept as you go.\n"
+              "kept as you go" + (drumsWork() ? ", played with the knobs as they are" : "") + ".\n"
               "Rec records a new pattern; Overdub (Shift+Rec) adds to this one. Undo takes a recording back. "
-              "The arrows step through " + (tracksWork() ? "this track's" : "the bass") + " patterns.");
+              "The arrows step through " + (tracksWork() ? "this track's" : bassWork() ? "the bass" : "this machine's drum") + " patterns.");
     }
     else if (work)
     {
@@ -429,8 +421,7 @@ void SeqTransport::refresh()
     else
     {
         patternBox.setButtonText ((patternBox.getWidth() < 80 ? "Pat " : "Pattern ") + juce::String (s.current.load() + 1));
-        patternBox.setTooltip (s.pattern().drumKit ? "Opening this pattern loads its saved drum settings. Knob tweaks apply to live hits and new captures."
-                                                 : "The pattern playing and on screen. Click to copy or clear it.");
+        patternBox.setTooltip ("The pattern playing and on screen. Click to copy or clear it.");
     }
     prev.setVisible (showArrows());
     next.setVisible (showArrows());
