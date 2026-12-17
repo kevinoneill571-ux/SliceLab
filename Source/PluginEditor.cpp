@@ -1027,9 +1027,13 @@ void SliceLabEditor::refreshToolbarPlayback()
                           : "Play: Grid arrangement (" + juce::String (blocks) + (blocks == 1 ? " block)" : " blocks)");
     const bool pageLoop = drumMode() || bassMode() || (tracksMode() && track != nullptr);   // Play loops the page's own pattern
     const bool loopPlaying = pageLoop && s.isRunning() && route == 0 && ! gridPlaying;
-    const juce::String loopName = "the working pattern";
+    // Tracks and Bass: the pattern itself (see SliceLabProcessor::mirrorWorkLocked); Drums: its working pattern
+    const int boundFrom = bassMode() ? s.bassWorkFrom.load() : tracksMode() ? s.trackWorkFrom.load() : -2;
+    const juce::String patternName = boundFrom >= 0 ? "Pattern " + juce::String (boundFrom + 1) : juce::String ("New pattern");
+    const juce::String loopName = boundFrom >= -1 ? (boundFrom >= 0 ? patternName : juce::String ("the new pattern"))
+                                                  : juce::String ("the working pattern");
     if (pageLoop) playLine = "Play: loops " + loopName;
-    if (loopPlaying) playLine = "Working pattern" + separator + "Playing";
+    if (loopPlaying) playLine = (boundFrom >= -1 ? patternName : juce::String ("Working pattern")) + separator + "Playing";
     if (gridPlaying) playLine = "Grid arrangement" + separator + "Playing";
     const bool drumRecording = drumMode() && proc.isDrumRecording();
 
@@ -1051,8 +1055,8 @@ void SliceLabEditor::refreshToolbarPlayback()
     }
     else if (drumRecording) recLine = "Recording Drums" + separator + "Rec again to stop";
     else if (drumMode())  recLine = "Rec: records the pads (Shift: saves)";
-    else if (bassMode())  recLine = "Rec: records the bass (Shift: saves)";
-    else if (track != nullptr) recLine = "Rec: records Track " + juce::String (index + 1) + " (Shift: saves)";
+    else if (bassMode())  recLine = "Rec: records the bass (Shift: new pattern)";
+    else if (track != nullptr) recLine = "Rec: records Track " + juce::String (index + 1) + " (Shift: new pattern)";
     else recLine = "Rec: select a track to record";
     toolbarTarget.setText (playLine + "\n" + recLine, juce::dontSendNotification);
 
@@ -1074,14 +1078,14 @@ void SliceLabEditor::refreshToolbarPlayback()
     toolbarRecord.setTooltip (taking ? (s.takeIsOverdub() ? "Stop recording; the working pattern keeps playing"
                                                             : "Finish the take and keep the pattern playing")
                               : drumRecording ? "Stop recording; the working pattern keeps playing"
-                                     : bassMode() ? "Record what you play into the working pattern as it loops, on top of what's there "
-                                                    "(from a stop, after a count-in). Rec again to stop: it saves for Seq and Grid. "
-                                                    "Shift+Rec saves the working pattern as a new pattern."
+                                     : bassMode() ? "Record what you play into the pattern as it loops, on top of what's there "
+                                                    "(from a stop, after a count-in), straight into the pattern the Seq and Grid pages show. "
+                                                    "Rec again to stop; Undo takes it back. Shift+Rec starts a new pattern."
                                      : drumMode() ? "Record the pads into the working pattern as it loops (from a stop, after a count-in). "
                                                     "Rec again to stop. Shift+Rec saves the working pattern as a new pattern for the Grid."
-                                                  : "Record the selected track's pads into its working pattern as it loops, on top of "
-                                                    "what's there (from a stop, after a count-in). Rec again to stop: it saves for Seq and Grid. "
-                                                    "Shift+Rec saves the working pattern as a new pattern.");
+                                                  : "Record the selected track's pads into its pattern as it loops, on top of what's there "
+                                                    "(from a stop, after a count-in), straight into the pattern the Seq and Grid pages show. "
+                                                    "Rec again to stop; Undo takes it back. Shift+Rec starts a new pattern.");
     if (toolbarRecordsSamples())
     {
         const auto st = proc.getRecState();
@@ -1174,13 +1178,13 @@ void SliceLabEditor::toggleToolbarRecord()
     {
         startToolbarTake ({ seq::LaneKind::bass, 0 });
     }
-    else if (bassMode())
+    else if (bassMode() || (tracksMode() && juce::ModifierKeys::currentModifiers.isShiftDown()))
     {
-        saveBassPattern();
-    }
-    else if (tracksMode() && juce::ModifierKeys::currentModifiers.isShiftDown())
-    {
-        saveTrackPattern();
+        // Shift+Rec on Bass or Tracks: an empty pattern for the next idea (the one you were on stays as it is)
+        proc.startNewWorkPattern();
+        setStatus ("New pattern: Rec records into it, and it takes the next empty pattern slot with its first note. "
+                   "The arrows go back to the others.");
+        transport.refresh();
     }
     else
     {
@@ -1214,9 +1218,10 @@ void SliceLabEditor::saveBassPattern()
     if (slot < 0) setStatus (error, true);
     else
     {
-        setStatus ("Saved as Pattern " + juce::String (slot + 1) + ", ready for the Grid. Recording now updates this pattern; "
-                   "Shift+Rec again starts the next one.");
+        setStatus ("Duplicated as Pattern " + juce::String (slot + 1) + ", and that's the one you're on now: changes go into it, "
+                   "and the pattern you copied stays as it was.");
         bassView.refresh();
+        transport.refresh();
     }
     refreshToolbarPlayback();
 }
@@ -1228,8 +1233,8 @@ void SliceLabEditor::saveTrackPattern()
     if (slot < 0) setStatus (error, true);
     else
     {
-        setStatus ("Saved as Pattern " + juce::String (slot + 1) + ", ready for the Grid. Recording now updates this pattern; "
-                   "Shift+Rec again starts the next one.");
+        setStatus ("Duplicated as Pattern " + juce::String (slot + 1) + ", and that's the one you're on now: changes go into it, "
+                   "and the pattern you copied stays as it was.");
         transport.refresh();
     }
     refreshToolbarPlayback();
@@ -1485,24 +1490,6 @@ void SliceLabEditor::timerCallback()
     }
     refreshTempoField();
     proc.drainDrumRecording();   // the Drums page's Rec: pads played go into the working pattern
-    {
-        // Rec stopped on the Tracks or Bass page: the working pattern saves itself for the Seq and Grid pages
-        juce::String error;
-        bool updated = false;
-        if (const int slot = proc.saveFinishedTake (error, updated); slot >= 0)
-        {
-            const auto name = "Pattern " + juce::String (slot + 1);
-            setStatus (updated ? name + " updated with what you recorded. Shift+Rec to start a new pattern instead."
-                               : "Recording saved as " + name + ", ready for the Seq and Grid pages. Recording again updates it; "
-                                 "Shift+Rec starts a new pattern.");
-            if (tracksMode()) transport.refresh();
-            if (bassMode()) bassView.refresh();
-        }
-        else if (error.isNotEmpty())
-        {
-            setStatus (error, true);
-        }
-    }
     {
         // the Grid kept playing on another page: when it stops, that page plays its own pattern again
         auto& sq = proc.getSequencerUnlocked();

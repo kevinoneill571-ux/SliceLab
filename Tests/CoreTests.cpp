@@ -1277,7 +1277,6 @@ int main()
                 p.currentTrack = 0;
                 p.setTrackWorkMode (true);   // as the editor does on the Tracks page
                 CHECK (&sq.pattern() == &sq.trackWork && sq.trackWorkUid.load() == first, "the Tracks page shows the selected track's working pattern");
-                CHECK (p.captureTrackPattern (error) < 0 && error.isNotEmpty(), "nothing to save before there are pad steps");
                 auto usedSlots = [&sq]
                 {
                     int used = 0;
@@ -1285,52 +1284,90 @@ int main()
                     return used;
                 };
 
-                // Rec: a take of the track's pads, into the working pattern, no slot
+                // Rec: the track's pads go straight into a real pattern, the one Seq and Grid show
                 sq.takeBars = 1;
-                CHECK (p.startRecordingTake (error, seq::RecordingSource { seq::LaneKind::trackPad, first }) == sq.trackWorkIndex(),
-                       "Rec on Tracks records into the track's working pattern");
                 juce::AudioBuffer<float> io (2, 512);
                 juce::MidiBuffer none;
-                for (int b = 0; b < 600 && sq.getTakeState() != seq::TakeState::recording; ++b) p.processBlock (io, none);
-                juce::MidiBuffer hit;
-                hit.addEvent (juce::MidiMessage::noteOn (1, 36, 1.0f), 0);
-                hit.addEvent (juce::MidiMessage::noteOff (1, 36), 100);
-                p.processBlock (io, hit);
-                p.drainRecordedHits();
-                sq.stopTake();
-                const auto parts = seq::partsOf (sq.trackWork);
-                CHECK (parts.size() == 1 && parts[0].kind == seq::RowKind::track && parts[0].trackUid == first && usedSlots() == 0,
-                       "the pad landed in the working pattern; no pattern slot used while recording");
-
-                bool updated = false;
-                const int a = p.saveFinishedTake (error, updated);
-                CHECK (a >= 0 && ! updated && usedSlots() == 1 && sq.trackWorkFrom.load() == a
-                       && seq::partsOf (sq.patterns[(size_t) a]).size() == 1 && seq::partsOf (sq.patterns[(size_t) a])[0].trackUid == first,
-                       "stopping Rec saves it as a new pattern, for Seq and Grid " + error.toStdString());
-                CHECK (p.saveFinishedTake (error, updated) < 0 && usedSlots() == 1, "and only once");
+                auto record = [&] (int note)
                 {
-                    // another pass: it updates that pattern rather than adding one
-                    CHECK (p.startRecordingTake (error, seq::RecordingSource { seq::LaneKind::trackPad, first }) == sq.trackWorkIndex(), "Rec again");
+                    CHECK (p.startRecordingTake (error, seq::RecordingSource { seq::LaneKind::trackPad, first }) == sq.trackWorkIndex(),
+                           "Rec on Tracks records the track's pattern");
                     for (int b = 0; b < 600 && sq.getTakeState() != seq::TakeState::recording; ++b) p.processBlock (io, none);
-                    juce::MidiBuffer other;
-                    other.addEvent (juce::MidiMessage::noteOn (1, 38, 1.0f), 0);
-                    other.addEvent (juce::MidiMessage::noteOff (1, 38), 100);
-                    p.processBlock (io, other);
+                    juce::MidiBuffer hit;
+                    hit.addEvent (juce::MidiMessage::noteOn (1, note, 1.0f), 0);
+                    hit.addEvent (juce::MidiMessage::noteOff (1, note), 100);
+                    p.processBlock (io, hit);
+                    p.drainRecordedHits();
                     sq.stopTake();
-                    const int again = p.saveFinishedTake (error, updated);
-                    CHECK (again == a && updated && usedSlots() == 1 && seq::partsOf (sq.patterns[(size_t) a]).size() == 1
-                           && sq.patterns[(size_t) a].lanes.size() == sq.trackWork.lanes.size() && sq.trackWork.lanes.size() >= 2,
-                           "the next pass updates the same pattern, with both pads");
-                    CHECK (p.startRecordingTake (error, seq::RecordingSource { seq::LaneKind::trackPad, first }) == sq.trackWorkIndex(), "Rec once more");
-                    sq.stopTake();
-                    CHECK (p.saveFinishedTake (error, updated) < 0 && usedSlots() == 1, "a pass with nothing played saves nothing");
-                }
+                };
+                auto lanesIn = [&sq, first] (int slot)
+                {
+                    int n = 0;
+                    if (slot >= 0)
+                        for (const auto& l : sq.patterns[(size_t) slot].lanes)
+                            if (l.kind == seq::LaneKind::trackPad && l.trackUid == first) ++n;
+                    return n;
+                };
+                record (36);
+                const int a = sq.trackWorkFrom.load();
+                CHECK (a >= 0 && usedSlots() == 1 && lanesIn (a) == 1 && seq::partsOf (sq.trackWork).size() == 1,
+                       "the recording is a pattern at once: no saving");
+
+                // Undo takes the whole recording back, pattern and all; Rec again starts afresh
+                p.undo();
+                CHECK (seq::partsOf (sq.trackWork).empty() && usedSlots() == 0, "Undo: the recording is gone from the page and from Seq");
+                record (38);
+                CHECK (sq.trackWorkFrom.load() >= 0 && usedSlots() == 1 && lanesIn (sq.trackWorkFrom.load()) == 1,
+                       "Rec after Undo records a fresh pattern, not on top of the one taken back");
+                const int fresh = sq.trackWorkFrom.load();
+
+                // another pass overdubs that same pattern
+                record (40);
+                CHECK (sq.trackWorkFrom.load() == fresh && usedSlots() == 1 && lanesIn (fresh) == 2, "Rec again adds to the same pattern");
+
+                // deleted on the Seq page: back on Tracks it's empty, and Rec starts again there
+                p.setTrackWorkMode (false);
+                p.editSequencer ([fresh] (seq::Sequencer& s) { s.deletePattern (fresh); });
+                p.setTrackWorkMode (true);
+                p.processBlock (io, none);   // the playback stopped with the page, as the audio thread sees it
+                CHECK (seq::partsOf (sq.trackWork).empty() && usedSlots() == 0, "a pattern deleted on the Seq page is gone from Tracks too");
+                record (36);
+                CHECK (usedSlots() == 1 && lanesIn (sq.trackWorkFrom.load()) == 1, "Rec records afresh");
+                const int one = sq.trackWorkFrom.load();
+
+                // Start new pattern (Shift+Rec): an empty one; the first keeps its steps
+                p.startNewWorkPattern();
+                CHECK (sq.trackWorkFrom.load() == -1 && seq::partsOf (sq.trackWork).empty() && usedSlots() == 1 && lanesIn (one) == 1,
+                       "Start new pattern: empty, taking no slot until something goes in; the last one stays");
+                record (38);
+                const int two = sq.trackWorkFrom.load();
+                CHECK (two >= 0 && two != one && usedSlots() == 2 && lanesIn (two) == 1 && lanesIn (one) == 1, "recording it makes a second pattern");
+                CHECK (p.loadTrackWork (one) && sq.trackWorkFrom.load() == one && seq::partsOf (sq.trackWork).size() == 1,
+                       "the arrows open the first again");
+                const int a2 = one, b2 = two;
+
+                // a step drawn by hand goes in too
+                p.editSequencer ([first] (seq::Sequencer& s)
+                {
+                    for (auto& l : s.trackWork.lanes)
+                        if (l.trackUid == first) { l.steps[7].on = true; break; }
+                });
+                bool drawn = false;
+                for (const auto& l : sq.patterns[(size_t) one].lanes) drawn = drawn || (l.trackUid == first && l.steps[7].on);
+                CHECK (drawn, "an edit on the page is in the pattern at once");
+
+                // Clear empties the pattern; it stays the same pattern
+                p.clearTrackWork();
+                CHECK (seq::partsOf (sq.trackWork).empty() && sq.trackWorkFrom.load() == one && lanesIn (one) == 0 && lanesIn (two) == 1,
+                       "Clear empties this pattern only");
+                p.undo();
+                CHECK (lanesIn (one) == 1 && seq::partsOf (sq.trackWork).size() == 1, "and Undo brings it back");
 
                 // another track has its own
                 p.currentTrack = 1;
                 p.syncTrackWork();
                 CHECK (sq.trackWorkUid.load() == second && seq::partsOf (sq.trackWork).empty() && sq.trackWorkFrom.load() == -1,
-                       "the next track's working pattern is its own (empty)");
+                       "the next track starts on a new pattern of its own");
                 p.editSequencer ([second] (seq::Sequencer& s)
                 {
                     seq::Lane l;
@@ -1339,30 +1376,28 @@ int main()
                     l.index = 3;
                     l.steps[2].on = true;
                     s.trackWork.lanes.push_back (l);
-                }, false);
-                const int b = p.captureTrackPattern (error);
-                CHECK (b >= 0 && b != a && seq::partsOf (sq.patterns[(size_t) b]).front().trackUid == second, "and saves as its own pattern");
+                });
+                const int b = sq.trackWorkFrom.load();
+                CHECK (b >= 0 && b != a2 && b != b2 && seq::partsOf (sq.patterns[(size_t) b]).front().trackUid == second, "and its pattern is its own");
+                CHECK (p.loadTrackWork (a2) && seq::partsOf (sq.trackWork).empty() && lanesIn (a2) == 1,
+                       "the first track's pattern brings none of its pads here, and isn't changed");
+                p.loadTrackWork (b);
 
                 juce::MemoryBlock state;
                 p.getStateInformation (state);
 
                 p.currentTrack = 0;
                 p.syncTrackWork();
-                CHECK (sq.trackWorkUid.load() == first && seq::partsOf (sq.trackWork).size() == 1 && sq.trackWorkFrom.load() == a,
-                       "back on the first track, its working pattern is as it was");
-                p.clearTrackWork();
-                CHECK (seq::partsOf (sq.trackWork).empty() && sq.trackWorkFrom.load() == -1, "Clear empties it");
-                CHECK (p.loadTrackWork (a) && seq::partsOf (sq.trackWork).size() == 1 && sq.trackWorkFrom.load() == a,
-                       "Load brings the saved pattern back into it");
-                CHECK (p.loadTrackWork (b) && seq::partsOf (sq.trackWork).empty(), "another track's pattern brings none of its pads here");
+                CHECK (sq.trackWorkUid.load() == first && seq::partsOf (sq.trackWork).size() == 1 && sq.trackWorkFrom.load() == one,
+                       "back on the first track, it's on its pattern as it was");
 
                 SliceLabProcessor q;
                 q.setStateInformation (state.getData(), (int) state.getSize());
                 auto& qs = q.getSequencerUnlocked();
                 bool firstKept = false;
-                for (const auto& w : qs.trackWorkParked) firstKept = firstKept || (w.uid == q.getTrack (0).uid && w.from == a);
+                for (const auto& w : qs.trackWorkParked) firstKept = firstKept || (w.uid == q.getTrack (0).uid && w.from == one);
                 CHECK ((qs.trackWorkUid.load() == q.getTrack (1).uid && qs.trackWorkFrom.load() == b) && firstKept,
-                       "a saved set keeps each track's working pattern");
+                       "a saved set keeps the pattern each track is on");
 
                 p.setTrackWorkMode (false);
                 CHECK (&sq.pattern() != &sq.trackWork, "leaving Tracks, the slots are on screen again");
@@ -1714,7 +1749,7 @@ int main()
             juce::String error;
             p.setBassWorkMode (true);   // as the editor does on the Bass page
             CHECK (&sq.pattern() == &sq.bassWork && sq.workIndex() == sq.bassWorkIndex(), "the Bass page edits its working pattern");
-            CHECK (p.captureBassPattern (error) < 0 && error.isNotEmpty(), "nothing to save without bass notes");
+            CHECK (p.captureBassPattern (error) < 0 && error.isNotEmpty(), "nothing to duplicate without bass notes");
 
             auto addNote = [&p] (int step, int note)
             {
@@ -1727,7 +1762,7 @@ int main()
                     if (li < 0) { seq::Lane l; l.kind = seq::LaneKind::bass; pat.lanes.push_back (l); li = (int) pat.lanes.size() - 1; }
                     pat.lanes[(size_t) li].steps[(size_t) step] = { true };
                     pat.lanes[(size_t) li].steps[(size_t) step].note = (uint8_t) note;
-                }, false);
+                });   // with history, as a click on the step row has
             };
             auto bassOn = [] (const seq::Pattern& pat, int step)
             {
@@ -1741,20 +1776,20 @@ int main()
                 return used;
             };
             addNote (0, 40);
-            CHECK (bassOn (sq.bassWork, 0) && anyEmptySlotsUsed() == 0, "a note goes into the working pattern, no pattern slot");
-
-            const int first = p.captureBassPattern (error);
-            CHECK (first >= 0 && bassOn (sq.patterns[(size_t) first], 0) && sq.bassWorkFrom.load() == first,
-                   "Shift+Rec saves it as a new pattern " + error.toStdString());
+            const int first = sq.bassWorkFrom.load();
+            CHECK (bassOn (sq.bassWork, 0) && anyEmptySlotsUsed() == 1 && first >= 0 && bassOn (sq.patterns[(size_t) first], 0),
+                   "a note goes straight into a real pattern: no saving");
             CHECK (seq::partsOf (sq.patterns[(size_t) first]).size() == 1 && seq::partsOf (sq.patterns[(size_t) first])[0].kind == seq::RowKind::bass,
-                   "the saved pattern holds only the bass");
-            addNote (4, 43);
+                   "the pattern holds only the bass");
             const int second = p.captureBassPattern (error);
-            CHECK (second >= 0 && second != first && bassOn (sq.patterns[(size_t) second], 4) && ! bassOn (sq.patterns[(size_t) first], 4),
-                   "change it and save again: a second pattern, the first as it was");
+            CHECK (second >= 0 && second != first && sq.bassWorkFrom.load() == second, "Duplicate: a copy, and the page is on it");
+            addNote (4, 43);
+            CHECK (bassOn (sq.patterns[(size_t) second], 4) && ! bassOn (sq.patterns[(size_t) first], 4),
+                   "changes go into the copy; the first stays as it was");
 
             p.clearBassWork();
-            CHECK (! bassOn (sq.bassWork, 0) && sq.bassWorkFrom.load() == -1, "Clear empties the working pattern");
+            CHECK (! bassOn (sq.bassWork, 0) && sq.bassWorkFrom.load() == second && ! bassOn (sq.patterns[(size_t) second], 0)
+                   && bassOn (sq.patterns[(size_t) first], 0), "Clear empties this pattern only");
             CHECK (p.loadBassWork (first) && bassOn (sq.bassWork, 0) && ! bassOn (sq.bassWork, 4) && sq.bassWorkFrom.load() == first,
                    "Load brings a saved bass pattern back into it");
 
@@ -1766,7 +1801,7 @@ int main()
             const auto& qs = q.getSequencer();
             CHECK (bassOn (qs.bassWork, 0) && qs.bassWorkFrom.load() == first, "a saved set keeps the working pattern");
 
-            // Rec: overdubs the working pattern, with no new pattern slot
+            // Rec: overdubs the pattern, with no new pattern slot
             const int before = anyEmptySlotsUsed();
             const int lengthBefore = sq.bassWork.length;
             sq.takeBars = 1;
@@ -1787,17 +1822,15 @@ int main()
             for (const auto& l : sq.bassWork.lanes)
                 if (l.kind == seq::LaneKind::bass)
                     for (int i = 0; i < 16; ++i) got = got || (l.steps[(size_t) i].on && l.steps[(size_t) i].note == 45);
-            CHECK (got && anyEmptySlotsUsed() == before, "the played note lands in the working pattern; the slots are as they were");
+            bool inSlot = false;
+            for (const auto& l : sq.patterns[(size_t) first].lanes)
+                if (l.kind == seq::LaneKind::bass)
+                    for (int i = 0; i < 16; ++i) inSlot = inSlot || (l.steps[(size_t) i].on && l.steps[(size_t) i].note == 45);
+            CHECK (got && inSlot && anyEmptySlotsUsed() == before, "the played note lands in the pattern itself; no other slot used");
             CHECK (bassOn (sq.bassWork, 0), "the drawn note is still there: Rec overdubs");
             for (int b = 0; b < 4000; ++b) p.processBlock (io, none);   // past the 1-bar take length
             CHECK (sq.getTakeState() == seq::TakeState::recording, "it keeps recording as the pattern loops, until Rec again");
             sq.stopTake();
-            bool updated = false;
-            const int saved = p.saveFinishedTake (error, updated);
-            CHECK (saved >= 0 && saved != first && saved != second && ! updated && anyEmptySlotsUsed() == before + 1
-                   && sq.bassWorkFrom.load() == saved && bassOn (sq.patterns[(size_t) first], 0),
-                   "stopping Rec saves a new pattern (the one it was loaded from stays as it was) " + error.toStdString());
-            CHECK (p.saveFinishedTake (error, updated) < 0, "and only once");
             {
                 // already playing: Rec records straight away, in step with the loop (no count-in)
                 CHECK (p.startRecordingTake (error, seq::RecordingSource { seq::LaneKind::bass, 0 }) == sq.bassWorkIndex(), "Rec again");
@@ -1805,40 +1838,15 @@ int main()
                 CHECK (sq.getTakeState() == seq::TakeState::recording && sq.countInBeatsLeft() == 0,
                        "while it plays, Rec overdubs at once");
                 sq.stopTake();
-                CHECK (p.saveFinishedTake (error, updated) < 0 && anyEmptySlotsUsed() == before + 1, "a pass with nothing played saves nothing");
             }
-            {
-                // a pass with a note: it updates the pattern it saved
-                CHECK (p.startRecordingTake (error, seq::RecordingSource { seq::LaneKind::bass, 0 }) == sq.bassWorkIndex(), "Rec again");
-                juce::MidiBuffer down2, up2;
-                down2.addEvent (juce::MidiMessage::noteOn (16, 48, 1.0f), 0);
-                up2.addEvent (juce::MidiMessage::noteOff (16, 48), 0);
-                p.processBlock (io, down2);
-                for (int b = 0; b < 100; ++b) p.processBlock (io, none);
-                p.processBlock (io, up2);
-                sq.stopTake();
-                const int again = p.saveFinishedTake (error, updated);
-                bool has48 = false;
-                for (const auto& l : sq.patterns[(size_t) juce::jmax (0, again)].lanes)
-                    if (l.kind == seq::LaneKind::bass)
-                        for (const auto& st : l.steps) has48 = has48 || (st.on && st.note == 48);
-                CHECK (again == saved && updated && has48 && anyEmptySlotsUsed() == before + 1, "the next pass updates that pattern");
-            }
-            const int third = p.captureBassPattern (error);
-            CHECK (third >= 0 && third != first && third != second && third != saved, "and Shift+Rec saves a new pattern");
-            {
-                // which later recordings update
-                CHECK (p.startRecordingTake (error, seq::RecordingSource { seq::LaneKind::bass, 0 }) == sq.bassWorkIndex(), "Rec after Shift+Rec");
-                juce::MidiBuffer down3, up3;
-                down3.addEvent (juce::MidiMessage::noteOn (16, 50, 1.0f), 0);
-                up3.addEvent (juce::MidiMessage::noteOff (16, 50), 0);
-                p.processBlock (io, down3);
-                for (int b = 0; b < 100; ++b) p.processBlock (io, none);
-                p.processBlock (io, up3);
-                sq.stopTake();
-                const int used = anyEmptySlotsUsed();
-                CHECK (p.saveFinishedTake (error, updated) == third && updated && anyEmptySlotsUsed() == used, "recording after Shift+Rec updates the new pattern");
-            }
+            p.startNewWorkPattern();
+            CHECK (sq.bassWorkFrom.load() == -1 && ! bassOn (sq.bassWork, 0) && bassOn (sq.patterns[(size_t) first], 0) && anyEmptySlotsUsed() == before,
+                   "Start new pattern (Shift+Rec): an empty one, taking no slot yet; the last one stays");
+            addNote (2, 50);
+            const int third = sq.bassWorkFrom.load();
+            CHECK (third >= 0 && third != first && anyEmptySlotsUsed() == before + 1, "its first note makes it a pattern (in the slot Clear emptied)");
+            p.undo();
+            CHECK (sq.bassWorkFrom.load() == -1 && anyEmptySlotsUsed() == before, "Undo takes it back");
 
             p.setBassWorkMode (false);
             CHECK (&sq.pattern() != &sq.bassWork, "leaving the Bass page, the slots are on screen again");

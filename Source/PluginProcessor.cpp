@@ -696,8 +696,6 @@ int SliceLabProcessor::startRecordingTake (juce::String& error, std::optional<se
         return -1;
     }
     drainRecordedHits();
-    workRecKind = 0;   // set again below for a recording into a working pattern
-    workRecPlayed = false;
     auto before = makeStateTree (true);
     int target = -1;
     editSequencer ([&] (seq::Sequencer& s)
@@ -705,21 +703,17 @@ int SliceLabProcessor::startRecordingTake (juce::String& error, std::optional<se
         if (source->kind == seq::LaneKind::trackPad && s.trackWorkMode.load() && source->trackUid == s.trackWorkUid.load())
         {
             // the Tracks page: the track's pads overdub its working pattern as it loops, keeping what's
-            // there, until Rec again (as on the Drums page); stopping saves it (saveFinishedTake)
+            // there, until Rec again (as on the Drums page; Shift+Rec saves it as a new pattern)
             target = s.trackWorkIndex();
             s.startTake (target, source);
-            workRecKind = 1;
-            workRecUid = source->trackUid;
             return;
         }
         if (source->kind == seq::LaneKind::bass && s.bassWorkMode.load())
         {
             // the Bass page: what you play overdubs its working pattern as it loops, keeping what's
-            // there, until Rec again (as on the Drums page); stopping saves it (saveFinishedTake)
+            // there, until Rec again (as on the Drums page; Shift+Rec saves it as a new pattern)
             target = s.bassWorkIndex();
             s.startTake (target, source);
-            workRecKind = 2;
-            workRecUid = 0;
             return;
         }
         // the pattern on screen if it's empty, else the first empty one: each take gets its own pattern
@@ -894,7 +888,7 @@ void SliceLabProcessor::setDrumWorkMode (bool on)
     ++seqVersion;
 }
 
-int SliceLabProcessor::captureBassPattern (juce::String& error, int into)
+int SliceLabProcessor::captureBassPattern (juce::String& error)
 {
     drainRecordedHits();
     const auto parts = seq::partsOf (sequencer.bassWork);
@@ -903,13 +897,12 @@ int SliceLabProcessor::captureBassPattern (juce::String& error, int into)
         error = "Add bass notes before saving a bass pattern.";
         return -1;
     }
-    const int slot = into >= 0 ? into : sequencer.emptyPatternSlot();
+    const int slot = sequencer.emptyPatternSlot();
     if (slot < 0)
     {
         error = "All pattern slots are in use. Free one to save this bass line.";
         return -1;
     }
-    bassLinkedSlot = slot;
     // a bassline that came with its own sound (pulled from another set) keeps one: the knobs as they are now
     std::optional<BassSynth::Sound> sound;
     if (const int from = sequencer.bassWorkFrom.load(); from >= 0 && from < sequencer.patternCount() && sequencer.patterns[(size_t) from].bassSound)
@@ -941,7 +934,6 @@ bool SliceLabProcessor::loadBassWork (int index)
         work.bassSound.reset();    // the working pattern plays the knobs as they are
         work.drumKit.reset();
         work.drumDraft = false;
-        work.cutoff.fill (-1);
         s.bassWork = std::move (work);
         s.bassWorkFrom = index;
     });
@@ -964,13 +956,14 @@ void SliceLabProcessor::clearBassWork()
         fresh.swing = w.swing;
         fresh.swingDivision = w.swingDivision;
         s.bassWork = std::move (fresh);
-        s.bassWorkFrom = -1;
+        // it stays the same pattern: Clear empties that pattern (Start new pattern makes a new one)
     });
 }
 
 void SliceLabProcessor::setBassWorkMode (bool on)
 {
     if (sequencer.bassWorkMode.load() == on) return;
+    if (! on) drainRecordedHits();   // the last notes recorded go into its pattern slot before the page closes
     const juce::SpinLock::ScopedLockType lock (dataLock);
     // as on the Drums page: coming or going stops a pattern playing (not the Grid, nor a take)
     if (sequencer.toolbarTarget() == 0 && sequencer.isInternalPlay() && sequencer.getTakeState() == seq::TakeState::idle && ! sequencer.playsSong())
@@ -978,6 +971,7 @@ void SliceLabProcessor::setBassWorkMode (bool on)
     if (! on && sequencer.getTakeState() != seq::TakeState::idle && sequencer.takePattern() == sequencer.bassWorkIndex())
         sequencer.stopTake();   // a take into the working pattern ends with the page
     sequencer.bassWorkMode = on;
+    reloadBassWorkLocked();   // as its pattern slot is now
     ++seqVersion;
 }
 
@@ -987,7 +981,134 @@ bool SliceLabProcessor::syncTrackWorkLocked()
     const int uid = index >= 0 && index < (int) tracks.size() ? tracks[(size_t) index]->uid : 0;
     // not while a take records into the working pattern: it stays the track it began on
     if (sequencer.getTakeState() != seq::TakeState::idle && sequencer.takePattern() == sequencer.trackWorkIndex()) return false;
-    return sequencer.selectTrackWork (uid);
+    if (! sequencer.selectTrackWork (uid)) return false;
+    reloadTrackWorkLocked();   // as its pattern slot is now
+    return true;
+}
+
+namespace
+{
+    // the Tracks / Bass working pattern's own lanes: track `uid`'s pads, or the bass (uid 0)
+    bool ownLane (const seq::Lane& lane, int uid) noexcept
+    {
+        return uid > 0 ? lane.kind == seq::LaneKind::trackPad && lane.trackUid == uid : lane.kind == seq::LaneKind::bass;
+    }
+    bool ownPart (const seq::PatternPart& part, int uid) noexcept
+    {
+        return uid > 0 ? part.kind == seq::RowKind::track && part.trackUid == uid : part.kind == seq::RowKind::bass;
+    }
+    // a pattern slot holding another instrument's part: not this working pattern's any more
+    bool heldByOther (const seq::Pattern& p, int uid)
+    {
+        const auto parts = seq::partsOf (p);
+        return std::any_of (parts.begin(), parts.end(), [uid] (const seq::PatternPart& part) { return ! ownPart (part, uid); });
+    }
+    seq::Pattern ownCopy (const seq::Pattern& p, int uid)
+    {
+        auto copy = p;
+        std::erase_if (copy.lanes, [uid] (const seq::Lane& lane) { return ! ownLane (lane, uid); });
+        copy.drumKit.reset();
+        copy.drumDraft = false;
+        if (uid > 0) copy.cutoff.fill (-1);
+        return copy;
+    }
+
+    void mirrorWork (seq::Sequencer& s, const seq::Pattern& work, std::atomic<int>& from, int uid)
+    {
+        auto copy = ownCopy (work, uid);
+        const auto parts = seq::partsOf (copy);
+        const bool content = std::any_of (parts.begin(), parts.end(), [uid] (const seq::PatternPart& part) { return ownPart (part, uid); });
+        int slot = from.load();
+        if (slot >= s.patternCount() || (slot >= 0 && heldByOther (s.patterns[(size_t) slot], uid))) slot = -1;
+        if (slot < 0)
+        {
+            if (! content) { from = -1; return; }   // nothing yet: no slot taken
+            slot = s.emptyPatternSlot();
+            if (slot < 0) return;                    // all in use: it stays on this page until one is free
+        }
+        auto& dest = s.patterns[(size_t) slot];
+        if (! content)
+        {
+            // emptied (Clear, or Undo back to nothing): the slot is an empty pattern again
+            seq::Pattern fresh;
+            fresh.lanes = seq::Sequencer::defaultLanes();
+            fresh.length = copy.length;
+            fresh.stepSize = copy.stepSize;
+            fresh.swing = copy.swing;
+            fresh.swingDivision = copy.swingDivision;
+            dest = std::move (fresh);
+        }
+        else
+        {
+            if (uid == 0) copy.bassSound = dest.bassSound;   // a bassline's own sound stays with it
+            dest = std::move (copy);
+        }
+        from = slot;
+    }
+
+    void reloadWork (seq::Sequencer& s, seq::Pattern& work, std::atomic<int>& from, int uid)
+    {
+        const int slot = from.load();
+        if (slot < 0 || slot >= s.patternCount())
+        {
+            mirrorWork (s, work, from, uid);   // not in a slot yet (a set saved before this): it takes one
+            return;
+        }
+        const auto& p = s.patterns[(size_t) slot];
+        if (heldByOther (p, uid))
+        {
+            // its slot went to another instrument: a new, empty one
+            seq::Pattern fresh;
+            fresh.length = work.length;
+            fresh.stepSize = work.stepSize;
+            fresh.swing = work.swing;
+            fresh.swingDivision = work.swingDivision;
+            work = std::move (fresh);
+            from = -1;
+            return;
+        }
+        auto copy = ownCopy (p, uid);
+        copy.bassSound.reset();
+        work = std::move (copy);
+    }
+}
+
+void SliceLabProcessor::mirrorWorkLocked()
+{
+    auto& s = sequencer;
+    if (s.trackWorkMode.load() && s.trackWorkUid.load() > 0) mirrorWork (s, s.trackWork, s.trackWorkFrom, s.trackWorkUid.load());
+    if (s.bassWorkMode.load()) mirrorWork (s, s.bassWork, s.bassWorkFrom, 0);
+}
+
+void SliceLabProcessor::reloadTrackWorkLocked()
+{
+    auto& s = sequencer;
+    if (s.trackWorkMode.load() && s.trackWorkUid.load() > 0) reloadWork (s, s.trackWork, s.trackWorkFrom, s.trackWorkUid.load());
+}
+
+void SliceLabProcessor::reloadBassWorkLocked()
+{
+    auto& s = sequencer;
+    if (s.bassWorkMode.load()) reloadWork (s, s.bassWork, s.bassWorkFrom, 0);
+}
+
+void SliceLabProcessor::startNewWorkPattern()
+{
+    editSequencer ([] (seq::Sequencer& s)
+    {
+        auto fresh = [] (seq::Pattern& w, std::atomic<int>& from)
+        {
+            seq::Pattern p;
+            p.length = w.length;
+            p.stepSize = w.stepSize;
+            p.swing = w.swing;
+            p.swingDivision = w.swingDivision;
+            w = std::move (p);
+            from = -1;   // before the mirror: the pattern it was keeps its steps
+        };
+        if (s.trackWorkMode.load()) fresh (s.trackWork, s.trackWorkFrom);
+        else if (s.bassWorkMode.load()) fresh (s.bassWork, s.bassWorkFrom);
+    });
 }
 
 void SliceLabProcessor::syncTrackWork()
@@ -1006,11 +1127,7 @@ int SliceLabProcessor::captureTrackPattern (juce::String& error)
 {
     drainRecordedHits();
     syncTrackWork();
-    return captureTrackPatternFor (sequencer.trackWorkUid.load(), -1, error);
-}
-
-int SliceLabProcessor::captureTrackPatternFor (int uid, int into, juce::String& error)
-{
+    const int uid = sequencer.trackWorkUid.load();
     const auto parts = seq::partsOf (sequencer.trackWork);
     if (uid <= 0 || std::none_of (parts.begin(), parts.end(), [uid] (const seq::PatternPart& part)
                                   { return part.kind == seq::RowKind::track && part.trackUid == uid; }))
@@ -1018,13 +1135,12 @@ int SliceLabProcessor::captureTrackPatternFor (int uid, int into, juce::String& 
         error = "Record or add pad steps before saving a track pattern.";
         return -1;
     }
-    const int slot = into >= 0 ? into : sequencer.emptyPatternSlot();
+    const int slot = sequencer.emptyPatternSlot();
     if (slot < 0)
     {
         error = "All pattern slots are in use. Free one to save this track pattern.";
         return -1;
     }
-    trackLinkedSlot[uid] = slot;
     editSequencer ([slot, uid] (seq::Sequencer& s)
     {
         auto copy = s.trackWork;
@@ -1037,37 +1153,6 @@ int SliceLabProcessor::captureTrackPatternFor (int uid, int into, juce::String& 
         if (s.lastTake.load() == slot) s.lastTake = -1;
     });
     return slot;
-}
-
-int SliceLabProcessor::saveFinishedTake (juce::String& error, bool& updated)
-{
-    updated = false;
-    if (workRecKind == 0 || sequencer.getTakeState() != seq::TakeState::idle) return -1;
-    drainRecordedHits();   // the last notes of the pass go in first
-    const int kind = std::exchange (workRecKind, 0);
-    if (! std::exchange (workRecPlayed, false)) return -1;   // nothing played: nothing to save
-    // the pattern it was last saved as, if it's still based on it and that pattern still holds this part
-    auto stillHolds = [this] (int slot, seq::RowKind rowKind, int uid)
-    {
-        if (slot < 0 || slot >= sequencer.patternCount()) return false;
-        const auto parts = seq::partsOf (sequencer.patterns[(size_t) slot]);
-        return std::any_of (parts.begin(), parts.end(), [rowKind, uid] (const seq::PatternPart& part)
-                            { return part.kind == rowKind && (uid == 0 || part.trackUid == uid); });
-    };
-    if (kind == 1)
-    {
-        const int uid = workRecUid;
-        if (sequencer.trackWorkUid.load() != uid) return -1;   // another track came forward: it stays in its working pattern
-        const auto it = trackLinkedSlot.find (uid);
-        const int linked = it != trackLinkedSlot.end() && it->second == sequencer.trackWorkFrom.load()
-                           && stillHolds (it->second, seq::RowKind::track, uid) ? it->second : -1;
-        updated = linked >= 0;
-        return captureTrackPatternFor (uid, linked, error);
-    }
-    const int linked = bassLinkedSlot >= 0 && bassLinkedSlot == sequencer.bassWorkFrom.load()
-                       && stillHolds (bassLinkedSlot, seq::RowKind::bass, 0) ? bassLinkedSlot : -1;
-    updated = linked >= 0;
-    return captureBassPattern (error, linked);
 }
 
 bool SliceLabProcessor::loadTrackWork (int index)
@@ -1101,13 +1186,14 @@ void SliceLabProcessor::clearTrackWork()
         fresh.swing = w.swing;
         fresh.swingDivision = w.swingDivision;
         s.trackWork = std::move (fresh);
-        s.trackWorkFrom = -1;
+        // it stays the same pattern: Clear empties that pattern (Start new pattern makes a new one)
     });
 }
 
 void SliceLabProcessor::setTrackWorkMode (bool on)
 {
     if (sequencer.trackWorkMode.load() == on) return;
+    if (! on) drainRecordedHits();   // the last hits recorded go into its pattern slot before the page closes
     const juce::SpinLock::ScopedLockType lock (dataLock);
     if (sequencer.toolbarTarget() == 0 && sequencer.isInternalPlay() && sequencer.getTakeState() == seq::TakeState::idle && ! sequencer.playsSong())
         sequencer.setInternalPlay (false);
@@ -1115,6 +1201,7 @@ void SliceLabProcessor::setTrackWorkMode (bool on)
         sequencer.stopTake();   // a take into the working pattern ends with the page
     syncTrackWorkLocked();
     sequencer.trackWorkMode = on;
+    reloadTrackWorkLocked();   // as its pattern slot is now
     ++seqVersion;
 }
 
@@ -1260,11 +1347,6 @@ void SliceLabProcessor::drainRecordedHits()
         for (int i = 0; i < r.blockSize2; ++i) got.push_back (recHits[(size_t) (r.startIndex2 + i)]);
     }
     editSequencer ([&got] (seq::Sequencer& s) { for (const auto& h : got) s.applyRecordedHit (h); }, false);
-    if (workRecKind != 0)
-    {
-        const int work = workRecKind == 1 ? sequencer.trackWorkIndex() : sequencer.bassWorkIndex();
-        for (const auto& h : got) workRecPlayed = workRecPlayed || h.pattern == work;
-    }
     if (takeHistoryStart.isValid())
     {
         auto after = makeStateTree (true);
@@ -1282,11 +1364,11 @@ void SliceLabProcessor::drainRecordedHits()
         for (auto it = undoHistory.rbegin(); it != undoHistory.rend(); ++it)
             if (it->takeId == takeHistoryId)
             {
-                auto dest = it->after.getChildWithName ("SEQUENCER");
-                auto current = sequencer.toTree ([this] (int uid) { return trackIndexForUid (uid); });
-                const int index = got.back().pattern;
-                dest.removeChild (index, nullptr);
-                dest.addChild (current.getChild (index).createCopy(), index, nullptr);
+                // the whole sequencer as it is now (a working pattern's pass also changes its pattern slot)
+                const auto dest = it->after.getChildWithName ("SEQUENCER");
+                const int at = it->after.indexOf (dest);
+                it->after.removeChild (at, nullptr);
+                it->after.addChild (sequencer.toTree ([this] (int uid) { return trackIndexForUid (uid); }), at, nullptr);
                 break;
             }
     }
@@ -1406,6 +1488,7 @@ void SliceLabProcessor::editSequencer (const std::function<void (seq::Sequencer&
         syncDrumWorkLocked();
         syncTrackWorkLocked();
         fn (sequencer);
+        mirrorWorkLocked();   // Tracks and Bass: what changed goes into the pattern slot
         std::vector<int> uids;
         for (const auto& t : tracks) uids.push_back (t->uid);
         sequencer.syncRows ([this] (int uid) { return trackIndexForUid (uid) >= 0; }, uids);

@@ -40,9 +40,15 @@ private:
     /** The Tracks or Bass page's working pattern (else the Drums page's), and what it was saved as or loaded from. */
     bool tracksWork() const noexcept { return proc.getSequencer().trackWorkMode.load(); }
     bool bassWork() const noexcept { return proc.getSequencer().bassWorkMode.load(); }
+    /** Tracks and Bass: the working pattern stands for a real pattern (no saving), with arrows through
+        that instrument's patterns and Start new pattern in its menu. */
+    bool boundWork() const noexcept { return tracksWork() || bassWork(); }
+    bool showArrows() const noexcept { return ! workMode() || boundWork(); }
+    /** The patterns holding this page's instrument (the selected track's pads, or the bass), in order. */
+    std::vector<int> ownPatterns() const;
     int workFrom() const noexcept;
     void layout();
-    bool laidOutWork = false;
+    bool laidOutArrows = true;
     SliceLabProcessor& proc;
     juce::TextButton prev { juce::String::fromUTF8 ("\xe2\x97\x80") }, next { juce::String::fromUTF8 ("\xe2\x96\xb6") },
                      patternBox, quantize, division, play { "Play" };

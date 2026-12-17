@@ -202,16 +202,15 @@ no pads on screen, but your controller's pads play it.
   bank is shared with the sample pages). The bass also always listens on its own **Bass MIDI ch** (16 by default,
   top right), on any page, so a separate MIDI track in Live set to that channel can play it while the pads play samples
   (if a SliceLab track uses the same channel, the track plays instead).
-- **Writing bass lines: the working pattern.** Like the Drums page, the Bass page has a working pattern: what the step
-  row shows, the top **Play** loops, and you build or record. The top **Rec** records what you play into it as it
-  loops, on top of what's there (as the Drums page's Rec does): straight away if it's playing, after a count-in from
-  a stop. **Rec** again stops and saves it, ready for the Seq and Grid pages: the first time as the next empty
-  pattern, after that over that same pattern, so overdub passes build up one pattern (a pass with nothing played
-  saves nothing). Notes you write by hand aren't saved until you save them: **Shift+Rec** (or **Save as a new
-  pattern** in its menu, the **Working pattern** bar in the row with the top Play, Stop and Rec, with its own
-  **Play**) saves a copy as a new pattern, which later recordings then update; for a new idea, **Clear** it and record. Undo takes back the save, then the whole recording. Its menu also loads a saved bass
-  pattern into it (opening a bass pattern from the Patterns or Seq page does the same) and clears it. While the Grid
-  plays, the working pattern plays in place of the Grid's Bass row, so you hear it against the arrangement.
+- **Writing bass lines: the pattern bar.** The bar in the row with the top Play, Stop and Rec (with its own **Play**)
+  shows the bass pattern you're on: a real pattern, the same one the Seq and Grid pages show, so there's nothing to
+  save. The top **Rec** records what you play into it as it loops, on top of what's there: straight away if it's
+  playing, after a count-in from a stop. **Rec** again stops, and Undo takes back the whole recording. Notes you
+  click in go in at once too. The **arrows** step through the bass patterns. For the next idea, **Shift+Rec** (or
+  **Start new pattern** in the bar's menu) starts an empty one: it takes the next empty pattern slot with its first
+  note, and the one you were on stays as it is. The menu also opens another bass pattern, **Duplicates** this one
+  as a new pattern (for a variation) and **Clears** this pattern's steps. Deleting a pattern on the Seq or Patterns
+  page empties it here too. While the Grid plays, the pattern plays in place of the Grid's Bass row.
 - **A longer bass line**: its step row's **17-32 / 33-48 / 49-64** buttons show and hide pages as on the Drums
   page, and one past the end of the pattern lengthens it to that page (a 16-step line, **33-48**: 48 steps), its notes
   kept; one Undo takes it back. The length field beside them sets any length, up to 256 steps.
@@ -488,17 +487,17 @@ The plugin switches to the **TRACKS** view (use the EDIT / TRACKS switch at the 
 - **PADS CUT** decides what a new hit stops. *Any pad* (the default): each hit stops whatever the track was
   playing, so one sound plays at a time. *Same pad*: hitting a pad again stops its own last hit, and other
   pads ring on. *Off*: hits overlap. Mute groups still work on top of this.
-- **Recording patterns: each track's working pattern.** As on the Bass and Drums pages, every track has a working
-  pattern (the **Working pattern** bar in the row with the top Play, Stop and Rec, with its own **Play**). On the Tracks page **Rec** records the
-  selected track's pads into it as it loops, on top of what's there (each played pad gets its own lane): straight away
-  if it's playing, after a count-in from a stop. **Rec** again stops, and the top **Play** loops it. Stopping saves
-  it, ready for the Seq and Grid pages: the first time as the next empty pattern, after that over that same pattern,
-  so a few passes of overdubbing build up one pattern rather than a pile of copies (a pass with nothing played saves
-  nothing). **Shift+Rec** (or **Save as a new pattern** in its menu) saves a copy as a new pattern, and later
-  recordings update that one. For a new idea, **Clear** the working pattern (its menu) and record: it saves as a new pattern. Not happy with a pass? Undo takes back the save, then the pass. Its menu also loads one of the
-  track's saved patterns into it and clears it. Each track keeps its own, so changing track brings its working
-  pattern forward. While the Grid plays, it plays in place of that track's Grid row. (On the other pages, Rec still
-  records the selected track into a new pattern.)
+- **Recording patterns: each track's pattern bar.** The bar in the row with the top Play, Stop and Rec (with its own
+  **Play**) shows the selected track's pattern: a real pattern, the same one the Seq and Grid pages show, so there's
+  nothing to save. On the Tracks page **Rec** records the track's pads into it as it loops, on top of what's there
+  (each played pad gets its own lane): straight away if it's playing, after a count-in from a stop. **Rec** again
+  stops, and the top **Play** loops it. Not happy with a pass? Undo takes the whole pass back. The **arrows** step
+  through this track's patterns. For a second pattern, **Shift+Rec** (or **Start new pattern** in the bar's menu)
+  starts an empty one: Rec, and it takes the next empty pattern slot. The menu also opens another of the track's
+  patterns, **Duplicates** this one as a new pattern (for a variation) and **Clears** this pattern's steps.
+  Deleting a pattern on the Seq or Patterns page empties it here too. Each track remembers the pattern it's on.
+  While the Grid plays, it plays in place of that track's Grid row. (On the other pages, Rec still records the
+  selected track into a new pattern.)
 - Each track keeps its own copy of the audio. Editing the sample afterwards doesn't change your tracks.
 - **SAVE FILE** writes the track (audio, chops and pads) to a `.slicetrack` file. **LOAD FILE**
   (or dragging a `.slicetrack` onto the plugin) adds it as a new track on the next free channel.
