@@ -18,7 +18,6 @@
 #endif
 #include "ExportPanel.h"
 #include "GridView.h"
-#include "PatternsView.h"
 #include "Widgets.h"
 #include "Theme.h"
 #include "HostOptions.h"
@@ -48,6 +47,8 @@ public:
     void recordPagePattern (bool overdub);
     bool overdubbing = false;
     void saveDrumPattern();
+    /** Shows a pattern on its own instrument's page (Drums, Bass, the track's Tracks page; chops on Seq). */
+    void openPatternPage (int pattern);
     void saveBassPattern();
     void saveTrackPattern();
     /** Shows a message in the status line, as SliceLab's own do (for a host's actions). */
@@ -116,9 +117,8 @@ private:
     bool drumMode() const noexcept { return page() == SliceLabProcessor::kDrumPage; }
     bool seqMode() const noexcept { return page() == SliceLabProcessor::kSeqPage; }
     bool gridMode() const noexcept { return page() == SliceLabProcessor::kGridPage; }
-    bool patternsMode() const noexcept { return page() == SliceLabProcessor::kPatternsPage; }
     /** Pages that fill the window (no pads on screen). */
-    bool fullPage() const noexcept { return showingDig || bassMode() || drumMode() || seqMode() || gridMode() || patternsMode(); }
+    bool fullPage() const noexcept { return showingDig || bassMode() || drumMode() || seqMode() || gridMode(); }
     void gotoTrack (int index);
     void gotoProgram (int index);
     void programChanged();
@@ -142,13 +142,12 @@ private:
         are saved with the set, so they keep their old values whatever order the buttons are in.
         The Sampler (2) has no button: it's the Edit page's Sample tab. */
    #if SLICELAB_WITH_DIG
-    SegmentedControl viewSwitch { { "Dig", "Edit", "Tracks", "Bass", "Drums", "Sequencer", "Patterns", "Grid" } };
-    static constexpr int allPageButtons[] = { kDigPage, 0, 1, 3, 4, 5, 7, 6 };
+    SegmentedControl viewSwitch { { "Dig", "Edit", "Tracks", "Bass", "Drums", "Sequencer", "Grid" } };
+    static constexpr int allPageButtons[] = { kDigPage, 0, 1, 3, 4, 5, 6 };
    #else
-    SegmentedControl viewSwitch { { "Edit", "Tracks", "Bass", "Drums", "Sequencer", "Patterns", "Grid" } };
-    static constexpr int allPageButtons[] = { 0, 1, 3, 4, 5, 7, 6 };
+    SegmentedControl viewSwitch { { "Edit", "Tracks", "Bass", "Drums", "Sequencer", "Grid" } };
+    static constexpr int allPageButtons[] = { 0, 1, 3, 4, 5, 6 };
    #endif
-    /** As allPageButtons, less the Patterns page with the host's Seq page (seqPageWithPatterns). */
     std::vector<int> pageOfButton { std::begin (allPageButtons), std::end (allPageButtons) };
     int numPageButtons() const noexcept { return (int) pageOfButton.size(); }
     SampleBox sampleBox;
@@ -158,7 +157,7 @@ private:
     juce::TextButton toolbarPlay { "Play" }, toolbarStop { "Stop" }, toolbarRecord { "Rec" },
                      toolbarRecordSetup { juce::String::fromUTF8 ("▾") };
     /** The quantize grid (1/4 .. 1/64), shared with the Drums and Sequencer pages' grid and used
-        by Quantize on the Patterns page. */
+        by Quantize in the pattern bar's menu. */
     juce::TextButton toolbarQuantize;
     void showQuantizeMenu();
     void refreshTempoField();
@@ -217,7 +216,6 @@ private:
     DrumView drumView;
     SequencerView seqView;
     GridView gridView;
-    PatternsView patternsView;
     SeqTransport transport;
     juce::TextButton libraryButton { "Library" }, crateDigger { "Crate-Digger" };
     bool waitingForCrateSample = false;

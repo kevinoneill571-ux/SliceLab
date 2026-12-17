@@ -256,6 +256,16 @@ public:
     /** Start new pattern (Drums, Tracks or Bass): an empty working pattern, bound to no slot until something
         goes into it. The pattern it was stays as it is. */
     void startNewWorkPattern (bool recordHistory = true);
+    /** The pattern the open page shows: on Drums, Bass and Tracks the one their pattern bar is on
+        (-1 while it's still a new, empty one), elsewhere the current pattern. */
+    int pagePatternIndex() const noexcept;
+    /** Changes that pattern in place (fn gets its index), and the page's working copy follows. One
+        step of Undo. False if the page has no pattern yet. */
+    bool editPagePattern (const std::function<void (seq::Sequencer&, int)>& fn);
+    /** Quantize (for good) and Delete, from the pattern bar's menu, on the pattern editPagePattern
+        uses. Quantize returns how many hits moved (-1: no pattern). */
+    int quantizePagePattern();
+    bool deletePagePattern();
     /** Rec on the Tracks or Bass page: a new pattern for that track (or the bass), recorded as it loops
         until Rec again. The pattern you were on stays as it is (if it's still empty, Rec records into
         it). One Undo takes the recording back to the pattern you were on. Overdub (Shift+Rec) is
@@ -493,7 +503,7 @@ public:
     static constexpr int kSeqPage = 5;
     /** The Grid page: the song, one row per instrument. */
     static constexpr int kGridPage = 6;
-    static constexpr int kPatternsPage = 7;
+    static constexpr int kPatternsPage = 7;   // gone: sets saved on it open on the Seq page
     static constexpr int kLastPage = kPatternsPage;
     /** Voices the sequencer starts use this channel (past MIDI's 16) so their note-offs stay apart. */
     static constexpr int kSeqChannel = 17;

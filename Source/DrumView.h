@@ -35,10 +35,24 @@ public:
         it's recording (the editor knows which kind of take is running). */
     std::function<void()> onOverdub;
     bool overdubLit = false;
+    std::function<void (const juce::String&, bool)> onStatus;
+    /** The pattern bar's menu items (also for tests): Quantize the pattern on screen's recorded hits
+        for good, Delete it (asking first when the Grid uses it), Duplicate it (Seq page). */
+    void quantizeNow();
+    void deleteNow();
+    int duplicateNow();
+    /** The patterns of the instrument the pattern on screen belongs to (Seq page), in order. */
+    std::vector<int> samePatterns() const;
+    /** "Drums Analog", "Bass", "Chops", a track's name, or empty for a pattern with no steps. */
+    juce::String instrumentName (int pattern) const;
 
 private:
     void showPatternMenu();
     void showWorkMenu();
+    void askDelete();
+    /** Quantize and Delete, at the end of both menus. */
+    void addPatternItems (juce::PopupMenu&);
+    bool handlePatternItem (int result);
     /** On the Drums, Bass and Tracks pages the strip shows the working pattern (and its menu) instead of the pattern arrows. */
     bool workMode() const noexcept;
     /** The Tracks or Bass page's working pattern (else the Drums page's), and what it was saved as or loaded from. */
@@ -65,7 +79,7 @@ private:
     bool lastWork = false;
 };
 
-/** Swing, probability, flam, step size and pattern length. */
+/** Swing (and whether it swings the 8ths or the 16ths), probability, flam, step size and pattern length. */
 class GrooveControls : public juce::Component
 {
 public:
@@ -75,7 +89,7 @@ public:
 
 private:
     SliceLabProcessor& proc;
-    DataField swing { "Swing" }, prob { "Prob" }, flam { "Flam" }, stepSize { "Step size" }, length { "Length" };
+    DataField swing { "Swing" }, swingOn { "Swing on" }, prob { "Prob" }, flam { "Flam" }, stepSize { "Step size" }, length { "Length" };
 };
 
 /** Steps of one lane: a row of 16 for each page shown (pages are 16 steps; with several pages on, their

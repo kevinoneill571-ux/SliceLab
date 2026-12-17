@@ -25,7 +25,7 @@ SliceLab window changes at once, and the choice is remembered for next time (in
 
 ### The screen
 - **Layout**: the pads are in a column at the right, with the sample screen to their left and its
-  controls under the waveform. The Bass, Drums, Sequencer, Patterns and Grid pages use the whole window.
+  controls under the waveform. The Bass, Drums, Sequencer and Grid pages use the whole window.
 - **Number fields** (START, END, CUE, TUNE ...): click to select, drag up or down or scroll to change,
   hold Shift for fine steps, double-click to type a value. Fields with a down arrow open a list.
 - **Waveform**: click to set the CUE point and play that slice. Drag a green slice line to move it
@@ -209,8 +209,8 @@ no pads on screen, but your controller's pads play it.
   instead, straight away if it's playing. Rec or Overdub again stops, and one Undo takes the recording back (after
   Rec, to the pattern you were on). Notes you click in go in at once too. The **arrows** step through the bass
   patterns; **Start new pattern** in the bar's menu gives an empty one without recording. The menu also opens another bass pattern, **Duplicates** this one
-  as a new pattern (for a variation) and **Clears** this pattern's steps. Deleting a pattern on the Seq or Patterns
-  page empties it here too. While the Grid plays, the pattern plays in place of the Grid's Bass row.
+  as a new pattern (for a variation) and **Clears** this pattern's steps. Deleting a pattern (the bar's menu, here or on the Seq page)
+  empties it. While the Grid plays, the pattern plays in place of the Grid's Bass row.
 - **A longer bass line**: its step row's **17-32 / 33-48 / 49-64** buttons show and hide pages as on the Drums
   page, and one past the end of the pattern lengthens it to that page (a 16-step line, **33-48**: 48 steps), its notes
   kept; one Undo takes it back. The length field beside them sets any length, up to 256 steps.
@@ -300,9 +300,18 @@ keep ringing between hits, as the circuit does, so fast repeats don't restart fr
 ## Sequencer
 A step sequencer runs across the whole plugin: it plays the drums, and also **chops** and **track pads**.
 
-- **16 patterns** to start, and a new one is added whenever you record or save with all of them in use (up to 999), with up to **256 steps** per pattern (16 bars of 16ths). ◀ ▶ (or the Left / Right keys on the Drums and Sequencer pages) change
-  pattern. Each pattern belongs to Drums, Bass, the Edit page's chops, or one sample track. Click the pattern name
-  to copy it, clear its steps or reset its lanes.
+- **16 patterns** to start, and a new one is added whenever you record or save with all of them in use (up to 999), with up to **256 steps** per pattern (16 bars of 16ths).
+  Each pattern belongs to one instrument: Drums Analog, Drums Hybrid, Bass, the Edit page's chops, or one sample
+  track. Each instrument's page has a pattern bar for its own patterns.
+- **The Sequencer page** shows one pattern at a time, named with its instrument ("Pattern 3 · Drums Analog"). ◀ ▶
+  (or the Left / Right keys) step through **that instrument's** patterns. Click the pattern name to show another
+  instrument's patterns, **Duplicate** it as a new pattern, clear its steps or reset its lanes.
+- **Every pattern bar's menu** (Drums, Bass, Tracks and Sequencer) also has **Quantize** (snaps the pattern's
+  recorded hits to the Quantize grid for good; Undo brings the played timing back) and **Delete this pattern**
+  (if the Grid uses it, SliceLab asks first and removes its blocks).
+- **Swing** and **Swing on** (8ths or 16ths) are with Prob, Flam, Step size and Length under the steps on the Drums
+  and Sequencer pages, for the pattern on screen.
+- **Double-click a block on the Grid** to show its pattern on its own instrument's page.
 - **Timing**: when Live plays, the sequencer follows Live's song position (step 1 on each bar line) and tempo.
   When Live is stopped, **PLAY** runs it on its own at Live's tempo.
 - **Step row** (Drums page): 16 steps of the voice you clicked. **1-16 / 17-32 / 33-48 / 49-64** each turn a page on or
@@ -329,7 +338,7 @@ A step sequencer runs across the whole plugin: it plays the drums, and also **ch
   Each on-step shows its note (C1 ...) and length (L2 = two steps). Drag a step up or down (or use the mouse
   wheel) to change its note; a click without dragging switches it off. In **Repeat** mode a click lengthens the note.
 - **Drums: the pattern bar.** The bar above the voices shows the drum pattern you're on: a real pattern, the same
-  one the Seq, Patterns and Grid pages show, kept as you go, so there's nothing to save. Its own **Play** loops it.
+  one the Seq and Grid pages show, kept as you go, so there's nothing to save. Its own **Play** loops it.
   **Every drum pattern plays the knobs as they are now**, on the Drums page, the Seq page and the Grid alike: the
   sound belongs to the drum machine, not to the pattern, so a knob change is heard in every beat that machine
   plays. Opening a pattern never moves the knobs. Leaving the Drums page stops the loop.
@@ -366,7 +375,7 @@ A step sequencer runs across the whole plugin: it plays the drums, and also **ch
   the saved timing again. Bass notes keep their pitch and duration in both modes.
   Takes saved by an older version with quantization already applied retain their saved timing. The grid choice is independent of the pattern's step size.
   - Each take goes into the **next empty pattern** (the one on screen if it's empty), so every take is its own
-    pattern and its own row on the Patterns page. Combine them on the Grid.
+    pattern. Combine them on the Grid.
   - The button beside Rec (**1 in · 2 bars ▾**, or just **▾** where there's less room) sets the **count-in**
     (1, 2 or 4 bars), the **take length** (1, 2, 4, 8 or 16 bars; 1 bar in and 4-bar takes to start with) (a take records all its bars even if Live's loop
     wraps back in the middle; the Drums, Bass and Tracks pages record until Rec again instead) and whether the **click** plays while recording (on
@@ -380,17 +389,8 @@ A step sequencer runs across the whole plugin: it plays the drums, and also **ch
   - The click is only heard: it isn't in stems, exports or resampling.
 - Not in this version: fills, live note repeat and recording knob moves.
 
-## Patterns
-
-The **PATTERNS** page lists every pattern with steps or recorded hits. Each row shows its instrument, length,
-and steps. **Open** goes to its instrument page and shows the pattern there (a drum pattern switches the Drums page to its machine).
-
-Use **▶** on patterns from different instruments to hear them together, or the same instrument to switch
-variations. **❚❚** pauses audition playback. **■** stops it and goes back to the start. These controls are
-available when Live is stopped. Arrange patterns on the Grid to set where they play in the song.
-
-**DELETE** clears the pattern. If the Grid uses it, SliceLab asks first and removes its blocks. When an older
-project opens, SliceLab splits mixed patterns into separate instrument patterns and updates the Grid's blocks.
+When an older project opens, SliceLab splits mixed patterns into separate instrument patterns and updates the
+Grid's blocks. A set saved on the old Patterns page opens on the Sequencer page.
 
 ## Grid (the song)
 The **GRID** page builds a song from your patterns, one row per instrument: the **drums** (a **Drums Analog**
@@ -402,7 +402,7 @@ patterns' blocks to the Hybrid row.
 
 - Each row has a colour, a number, its name and sound, and a **Pattern** drop-down listing the patterns that
   play that instrument. Pick one, then **click an empty bar** on the row to place it. **Drag** a block to move it;
-  **double-click** it to open that pattern on the Sequencer page.
+  **double-click** it to show that pattern on its own instrument's page (chops on the Sequencer page).
 - The bar numbers along the top are the **ruler**: drag across them to mark the loop. Grid lines show bars, beats
   and (when zoomed in) 16ths.
 - Use **Play** and **Stop** next to Undo and Redo to run the Grid arrangement. With Live playing, the
@@ -497,7 +497,7 @@ The plugin switches to the **TRACKS** view (use the EDIT / TRACKS switch at the 
   (after Rec, to the pattern you were on). The **arrows** step through this track's patterns; **Start new pattern**
   in the bar's menu gives an empty one without recording. The menu also opens another of the track's
   patterns, **Duplicates** this one as a new pattern (for a variation) and **Clears** this pattern's steps.
-  Deleting a pattern on the Seq or Patterns page empties it here too. Each track remembers the pattern it's on.
+  Deleting a pattern (the bar's menu, here or on the Seq page) empties it. Each track remembers the pattern it's on.
   While the Grid plays, it plays in place of that track's Grid row. (On the other pages, Rec still records the
   selected track into a new pattern.)
 - Each track keeps its own copy of the audio. Editing the sample afterwards doesn't change your tracks.
@@ -599,7 +599,7 @@ codesign --force --deep -s - "$A/Standalone/SliceLab.app" && ditto "$A/Standalon
 - `Source/HostOptions.h`: extras an app that shows SliceLab's editor can turn on (SliceBox's Import from a drive, SD-card export, Rec on the Sample tab); all off in the plugin
 - `Source/PluginMain.cpp`: the plugin's entry point (`createPluginFilter`), kept out of the libraries
 - `Source/PluginProcessor.*`: 32-voice slice sampler, MIDI-channel routing to tracks, undo, state save/load, `.slicetrack` files
-- `Source/WaveformView.*`, `PadGrid.*`, `Panels.*` (CHOP / TRIM / PAD / PROCESS tabs), `SamplerView.*` (the Edit page's Sample tab: Import, Library, recording), `BassView.*` (Bass page), `DrumView.*` (Drums and Sequencer pages), `GridView.*` (Grid page), `PatternsView.*` (Patterns page), `TrackView.*` (tracks view waveform and panel), `TuneStrip.*` (key / tempo / pitch strip), `LibraryPanel.*` (sample library list), `Widgets.*` (MPC-style fields and buttons), `Theme.h`, `PluginEditor.*`: UI
+- `Source/WaveformView.*`, `PadGrid.*`, `Panels.*` (CHOP / TRIM / PAD / PROCESS tabs), `SamplerView.*` (the Edit page's Sample tab: Import, Library, recording), `BassView.*` (Bass page), `DrumView.*` (Drums and Sequencer pages), `GridView.*` (Grid page), `TrackView.*` (tracks view waveform and panel), `TuneStrip.*` (key / tempo / pitch strip), `LibraryPanel.*` (sample library list), `Widgets.*` (MPC-style fields and buttons), `Theme.h`, `PluginEditor.*`: UI
 
 ## Licence
 SliceLab is free software under the GNU Affero General Public License v3 (see [LICENSE](LICENSE)). It is built with [JUCE](https://juce.com), used here under JUCE's AGPLv3 option.

@@ -40,7 +40,8 @@ static constexpr double SR = 44100.0;
     (0 Sampler, 1 Dig, 2 Edit ... 8 Grid). The Sampler (0) has no button now: it's the Edit page's Sample tab. */
 static int pageButton (int withDigAndSampler)
 {
-    jassert (withDigAndSampler > 0);
+    jassert (withDigAndSampler > 0 && withDigAndSampler != 7);   // 7 was the Patterns page: gone
+    if (withDigAndSampler == 8) withDigAndSampler = 7;            // the Grid took its place
     const int i = withDigAndSampler - 1;
     return SLICELAB_WITH_DIG || i < 1 ? i : i - 1;
 }
@@ -1640,6 +1641,34 @@ int main()
             }
         }
 
+        std::cout << "Pattern bar: Delete and Quantize\n";
+        {
+            SliceLabProcessor p;
+            p.setBassWorkMode (true);
+            p.editSequencer ([] (seq::Sequencer& s)
+            {
+                seq::Lane line;
+                line.kind = seq::LaneKind::bass;
+                line.steps[0].on = true;
+                s.bassWork.lanes.push_back (line);
+            }, false);
+            const auto& sq = p.getSequencer();
+            const int bassPattern = sq.bassWorkFrom.load();
+            CHECK (bassPattern >= 0 && ! seq::partsOf (sq.patterns[(size_t) bassPattern]).empty(), "a bass line is kept as a pattern");
+            CHECK (p.deletePagePattern() && seq::partsOf (sq.patterns[(size_t) bassPattern]).empty() && seq::partsOf (sq.bassWork).empty(),
+                   "Delete on the Bass page empties that pattern and the page");
+            p.setBassWorkMode (false);
+            p.editSequencer ([] (seq::Sequencer& s)
+            {
+                auto& kick = s.patterns[3].lanes[1];
+                kick.steps[0].on = true;
+                kick.addHit ({ 0, 0.4, 0.0, 0.8f, 36 });
+                s.current = 3;
+            }, false);
+            CHECK (p.quantizePagePattern() == 1 && sq.patterns[3].lanes[1].hitsAt (0).front().phase == 0.0,
+                   "Quantize on the Seq page snaps the pattern on screen's recorded hits");
+        }
+
         std::cout << "Drums working pattern\n";
         {
             SliceLabProcessor p;
@@ -2245,7 +2274,7 @@ int main()
             {
                 SliceLabProcessor reopened;
                 reopened.setStateInformation (state.getData(), (int) state.getSize());
-                reopened.viewMode = SliceLabProcessor::kPatternsPage;
+                reopened.viewMode = SliceLabProcessor::kGridPage;
                 const float otherMachine = hybrid ? 0.0f : 1.0f;
                 setKnob (reopened, "drum_hybrid", otherMachine);
                 setKnob (reopened, prefix + "level", 5.0f);
@@ -2254,20 +2283,7 @@ int main()
                     return reopened.apvts.getRawParameterValue (id)->load();
                 };
                 std::unique_ptr<juce::AudioProcessorEditor> editor (reopened.createEditor());
-                std::vector<juce::Button*> openButtons;
-                const auto collectOpen = [&openButtons] (auto&& collect, juce::Component& c) -> void
-                {
-                    for (auto* child : c.getChildren())
-                    {
-                        if (auto* button = dynamic_cast<juce::Button*> (child);
-                            button && button->isVisible() && button->getButtonText() == "Open")
-                            openButtons.push_back (button);
-                        collect (collect, *child);
-                    }
-                };
-                collectOpen (collectOpen, *editor);
-                CHECK (openButtons.size() == 1, "Patterns exposes Open for the drum pattern");
-                if (! openButtons.empty()) openButtons.front()->onClick();
+                if (auto* sle = dynamic_cast<SliceLabEditor*> (editor.get())) sle->openPatternPage (0);   // as a double-click on its Grid block
                 CHECK (reopened.viewMode == SliceLabProcessor::kDrumPage
                        && reopened.getSequencer().drumWorkFrom.load() == 0
                        && reopened.getSequencer().drumWork.lanes[1 + DrumSynth::openHat].steps[0].on
@@ -3478,7 +3494,7 @@ int main()
                     juce::PNGImageFormat().writeImageToStream (img, fos);
                     std::cout << "  wrote snapshot " << f.getFullPathName() << "\n";
                 };
-                snap (SliceLabProcessor::kPatternsPage, "_patterns");
+                snap (SliceLabProcessor::kSeqPage, "_seq");
                 snap (1, "_tracks_rec");
                 snap (4, "_drums_rec");
                 p.editSequencer ([] (seq::Sequencer& s) { s.stopTake(); s.setInternalPlay (false); s.current = 4; });
@@ -3513,11 +3529,6 @@ int main()
                 };
                 snapPages (4, "_drums_pages");
                 snapPages (5, "_seq_pages");
-                p.editSequencer ([] (seq::Sequencer& s) { s.current = 2; });
-                p.getSequencerUnlocked().auditionPlay (0);
-                p.getSequencerUnlocked().auditionPause();
-                snap (SliceLabProcessor::kPatternsPage, "_patterns_paused");
-                p.getSequencerUnlocked().auditionStop();
             }
         }
 
@@ -3558,7 +3569,7 @@ int main()
                    "deleting a pattern clears it and takes it off the Grid");
         }
 
-        // Open instrument parts from the Patterns page.
+        // Open a pattern on its instrument's page (a Grid block's double-click).
         {
             SliceLabProcessor p;
             juce::String error;
@@ -3588,42 +3599,29 @@ int main()
                 }, false);
 
                 p.currentTrack = 0;
-                p.viewMode = SliceLabProcessor::kPatternsPage;
+                p.viewMode = SliceLabProcessor::kGridPage;
                 std::unique_ptr<juce::AudioProcessorEditor> editor (p.createEditor());
-                SegmentedControl* pages = nullptr;
-                for (auto* child : editor->getChildren())
-                    if (auto* control = dynamic_cast<SegmentedControl*> (child); control && control->getSelected() == pageButton (7))
-                        pages = control;
-                CHECK (pages != nullptr, "the editor exposes its page selector");
-                if (pages != nullptr)
+                auto* sle = dynamic_cast<SliceLabEditor*> (editor.get());
+                CHECK (sle != nullptr, "the editor opens patterns");
+                if (sle != nullptr)
                 {
-                    const auto findOpen = [] (auto&& visit, juce::Component& c, std::vector<juce::Button*>& buttons) -> void
-                    {
-                        for (auto* child : c.getChildren())
-                        {
-                            if (! child->isVisible()) continue;
-                            if (auto* b = dynamic_cast<juce::Button*> (child); b && b->getButtonText() == "Open")
-                                buttons.push_back (b);
-                            visit (visit, *child, buttons);
-                        }
-                    };
-                    const auto clickOpen = [&] (int index)
-                    {
-                        pages->setSelected (pageButton (7), true);
-                        std::vector<juce::Button*> buttons;
-                        findOpen (findOpen, *editor, buttons);
-                        CHECK (buttons.size() == 3, "all three pattern rows have an Open button");
-                        if (buttons.size() == 3) buttons[(size_t) index]->onClick();
-                    };
-                    clickOpen (0);
-                    CHECK (p.viewMode == SliceLabProcessor::kBassPage && p.getSequencer().current == 0,
-                           "Open takes a bass pattern to Bass");
-                    clickOpen (1);
-                    CHECK (p.viewMode == 0 && p.getSequencer().current == 1, "Open takes a chop pattern to Edit");
-                    clickOpen (2);
+                    // as a double-click on a Grid block does
+                    sle->openPatternPage (0);
+                    CHECK (p.viewMode == SliceLabProcessor::kBassPage && p.getSequencer().bassWorkFrom.load() == 0,
+                           "opening a bass pattern shows it on Bass");
+                    sle->openPatternPage (1);
+                    CHECK (p.viewMode == SliceLabProcessor::kSeqPage && p.getSequencer().current == 1,
+                           "opening a chop pattern shows it on the Seq page");
+                    sle->openPatternPage (2);
                     CHECK (p.viewMode == 1 && p.getSequencer().trackWorkFrom.load() == 2 && p.currentTrack == 1
                            && ! seq::partsOf (p.getSequencer().trackWork).empty(),
-                           "Open takes a track-pad pattern to its own track's working pattern");
+                           "opening a track-pad pattern shows it on its own track's Tracks page");
+                    p.viewMode = SliceLabProcessor::kPatternsPage;   // a set saved on the old Patterns page
+                    juce::MemoryBlock state;
+                    p.getStateInformation (state);
+                    SliceLabProcessor reopened;
+                    reopened.setStateInformation (state.getData(), (int) state.getSize());
+                    CHECK (reopened.viewMode == SliceLabProcessor::kSeqPage, "a set saved on the old Patterns page opens on the Seq page");
                 }
             }
         }

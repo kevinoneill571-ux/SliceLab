@@ -305,30 +305,179 @@ void SeqTransport::stepPattern (int delta)
         refresh();
         return;
     }
+    // the Seq page: through the patterns of the instrument on screen (all of them for an empty one)
     const int current = proc.getSequencer().current.load();
-    const int nextPattern = proc.getSequencer().patternIndex (current + delta);
+    int nextPattern = proc.getSequencer().patternIndex (current + delta);
+    if (const auto same = samePatterns(); ! same.empty())
+    {
+        const auto at = std::find (same.begin(), same.end(), current);
+        nextPattern = current;
+        if (at != same.end())
+        {
+            if (delta < 0 && at != same.begin()) nextPattern = *(at - 1);
+            if (delta > 0 && at + 1 != same.end()) nextPattern = *(at + 1);
+        }
+    }
     if (nextPattern != current) proc.openPattern (nextPattern);
     refresh();
 }
 
+namespace
+{
+    // who a pattern belongs to: its instrument, and for drums its machine
+    struct Owner
+    {
+        seq::RowKind kind = seq::RowKind::drums;
+        int uid = 0, machine = 0;
+        bool operator== (const Owner&) const noexcept = default;
+    };
+    std::optional<Owner> ownerOf (const seq::Pattern& p)
+    {
+        const auto parts = seq::partsOf (p);
+        if (parts.empty()) return {};
+        const auto& part = parts.front();
+        return Owner { part.kind, part.kind == seq::RowKind::track ? part.trackUid : 0,
+                       part.kind == seq::RowKind::drums ? seq::drumMachineOf (p) : 0 };
+    }
+}
+
+std::vector<int> SeqTransport::samePatterns() const
+{
+    const auto& s = proc.getSequencer();
+    const auto mine = ownerOf (s.patterns[(size_t) s.patternIndex (s.current.load())]);
+    std::vector<int> same;
+    if (! mine) return same;
+    for (int i = 0; i < s.patternCount(); ++i)
+        if (ownerOf (s.patterns[(size_t) i]) == mine) same.push_back (i);
+    return same;
+}
+
+juce::String SeqTransport::instrumentName (int pattern) const
+{
+    const auto& s = proc.getSequencer();
+    if (pattern < 0 || pattern >= s.patternCount()) return {};
+    const auto owner = ownerOf (s.patterns[(size_t) pattern]);
+    if (! owner) return {};
+    switch (owner->kind)
+    {
+        case seq::RowKind::drums: return owner->machine == 1 ? "Drums Hybrid" : "Drums Analog";
+        case seq::RowKind::bass:  return "Bass";
+        case seq::RowKind::chops: return "Chops";
+        case seq::RowKind::track:
+        {
+            const int t = proc.trackIndexForUid (owner->uid);
+            return t >= 0 ? proc.getTrack (t).name : juce::String ("Track");
+        }
+    }
+    return {};
+}
+
+void SeqTransport::addPatternItems (juce::PopupMenu& m)
+{
+    const int index = proc.pagePatternIndex();
+    m.addSeparator();
+    m.addItem (900, "Quantize this pattern's recorded hits to 1/" + juce::String (proc.getSequencer().quantizeDivision.load())
+                        + " for good", index >= 0);
+    m.addItem (901, "Delete this pattern", index >= 0);
+}
+
+bool SeqTransport::handlePatternItem (int r)
+{
+    if (r == 900) { quantizeNow(); return true; }
+    if (r == 901) { askDelete(); return true; }
+    return false;
+}
+
+void SeqTransport::quantizeNow()
+{
+    const int index = proc.pagePatternIndex();
+    const int division = proc.getSequencer().quantizeDivision.load();
+    const int moved = proc.quantizePagePattern();
+    if (moved >= 0 && onStatus)
+        onStatus (moved == 0 ? "Pattern " + juce::String (index + 1) + " is already on the 1/" + juce::String (division) + " grid"
+                             : "Pattern " + juce::String (index + 1) + ": " + juce::String (moved) + (moved == 1 ? " hit" : " hits")
+                                   + " snapped to 1/" + juce::String (division), false);
+    refresh();
+}
+
+void SeqTransport::askDelete()
+{
+    const int index = proc.pagePatternIndex();
+    if (index < 0) return;
+    if (! proc.getSequencer().patternInSong (index)) { deleteNow(); return; }
+    juce::Component::SafePointer<SeqTransport> safe (this);
+    juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, "Delete pattern " + juce::String (index + 1) + "?",
+                                        "The Grid's song uses this pattern. Deleting it also removes its blocks from the song.",
+                                        "Delete", "Cancel", this,
+                                        juce::ModalCallbackFunction::create ([safe] (int r)
+                                        {
+                                            if (safe != nullptr && r == 1) safe->deleteNow();
+                                        }));
+}
+
+void SeqTransport::deleteNow()
+{
+    const int index = proc.pagePatternIndex();
+    // where to go afterwards (Drums, Bass and Tracks): the pattern before it, else the one after
+    int then = -1;
+    if (boundWork())
+    {
+        const auto own = ownPatterns();
+        if (const auto at = std::find (own.begin(), own.end(), index); at != own.end())
+            then = at != own.begin() ? *(at - 1) : at + 1 != own.end() ? *(at + 1) : -1;
+    }
+    if (! proc.deletePagePattern()) return;
+    if (then >= 0) openOwn (then);
+    if (onStatus) onStatus ("Pattern " + juce::String (index + 1) + " deleted", false);
+    refresh();
+}
+
+int SeqTransport::duplicateNow()
+{
+    int to = -1;
+    proc.editSequencer ([&to] (seq::Sequencer& s)
+    {
+        const int from = s.patternIndex (s.current.load());
+        to = s.emptyPatternSlot (-1, from);
+        if (to < 0) return;
+        const auto copy = s.patterns[(size_t) from];
+        s.claim (to) = copy;
+        s.current = to;
+    });
+    if (to >= 0 && onStatus) onStatus ("Duplicated as Pattern " + juce::String (to + 1) + ", and that's the one you're on now", false);
+    refresh();
+    return to;
+}
+
 void SeqTransport::showPatternMenu()
 {
-    const int cur = proc.getSequencer().current.load();
-    juce::PopupMenu copy;
-    for (int i = 0; i < proc.getSequencer().patternCount(); ++i)
-        copy.addItem (100 + i, "Pattern " + juce::String (i + 1), i != cur);
+    const auto& s = proc.getSequencer();
+    const int cur = s.current.load();
+    // another instrument: its first pattern
+    juce::PopupMenu others;
+    juce::StringArray seen;
+    for (int i = 0; i < s.patternCount(); ++i)
+        if (const auto name = instrumentName (i); name.isNotEmpty() && ! seen.contains (name))
+        {
+            seen.add (name);
+            others.addItem (100 + i, name, true, name == instrumentName (cur));
+        }
     juce::PopupMenu m;
-    m.addSubMenu ("Copy this pattern to", copy);
+    m.addSubMenu ("Show another instrument's patterns", others, others.getNumItems() > 0);
+    m.addItem (3, "Duplicate as a new pattern", ! seq::partsOf (s.patterns[(size_t) s.patternIndex (cur)]).empty());
     m.addItem (1, "Clear all steps");
     m.addItem (2, "Reset lanes (accent and the 11 drums, no steps)");
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (patternBox), [this, cur] (int r)
+    addPatternItems (m);
+    juce::Component::SafePointer<SeqTransport> safe (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (patternBox), [safe, cur] (int r)
     {
-        if (r <= 0) return;
-        proc.editSequencer ([r, cur] (seq::Sequencer& s)
+        if (safe == nullptr || r <= 0 || safe->handlePatternItem (r)) return;
+        if (r >= 100) { safe->proc.openPattern (r - 100); safe->refresh(); return; }
+        if (r == 3) { safe->duplicateNow(); return; }
+        safe->proc.editSequencer ([r, cur] (seq::Sequencer& sq)
         {
-            auto& p = s.patterns[(size_t) cur];
-            if (r >= 100) s.patterns[(size_t) (r - 100)] = p;
-            else if (r == 1) for (auto& l : p.lanes) l.clear();
+            auto& p = sq.patterns[(size_t) sq.patternIndex (cur)];
+            if (r == 1) for (auto& l : p.lanes) l.clear();
             else if (r == 2) p.lanes = seq::Sequencer::defaultLanes();
         });
     });
@@ -368,10 +517,11 @@ void SeqTransport::showWorkMenu()
                   load, load.getNumItems() > 0);
     m.addItem (2, "Duplicate as a new pattern", onSaveWork != nullptr && workFrom() >= 0);
     m.addItem (1, "Clear this pattern's steps", workFrom() >= 0);
+    addPatternItems (m);
     juce::Component::SafePointer<SeqTransport> safe (this);
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (patternBox), [safe, tracks, bass] (int r)
     {
-        if (safe == nullptr || r <= 0) return;
+        if (safe == nullptr || r <= 0 || safe->handlePatternItem (r)) return;
         if (r == 3) safe->proc.startNewWorkPattern();
         else if (r == 4) { if (safe->onOverdub) safe->onOverdub(); }
         else if (r == 2) { if (safe->onSaveWork) safe->onSaveWork(); }
@@ -405,27 +555,22 @@ void SeqTransport::refresh()
               "Rec records a new pattern; Overdub (Shift+Rec) adds to this one. Undo takes a recording back. "
               "The arrows step through " + (tracksWork() ? "this track's" : bassWork() ? "the bass" : "this machine's drum") + " patterns.");
     }
-    else if (work)
-    {
-        const auto arrow = juce::String::fromUTF8 ("  \xe2\x96\xbe");
-        const auto dot = juce::String::fromUTF8 (" \xc2\xb7 ");
-        const int w = patternBox.getWidth();
-        // the full wording where there's room, then shorter, then just the state
-        const bool roomy = w >= 300;
-        const juce::String state = from >= 0 ? (roomy ? "based on Pattern " : "Pat ") + juce::String (from + 1)
-                                             : juce::String (roomy ? "not saved yet" : "new");
-        patternBox.setButtonText ((w >= 170 ? "Working pattern" + dot : juce::String()) + state + arrow);
-        patternBox.setTooltip ("The working pattern: build it here and hear it with Play, with the knobs as they are now.\n"
-              "Rec (top) records the pads into it; Shift+Rec saves it as a new pattern for the Grid. Click to load a saved drum pattern into it, or clear it.");
-    }
     else
     {
-        patternBox.setButtonText ((patternBox.getWidth() < 80 ? "Pat " : "Pattern ") + juce::String (s.current.load() + 1));
-        patternBox.setTooltip ("The pattern playing and on screen. Click to copy or clear it.");
+        // the Seq page: the pattern on screen, and whose it is
+        const int cur = s.current.load();
+        const auto who = instrumentName (cur);
+        const int w = patternBox.getWidth();
+        patternBox.setButtonText ((w < 80 ? "Pat " : "Pattern ") + juce::String (cur + 1)
+                                  + (who.isNotEmpty() && w >= 170 ? juce::String::fromUTF8 (" \xc2\xb7 ") + who : juce::String())
+                                  + juce::String::fromUTF8 ("  \xe2\x96\xbe"));
+        patternBox.setTooltip ("The pattern on screen" + (who.isNotEmpty() ? " (" + who + ")" : juce::String())
+                               + ". The arrows step through " + (who.isNotEmpty() ? who + "'s" : juce::String ("the"))
+                               + " patterns. Click to show another instrument's, duplicate, clear, quantize or delete it.");
     }
     prev.setVisible (showArrows());
     next.setVisible (showArrows());
-    play.setTooltip (work ? "Play the working pattern on a loop, with the knobs as they are now. (The top Play plays the Grid.)"
+    play.setTooltip (work ? "Play this pattern on a loop. (The top Play plays the Grid.)"
                           : "Runs the sequencer when Live is stopped, at Live's tempo.\n"
                             "When Live plays, the sequencer follows Live's song position by itself.");
     lastWork = work;
@@ -435,6 +580,11 @@ void SeqTransport::refresh()
         const auto own = ownPatterns();
         prev.setEnabled (! own.empty() && (from < 0 || own.front() != from));
         next.setEnabled (from >= 0);   // past the last: a new one
+    }
+    else if (const auto same = samePatterns(); ! same.empty())
+    {
+        prev.setEnabled (same.front() != s.current.load());
+        next.setEnabled (same.back() != s.current.load());
     }
     else
     {
@@ -446,7 +596,7 @@ void SeqTransport::refresh()
     const bool host = patternPlayback && s.isHostDriven() && s.isRunning();
     play.setToggleState (patternPlayback && s.isRunning(), juce::dontSendNotification);
     play.setButtonText (host ? "Live" : patternPlayback && s.isInternalPlay() ? "Stop" : "Play");
-    if (withGrid) play.setTooltip (juce::String ("The working pattern is playing along with the Grid, in place of its ")
+    if (withGrid) play.setTooltip (juce::String ("This pattern is playing along with the Grid, in place of its ")
                                    + (bassWork() ? "Bass" : "Drums") + " row. Click to stop.");
     lastQuantize = s.quantizeOn.load();
     lastDivision = s.quantizeDivision.load();
@@ -475,7 +625,7 @@ void SeqTransport::paint (juce::Graphics& g)
 {
     g.setColour (theme::textDim);
     g.setFont (theme::font (12.0f, true));
-    g.drawText (workMode() && ! boundWork() ? "WORKING PATTERN" : "PATTERN", patternBox.getBounds().translated (0, -patternBox.getHeight()).withHeight (patternBox.getY()),
+    g.drawText ("PATTERN", patternBox.getBounds().translated (0, -patternBox.getHeight()).withHeight (patternBox.getY()),
                 juce::Justification::bottomLeft);
 }
 
@@ -525,7 +675,16 @@ GrooveControls::GrooveControls (SliceLabProcessor& p, bool drumEditing) : proc (
     swing.setRange (seq::kSwingMin, seq::kSwingMax, 1);
     swing.textFromValue = [] (double v) { return juce::roundToInt (v) == 50 ? juce::String ("Off") : juce::String (juce::roundToInt (v)) + "%"; };
     swing.setTooltip ("This pattern's swing: on each pair of 16ths the second plays later (50% = straight, 66% = triplet feel). "
-                      "Pick 1/8 or 1/16 on the Patterns page.");
+                      "Swing on picks whether it swings the 8ths or the 16ths.");
+    swingOn.setChoices ({ "8ths", "16ths" });
+    swingOn.setTooltip ("Which notes Swing moves: every second 8th, or every second 16th");
+    swingOn.onChange = [this, drumEditing]
+    {
+        proc.editSequencer ([v = swingOn.getValue() < 0.5 ? 8 : 16, drumEditing] (seq::Sequencer& s)
+        {
+            if (! drumEditing || s.selectInstrumentPattern ({ seq::RowKind::drums })) s.pattern().swingDivision = v;
+        });
+    };
     prob.setRange (0, 100, 1);
     prob.textFromValue = [] (double v) { return juce::String (juce::roundToInt (v)) + "%"; };
     prob.setTooltip ("How often steps marked Prob play");
@@ -569,7 +728,7 @@ GrooveControls::GrooveControls (SliceLabProcessor& p, bool drumEditing) : proc (
         control->onGestureStart = [this] { proc.beginHistoryEdit(); };
         control->onGestureEnd = [this] { proc.endHistoryEdit(); };
     }
-    for (auto* f : { &swing, &prob, &flam, &stepSize, &length }) addAndMakeVisible (f);
+    for (auto* f : { &swing, &swingOn, &prob, &flam, &stepSize, &length }) addAndMakeVisible (f);
     refresh();
 }
 
@@ -577,6 +736,7 @@ void GrooveControls::refresh()
 {
     const auto& s = proc.getSequencer();
     if (! swing.isDragging()) swing.setValue (s.pattern().swing);
+    swingOn.setValue (s.pattern().swingDivision == 8 ? 0 : 1);
     if (! prob.isDragging()) prob.setValue (s.probability.load());
     if (! flam.isDragging()) flam.setValue (s.flam.load());
     stepSize.setValue (s.pattern().stepSize);
@@ -586,8 +746,8 @@ void GrooveControls::refresh()
 void GrooveControls::resized()
 {
     auto r = getLocalBounds();
-    const int w = r.getWidth() / 5;
-    for (auto* f : { &swing, &prob, &flam, &stepSize, &length })
+    const int w = r.getWidth() / 6;
+    for (auto* f : { &swing, &swingOn, &prob, &flam, &stepSize, &length })
         f->setBounds (r.removeFromLeft (w).reduced (3, 0));
 }
 

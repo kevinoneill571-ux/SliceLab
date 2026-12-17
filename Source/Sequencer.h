@@ -158,7 +158,7 @@ namespace seq
         bool empty() const noexcept { return lengthBars() == 0; }
     };
 
-    /** One instrument's part of a pattern, for the Patterns page: its lanes and how many hits
+    /** One instrument's part of a pattern, for the pattern lists: its lanes and how many hits
         they have. The drums part includes the Accent lane and the filter automation. */
     struct PatternPart
     {
@@ -167,7 +167,7 @@ namespace seq
         int hits = 0;                // steps on (bass: notes)
         int steps = 0;               // how long it plays before repeating: its longest lane, in steps
     };
-    /** Bars as the Patterns page shows them: "1 bar", "2 bars", "0.75 bar". */
+    /** Bars as the pattern lists show them: "1 bar", "2 bars", "0.75 bar". */
     juce::String barsText (double bars);
 
     /** The parts of a pattern that have steps, in order: drums, chops, bass, then tracks as
@@ -308,7 +308,7 @@ namespace seq
         /** Adds rows for instruments that have steps and aren't in the song yet (in the order they
             first appear), and removes rows of tracks that are gone. Returns true if it changed. */
         bool syncRows (const std::function<bool (int)>& trackExists, const std::vector<int>& trackUidsInOrder);
-        /** Patterns page: is pattern `index` used in the song (on any row)? */
+        /** Is pattern `index` used in the song (on any row)? */
         bool patternInSong (int index) const noexcept;
         /** An unused pattern that is also free of Grid blocks; when every pattern is in use,
             patternCount() (a new one, which claim() adds); -1 only with kMaxPatterns in use. */
@@ -321,21 +321,21 @@ namespace seq
         bool isLayered (int pattern) const noexcept;
         void auditionAlongside (int index, int previous) noexcept;
         void splitLegacyPatterns();
-        /** Patterns page: clears pattern `index` back to a new one (default lanes, no steps,
+        /** Delete: clears pattern `index` back to a new one (default lanes, no steps,
             16 steps of 1/16) and removes its blocks from the song. */
         void deletePattern (int index);
-        /** Patterns page: deletes one instrument's part of pattern `index` (drum lanes are
+        /** Deletes one instrument's part of pattern `index` (drum lanes are
             cleared, other lanes removed) and removes that instrument's blocks of it from the song. */
         void deletePart (int index, RowKind kind, int trackUid);
 
-        /** Patterns page: snaps the recorded hits of pattern `index` to a grid of 1/`division` notes
+        /** Quantize (the pattern bar's menu): snaps the recorded hits of pattern `index` to a grid of 1/`division` notes
             for good (their played timing is replaced). Steps entered by clicking aren't touched; a
             hit that rounds past the end of its lane moves to its first step. Two hits of the same
             pad (or bass note) landing on one spot become one, the louder. Returns how many hits
             moved. */
         int quantizePattern (int index, int division);
 
-        /** Patterns page: moves every note on step `from` of pattern `index` to step `to`, on the
+        /** Moves every note on step `from` of pattern `index` to step `to`, on the
             grid (played timing dropped), on each instrument lane long enough for both. A note
             already on `to` stays, and the moved ones join it. Returns true if anything moved. */
         bool moveStep (int index, int from, int to);
@@ -430,7 +430,7 @@ namespace seq
         void stopFromToolbar (int target) noexcept;
         void clearToolbarStop() noexcept;
 
-        /** Patterns page: play pattern `index` on its own (from where it was paused, if it was), pause it
+        /** Play pattern `index` on its own (from where it was paused, if it was), pause it
             (it holds its place), or stop it (back to the start). Only when Live isn't playing. */
         void auditionPlay (int index) noexcept;
         void auditionPause() noexcept;

@@ -5,7 +5,7 @@ using namespace slicelab;
 SliceLabEditor::SliceLabEditor (SliceLabProcessor& p, SliceLabHostOptions hostOptions)
     : AudioProcessorEditor (p), proc (p), host (std::move (hostOptions)),
       wave (p), tuneStrip (p), chopPanel (p, wave), trimPanel (p, wave), slicePanel (p), processPanel (p, wave), trackWave (p), trackPanel (p),
-      library (p), samplerScreen (p), samplerPanel (p), bassView (p), drumView (p), seqView (p), gridView (p), patternsView (p),
+      library (p), samplerScreen (p), samplerPanel (p), bassView (p), drumView (p), seqView (p), gridView (p),
       transport (p), pads (p)
 {
     lnf.minimumMenuItemHeight = host.minimumMenuItemHeight;
@@ -15,14 +15,11 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p, SliceLabHostOptions hostOp
     viewSwitch.onChange = [this] (int b) { setViewMode (pageOfButton[(size_t) juce::jlimit (0, numPageButtons() - 1, b)]); };
     if (host.seqPageWithPatterns)
     {
-        // one Seq page: the Sequencer with the pattern slots, and no Patterns page
+        // the Seq page, named short, with the pattern slots
         juce::StringArray names;
         for (int page : pageOfButton)
-            if (page == SliceLabProcessor::kSeqPage) names.add ("Seq");
-            else if (page != SliceLabProcessor::kPatternsPage)
-                names.add (page == 0 ? "Edit" : page == 1 ? "Tracks" : page == 3 ? "Bass"
-                           : page == 4 ? "Drums" : page == 6 ? "Grid" : "Dig");
-        std::erase (pageOfButton, SliceLabProcessor::kPatternsPage);
+            names.add (page == SliceLabProcessor::kSeqPage ? "Seq" : page == 0 ? "Edit" : page == 1 ? "Tracks" : page == 3 ? "Bass"
+                       : page == 4 ? "Drums" : page == 6 ? "Grid" : "Dig");
         viewSwitch.setItems (names);
         seqView.showPatternSlots (true);
     }
@@ -82,7 +79,7 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p, SliceLabHostOptions hostOp
     toolbarRecordSetup.setTooltip ("Set the count-in, take length and recording click");
     toolbarQuantize.onClick = [this] { showQuantizeMenu(); };
     toolbarQuantize.setTitle ("Quantize grid");
-    toolbarQuantize.setTooltip ("The note value Quantize snaps to: Quantize on the Patterns page, and recorded hits "
+    toolbarQuantize.setTooltip ("The note value Quantize snaps to: Quantize in the pattern bar's menu, and recorded hits "
                                 "while Quantize is on (Drums and Sequencer pages).");
     addAndMakeVisible (toolbarQuantize);
     toolbarTarget.setFont (theme::font (13.0f));
@@ -191,37 +188,9 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p, SliceLabHostOptions hostOp
     addChildComponent (seqView);
     drumView.onStatus = seqView.onStatus = [this] (const juce::String& message, bool error) { setStatus (message, error); };
     addChildComponent (gridView);
-    gridView.onOpenPattern = [this] (int pattern)
-    {
-        proc.openPattern (pattern);
-        setViewMode (SliceLabProcessor::kSeqPage);
-    };
-    addChildComponent (patternsView);
-    patternsView.onOpenPart = [this] (int pattern, const seq::PatternPart& part)
-    {
-        int pageToOpen = SliceLabProcessor::kSeqPage;
-        int track = -1;
-        switch (part.kind)
-        {
-            case seq::RowKind::drums: pageToOpen = SliceLabProcessor::kDrumPage; break;
-            case seq::RowKind::bass:  pageToOpen = SliceLabProcessor::kBassPage; break;
-            case seq::RowKind::chops: pageToOpen = 0; break;   // Edit, where chop lanes get their sample
-            case seq::RowKind::track:
-                track = proc.trackIndexForUid (part.trackUid);
-                if (track >= 0) pageToOpen = 1;                // Tracks
-                break;
-        }
-        const SliceLabProcessor::HistoryEdit history (proc);
-        // a drum pattern opens in the Drums page's working pattern (the saved one stays as it is)
-        if (track >= 0) { gotoTrack (track); proc.syncTrackWork(); proc.loadTrackWork (pattern); track = -1; }
-        else if (part.kind == seq::RowKind::drums) proc.loadDrumWork (pattern);
-        else if (part.kind == seq::RowKind::bass) proc.loadBassWork (pattern);   // the Bass page's, likewise
-        else proc.openPattern (pattern, false);
-        if (track >= 0) gotoTrack (track);
-        setViewMode (pageToOpen);
-    };
-    patternsView.onStatus = [this] (const juce::String& s, bool err) { setStatus (s, err); };
+    gridView.onOpenPattern = [this] (int pattern) { openPatternPage (pattern); };
     addChildComponent (transport);
+    transport.onStatus = [this] (const juce::String& s, bool err) { setStatus (s, err); };
     bassView.onStatus = [this] (const juce::String& s, bool err)
     {
         setStatus (s, err);
@@ -534,7 +503,6 @@ void SliceLabEditor::resized()
     drumView.setBounds (s);
     seqView.setBounds (s);
     gridView.setBounds (s);
-    patternsView.setBounds (s);
     barArea = s.removeFromBottom (barH);
     // the pads in a column at the right (the Bass, Drums, Sequencer ... pages have the whole window)
     if (fullPage()) padArea = {};
@@ -588,7 +556,7 @@ void SliceLabEditor::resized()
         effectsButton.setBounds (h.removeFromRight (56).reduced (0, 7));
         h.removeFromRight (10);
     }
-    if (gridMode() || patternsMode())
+    if (gridMode())
     {
         placeMaster();
         h.removeFromRight (10);
@@ -732,7 +700,7 @@ void SliceLabEditor::setViewMode (int mode)
     if (showingDig && mode != kDigPage) digPage.pausePreview();
     showingDig = mode == kDigPage;
    #endif
-    if (host.seqPageWithPatterns && mode == SliceLabProcessor::kPatternsPage) mode = SliceLabProcessor::kSeqPage;   // the Seq page has them
+    if (mode == SliceLabProcessor::kPatternsPage) mode = SliceLabProcessor::kSeqPage;   // there's no Patterns page any more
     if (! showingDig) proc.viewMode = juce::jlimit (0, (int) SliceLabProcessor::kLastPage, mode);
    #if SLICELAB_WITH_DIG
     digPage.setVisible (showingDig);
@@ -788,7 +756,6 @@ void SliceLabEditor::setViewMode (int mode)
     drumView.channel.setVisible (dm);
     seqView.setVisible (qm);
     gridView.setVisible (gm);
-    patternsView.setVisible (patternsMode());
     transport.setShowPatternPlay (dm || qm || bm || tr);
     transport.setVisible (dm || qm || tr || bm);
     pads.setVisible (! full);
@@ -796,7 +763,6 @@ void SliceLabEditor::setViewMode (int mode)
     if (dm) drumView.refresh();
     if (qm) seqView.refresh();
     if (gm) { gridView.refresh(); gridView.grabKeyboardFocus(); }
-    if (patternsMode()) patternsView.refresh();
     if (dm || qm || tr || bm) transport.refresh();
 
     if (ed)
@@ -1028,8 +994,9 @@ void SliceLabEditor::refreshToolbarPlayback()
                           : "Play: Grid arrangement (" + juce::String (blocks) + (blocks == 1 ? " block)" : " blocks)");
     const bool pageLoop = drumMode() || bassMode() || (tracksMode() && track != nullptr);   // Play loops the page's own pattern
     const bool loopPlaying = pageLoop && s.isRunning() && route == 0 && ! gridPlaying;
-    // Tracks and Bass: the pattern itself (see SliceLabProcessor::mirrorWorkLocked); Drums: its working pattern
-    const int boundFrom = bassMode() ? s.bassWorkFrom.load() : tracksMode() ? s.trackWorkFrom.load() : -2;
+    // Drums, Tracks and Bass: the pattern itself (see SliceLabProcessor::mirrorWorkLocked)
+    const int boundFrom = bassMode() ? s.bassWorkFrom.load() : tracksMode() ? s.trackWorkFrom.load()
+                        : drumMode() ? s.drumWorkFrom.load() : -2;
     const juce::String patternName = boundFrom >= 0 ? "Pattern " + juce::String (boundFrom + 1) : juce::String ("New pattern");
     const juce::String loopName = boundFrom >= -1 ? (boundFrom >= 0 ? patternName : juce::String ("the new pattern"))
                                                   : juce::String ("the working pattern");
@@ -1076,14 +1043,15 @@ void SliceLabEditor::refreshToolbarPlayback()
     toolbarRecord.setButtonText (countingIn ? juce::String (s.countInBeatsLeft()) : juce::String ("Rec"));
     toolbarRecord.setToggleState (taking || drumRecording, juce::dontSendNotification);
     toolbarRecord.setEnabled (taking || bassMode() || drumMode() || track != nullptr);
-    toolbarRecord.setTooltip (taking ? (s.takeIsOverdub() ? "Stop recording; the working pattern keeps playing"
+    toolbarRecord.setTooltip (taking ? (s.takeIsOverdub() ? "Stop recording; the pattern keeps playing"
                                                             : "Finish the take and keep the pattern playing")
-                              : drumRecording ? "Stop recording; the working pattern keeps playing"
+                              : drumRecording ? "Stop recording; the pattern keeps playing"
                                      : bassMode() ? "Record a new bass pattern as it loops (from a stop, after a count-in), straight into "
                                                     "a pattern the Seq and Grid pages show. Rec again to stop; Undo takes it back. "
                                                     "Shift+Rec (or Overdub) records on top of the pattern you're on instead."
-                                     : drumMode() ? "Record the pads into the working pattern as it loops (from a stop, after a count-in). "
-                                                    "Rec again to stop. Shift+Rec saves the working pattern as a new pattern for the Grid."
+                                     : drumMode() ? "Record a new drum pattern of the pads as it loops (from a stop, after a count-in), "
+                                                    "straight into a pattern the Seq and Grid pages show. Rec again to stop; Undo takes it back. "
+                                                    "Shift+Rec (or Overdub) records on top of the pattern you're on instead."
                                                   : "Record a new pattern of the selected track's pads as it loops (from a stop, after a "
                                                     "count-in), straight into a pattern the Seq and Grid pages show. Rec again to stop; Undo takes it back. "
                                                     "Shift+Rec (or Overdub) records on top of the pattern you're on instead.");
@@ -1556,7 +1524,6 @@ void SliceLabEditor::timerCallback()
     else if (drumMode()) { drumView.tick(); transport.tick(); }
     else if (seqMode()) { seqView.tick(); transport.tick(); }
     else if (gridMode()) gridView.tick();
-    else if (patternsMode()) patternsView.tick();
     else if (tracksMode())
     {
         trackWave.repaint();
@@ -1972,4 +1939,40 @@ void SliceLabEditor::handleDroppedPaths (const juce::StringArray& paths)
 juce::AudioProcessorEditor* SliceLabProcessor::createEditor()
 {
     return new SliceLabEditor (*this);
+}
+
+void SliceLabEditor::openPatternPage (int pattern)
+{
+    const auto& sq = proc.getSequencer();
+    if (pattern < 0 || pattern >= sq.patternCount()) return;
+    const auto parts = seq::partsOf (sq.patterns[(size_t) pattern]);
+    if (parts.empty())
+    {
+        proc.openPattern (pattern);
+        setViewMode (SliceLabProcessor::kSeqPage);
+        return;
+    }
+    // its own instrument's page, showing it
+    const auto part = parts.front();
+    {
+        int pageToOpen = SliceLabProcessor::kSeqPage;
+        int track = -1;
+        switch (part.kind)
+        {
+            case seq::RowKind::drums: pageToOpen = SliceLabProcessor::kDrumPage; break;
+            case seq::RowKind::bass:  pageToOpen = SliceLabProcessor::kBassPage; break;
+            case seq::RowKind::chops: break;                   // the Seq page, where chop lanes are
+            case seq::RowKind::track:
+                track = proc.trackIndexForUid (part.trackUid);
+                if (track >= 0) pageToOpen = 1;                // Tracks
+                break;
+        }
+        const SliceLabProcessor::HistoryEdit history (proc);
+        if (track >= 0) { gotoTrack (track); proc.syncTrackWork(); proc.loadTrackWork (pattern); track = -1; }
+        else if (part.kind == seq::RowKind::drums) proc.loadDrumWork (pattern);
+        else if (part.kind == seq::RowKind::bass) proc.loadBassWork (pattern);
+        else proc.openPattern (pattern, false);
+        if (track >= 0) gotoTrack (track);
+        setViewMode (pageToOpen);
+    }
 }

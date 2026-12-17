@@ -1166,6 +1166,44 @@ void SliceLabProcessor::startNewWorkPattern (bool recordHistory)
     }, recordHistory);
 }
 
+int SliceLabProcessor::pagePatternIndex() const noexcept
+{
+    const auto& s = sequencer;
+    if (s.drumWorkMode.load()) return s.drumWorkFrom.load();
+    if (s.bassWorkMode.load()) return s.bassWorkFrom.load();
+    if (s.trackWorkMode.load()) return s.trackWorkFrom.load();
+    return s.patternIndex (s.current.load());
+}
+
+bool SliceLabProcessor::editPagePattern (const std::function<void (seq::Sequencer&, int)>& fn)
+{
+    drainRecordedHits();
+    const int index = pagePatternIndex();
+    if (index < 0 || index >= sequencer.patternCount()) return false;
+    editSequencer ([this, index, &fn] (seq::Sequencer& s)
+    {
+        fn (s, index);
+        // the page's working copy takes the change (before it's copied back into the pattern)
+        reloadDrumWorkLocked();
+        reloadBassWorkLocked();
+        reloadTrackWorkLocked();
+    });
+    return true;
+}
+
+int SliceLabProcessor::quantizePagePattern()
+{
+    int moved = -1;
+    const int division = sequencer.quantizeDivision.load();
+    editPagePattern ([&moved, division] (seq::Sequencer& s, int index) { moved = s.quantizePattern (index, division); });
+    return moved;
+}
+
+bool SliceLabProcessor::deletePagePattern()
+{
+    return editPagePattern ([] (seq::Sequencer& s, int index) { s.deletePattern (index); });
+}
+
 void SliceLabProcessor::syncTrackWork()
 {
     const int index = currentTrack.load();
@@ -3975,7 +4013,11 @@ void SliceLabProcessor::restoreStateTree (const juce::ValueTree& root, bool hist
     ++programSwitches;
     loaded.clear();
     lib.clear();
-    if (! history) viewMode = juce::jlimit (0, kLastPage, (int) root.getProperty ("viewMode", 0));
+    if (! history)
+    {
+        viewMode = juce::jlimit (0, kLastPage, (int) root.getProperty ("viewMode", 0));
+        if (viewMode.load() == kPatternsPage) viewMode = kSeqPage;   // there's no Patterns page any more
+    }
     drumChannel = juce::jlimit (0, 16, (int) root.getChildWithName ("DRUMS").getProperty ("channel", 10));
     if (const auto ex = root.getChildWithName ("EXPORT"); ex.isValid()) exportPrefs = ex.createCopy();
     const auto currentSequence = sequencer.toTree ([this] (int uid) { return trackIndexForUid (uid); });
