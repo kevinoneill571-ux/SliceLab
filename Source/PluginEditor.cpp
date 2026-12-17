@@ -1022,7 +1022,7 @@ void SliceLabEditor::refreshToolbarPlayback()
         if (s.takeIsOverdub()) recLine += separator + "Rec again to stop";
     }
     else if (drumRecording) recLine = "Recording Drums" + separator + "Rec again to stop";
-    else if (drumMode())  recLine = "Rec: records the pads (Shift: saves)";
+    else if (drumMode())  recLine = "Rec: a new drum pattern (Shift: overdub)";
     else if (bassMode())  recLine = "Rec: a new bass pattern (Shift: overdub)";
     else if (track != nullptr) recLine = "Rec: a new pattern for Track " + juce::String (index + 1) + " (Shift: overdub)";
     else recLine = "Rec: select a track to record";
