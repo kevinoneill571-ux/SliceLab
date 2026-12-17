@@ -204,11 +204,11 @@ no pads on screen, but your controller's pads play it.
   (if a SliceLab track uses the same channel, the track plays instead).
 - **Writing bass lines: the pattern bar.** The bar in the row with the top Play, Stop and Rec (with its own **Play**)
   shows the bass pattern you're on: a real pattern, the same one the Seq and Grid pages show, so there's nothing to
-  save. The top **Rec** records what you play into it as it loops, on top of what's there: straight away if it's
-  playing, after a count-in from a stop. **Rec** again stops, and Undo takes back the whole recording. Notes you
-  click in go in at once too. The **arrows** step through the bass patterns. For the next idea, **Shift+Rec** (or
-  **Start new pattern** in the bar's menu) starts an empty one: it takes the next empty pattern slot with its first
-  note, and the one you were on stays as it is. The menu also opens another bass pattern, **Duplicates** this one
+  save. The top **Rec** records a **new** bass pattern as it loops (after a count-in from a stop); the one you were
+  on stays as it is. **Overdub** (beside the bar's Play, or **Shift+Rec**) records on top of the pattern you're on
+  instead, straight away if it's playing. Rec or Overdub again stops, and one Undo takes the recording back (after
+  Rec, to the pattern you were on). Notes you click in go in at once too. The **arrows** step through the bass
+  patterns; **Start new pattern** in the bar's menu gives an empty one without recording. The menu also opens another bass pattern, **Duplicates** this one
   as a new pattern (for a variation) and **Clears** this pattern's steps. Deleting a pattern on the Seq or Patterns
   page empties it here too. While the Grid plays, the pattern plays in place of the Grid's Bass row.
 - **A longer bass line**: its step row's **17-32 / 33-48 / 49-64** buttons show and hide pages as on the Drums
@@ -489,11 +489,12 @@ The plugin switches to the **TRACKS** view (use the EDIT / TRACKS switch at the 
   pads ring on. *Off*: hits overlap. Mute groups still work on top of this.
 - **Recording patterns: each track's pattern bar.** The bar in the row with the top Play, Stop and Rec (with its own
   **Play**) shows the selected track's pattern: a real pattern, the same one the Seq and Grid pages show, so there's
-  nothing to save. On the Tracks page **Rec** records the track's pads into it as it loops, on top of what's there
-  (each played pad gets its own lane): straight away if it's playing, after a count-in from a stop. **Rec** again
-  stops, and the top **Play** loops it. Not happy with a pass? Undo takes the whole pass back. The **arrows** step
-  through this track's patterns. For a second pattern, **Shift+Rec** (or **Start new pattern** in the bar's menu)
-  starts an empty one: Rec, and it takes the next empty pattern slot. The menu also opens another of the track's
+  nothing to save. On the Tracks page **Rec** records a **new** pattern of the track's pads as it loops (each played
+  pad gets its own lane; after a count-in from a stop), and the pattern you were on stays as it is. **Overdub**
+  (beside the bar's Play, or **Shift+Rec**) records on top of the pattern you're on instead, straight away if it's
+  playing. Rec or Overdub again stops, and the top **Play** loops it. Not happy with a take? One Undo takes it back
+  (after Rec, to the pattern you were on). The **arrows** step through this track's patterns; **Start new pattern**
+  in the bar's menu gives an empty one without recording. The menu also opens another of the track's
   patterns, **Duplicates** this one as a new pattern (for a variation) and **Clears** this pattern's steps.
   Deleting a pattern on the Seq or Patterns page empties it here too. Each track remembers the pattern it's on.
   While the Grid plays, it plays in place of that track's Grid row. (On the other pages, Rec still records the

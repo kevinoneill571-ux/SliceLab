@@ -44,6 +44,9 @@ public:
         Off: the desktop layout. */
     void setTouchLayout (bool on);
     /** The Drums page: saves the working pattern as a new pattern for the Grid (Shift+Rec). */
+    /** Tracks and Bass: Rec records a new pattern; Overdub (Shift+Rec) records on top of the one on screen. Again: stop. */
+    void recordPagePattern (bool overdub);
+    bool overdubbing = false;
     void saveDrumPattern();
     void saveBassPattern();
     void saveTrackPattern();

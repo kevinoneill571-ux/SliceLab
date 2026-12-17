@@ -252,9 +252,14 @@ public:
     void mirrorWorkLocked();
     void reloadTrackWorkLocked();
     void reloadBassWorkLocked();
-    /** Start new pattern (Shift+Rec on Tracks or Bass): an empty working pattern, bound to no slot
-        until something goes into it. The pattern it was stays as it is. */
-    void startNewWorkPattern();
+    /** Start new pattern (Tracks or Bass): an empty working pattern, bound to no slot until something
+        goes into it. The pattern it was stays as it is. */
+    void startNewWorkPattern (bool recordHistory = true);
+    /** Rec on the Tracks or Bass page: a new pattern for that track (or the bass), recorded as it loops
+        until Rec again. The pattern you were on stays as it is (if it's still empty, Rec records into
+        it). One Undo takes the recording back to the pattern you were on. Overdub (Shift+Rec) is
+        startRecordingTake, which adds to the pattern you're on. Returns as startRecordingTake. */
+    int recordNewPattern (juce::String& error, seq::RecordingSource source);
     /** Delete take: ends a take in progress and clears the pattern of the last take (and its Grid
         blocks), staying on it so the next Rec reuses the slot. Returns the pattern, or -1 if none. */
     int deleteLastTake();

@@ -31,6 +31,10 @@ public:
     void stepPattern (int delta);
     /** The working pattern's menu: Save as a new pattern. */
     std::function<void()> onSaveWork;
+    /** Tracks and Bass: the Overdub button (Shift+Rec), adding to the pattern you're on, and whether
+        it's recording (the editor knows which kind of take is running). */
+    std::function<void()> onOverdub;
+    bool overdubLit = false;
 
 private:
     void showPatternMenu();
@@ -48,10 +52,10 @@ private:
     std::vector<int> ownPatterns() const;
     int workFrom() const noexcept;
     void layout();
-    bool laidOutArrows = true;
+    bool laidOutArrows = true, laidOutBound = false;
     SliceLabProcessor& proc;
     juce::TextButton prev { juce::String::fromUTF8 ("\xe2\x97\x80") }, next { juce::String::fromUTF8 ("\xe2\x96\xb6") },
-                     patternBox, quantize, division, play { "Play" };
+                     patternBox, quantize, division, play { "Play" }, overdub { "Overdub" };
     bool lastRunning = false, lastHost = false, lastQuantize = true;
     int lastRoute = 0;
     int lastCurrent = -1, lastDivision = 16, lastWorkFrom = -2;

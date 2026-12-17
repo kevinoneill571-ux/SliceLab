@@ -1092,7 +1092,24 @@ void SliceLabProcessor::reloadBassWorkLocked()
     if (s.bassWorkMode.load()) reloadWork (s, s.bassWork, s.bassWorkFrom, 0);
 }
 
-void SliceLabProcessor::startNewWorkPattern()
+int SliceLabProcessor::recordNewPattern (juce::String& error, seq::RecordingSource source)
+{
+    if (source.kind == seq::LaneKind::trackPad && trackIndexForUid (source.trackUid) < 0)
+    {
+        error = "Select a track before recording a pattern.";
+        return -1;
+    }
+    drainRecordedHits();
+    syncTrackWork();
+    auto before = makeStateTree (true);   // Undo goes back to the pattern you were on
+    if (const auto* work = sequencer.workPattern(); work != nullptr && ! seq::partsOf (*work).empty())
+        startNewWorkPattern (false);
+    const int target = startRecordingTake (error, source);
+    if (target >= 0) takeHistoryStart = std::move (before);
+    return target;
+}
+
+void SliceLabProcessor::startNewWorkPattern (bool recordHistory)
 {
     editSequencer ([] (seq::Sequencer& s)
     {
@@ -1108,7 +1125,7 @@ void SliceLabProcessor::startNewWorkPattern()
         };
         if (s.trackWorkMode.load()) fresh (s.trackWork, s.trackWorkFrom);
         else if (s.bassWorkMode.load()) fresh (s.bassWork, s.bassWorkFrom);
-    });
+    }, recordHistory);
 }
 
 void SliceLabProcessor::syncTrackWork()

@@ -243,6 +243,12 @@ SeqTransport::SeqTransport (SliceLabProcessor& p) : proc (p)
         });
     };
     for (auto* b : { &prev, &next, &patternBox, &quantize, &division, &play }) addAndMakeVisible (b);
+    overdub.setTooltip ("Overdub: record on top of the pattern you're on as it loops, until you click again "
+                        "(Shift+Rec does the same). Rec, by itself, records a new pattern.");
+    overdub.setColour (juce::TextButton::buttonOnColourId, theme::marker);
+    overdub.setColour (juce::TextButton::textColourOnId, theme::markerText);
+    overdub.onClick = [this] { if (onOverdub) onOverdub(); };
+    addChildComponent (overdub);
     refresh();
 }
 
@@ -350,7 +356,8 @@ void SeqTransport::showWorkMenu()
     if (tracks || bass)
     {
         // the pattern itself: nothing to save
-        m.addItem (3, "Start new pattern (Shift+Rec)");
+        m.addItem (3, "Start new pattern (or just Rec)");
+        m.addItem (4, "Overdub this pattern (Shift+Rec)", onOverdub != nullptr);
         m.addSubMenu (tracks ? "Open another pattern of this track" : "Open another bass pattern", load, load.getNumItems() > 0);
         m.addItem (2, "Duplicate as a new pattern", onSaveWork != nullptr && workFrom() >= 0);
         m.addItem (1, "Clear this pattern's steps", workFrom() >= 0);
@@ -366,6 +373,7 @@ void SeqTransport::showWorkMenu()
     {
         if (safe == nullptr || r <= 0) return;
         if (r == 3) safe->proc.startNewWorkPattern();
+        else if (r == 4) { if (safe->onOverdub) safe->onOverdub(); }
         else if (tracks && r != 2)
         {
             const SliceLabProcessor::HistoryEdit history (safe->proc);
@@ -389,7 +397,8 @@ void SeqTransport::refresh()
 {
     const auto& s = proc.getSequencer();
     const bool work = workMode();
-    if (showArrows() != laidOutArrows) layout();   // the arrows come and go
+    if (showArrows() != laidOutArrows || boundWork() != laidOutBound) layout();   // the arrows and Overdub come and go
+    overdub.setToggleState (overdubLit, juce::dontSendNotification);
     const int from = workFrom();
     if (work && boundWork())
     {
@@ -399,10 +408,10 @@ void SeqTransport::refresh()
         patternBox.setButtonText ((from >= 0 ? (w < 80 ? "Pat " : "Pattern ") + juce::String (from + 1)
                                              : juce::String (w < 110 ? "New" : "New pattern")) + arrow);
         patternBox.setTooltip (juce::String (tracksWork() ? "This track's pattern: " : "The bass pattern: ")
-            + "what Rec (top) records into and Play loops, the same pattern the Seq and Grid pages show, "
-              "kept as you go (Undo takes back a recording).\n"
-              "The arrows step through " + (tracksWork() ? "this track's" : "the bass") + " patterns. Shift+Rec, or Start new pattern "
-              "in this menu, starts an empty one for your next idea.");
+            + "what Play loops, the same pattern the Seq and Grid pages show, "
+              "kept as you go.\n"
+              "Rec records a new pattern; Overdub (Shift+Rec) adds to this one. Undo takes a recording back. "
+              "The arrows step through " + (tracksWork() ? "this track's" : "the bass") + " patterns.");
     }
     else if (work)
     {
@@ -414,14 +423,7 @@ void SeqTransport::refresh()
         const juce::String state = from >= 0 ? (roomy ? "based on Pattern " : "Pat ") + juce::String (from + 1)
                                              : juce::String (roomy ? "not saved yet" : "new");
         patternBox.setButtonText ((w >= 170 ? "Working pattern" + dot : juce::String()) + state + arrow);
-        patternBox.setTooltip (tracksWork()
-            ? "This track's working pattern: Rec (top) records its pads into it, and Play loops it.\n"
-              "Shift+Rec saves it as a new pattern for the Grid. Click to save it, load one of this track's patterns into it, or clear it."
-            : bassWork()
-            ? "The working pattern: build or record it here and hear it with Play.\n"
-              "Rec (top) records what you play into it; Shift+Rec saves it as a new pattern for the Grid. "
-              "Click to save it, load a saved bass pattern into it, or clear it."
-            : "The working pattern: build it here and hear it with Play, with the knobs as they are now.\n"
+        patternBox.setTooltip ("The working pattern: build it here and hear it with Play, with the knobs as they are now.\n"
               "Rec (top) records the pads into it; Shift+Rec saves it as a new pattern for the Grid. Click to load a saved drum pattern into it, or clear it.");
     }
     else
@@ -473,6 +475,7 @@ void SeqTransport::tick()
         || ((s.toolbarTarget() == 0 || (workMode() && s.toolbarTarget() == seq::Sequencer::toolbarGrid))
             && s.isHostDriven() && s.isRunning()) != lastHost
         || s.current.load() != lastCurrent || workMode() != lastWork || workFrom() != lastWorkFrom || showArrows() != laidOutArrows
+        || boundWork() != laidOutBound || overdub.getToggleState() != overdubLit
         || s.quantizeOn.load() != lastQuantize || s.quantizeDivision.load() != lastDivision)
         refresh();
 }
@@ -499,11 +502,19 @@ void SeqTransport::resized()
 void SeqTransport::layout()
 {
     laidOutArrows = showArrows();
+    laidOutBound = boundWork();
     auto r = getLocalBounds();
     const bool compact = getWidth() < 300;   // the pattern arrows keep their size in the toolbar row (340)
     if (play.isVisible())
     {
         play.setBounds (r.removeFromRight (compact ? 40 : 64).reduced (0, 6));
+        r.removeFromRight (4);
+    }
+    overdub.setVisible (laidOutBound);
+    if (laidOutBound)
+    {
+        overdub.setButtonText (compact ? "Dub" : "Overdub");
+        overdub.setBounds (r.removeFromRight (compact ? 40 : 72).reduced (0, 6));
         r.removeFromRight (4);
     }
     r.removeFromRight (8);

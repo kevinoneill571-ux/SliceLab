@@ -72,6 +72,7 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p, SliceLabHostOptions hostOp
     toolbarPlay.onClick = [this] { toolbarPlayback (true); };
     toolbarStop.onClick = [this] { toolbarPlayback (false); };
     toolbarRecord.onClick = [this] { toggleToolbarRecord(); };
+    transport.onOverdub = [this] { recordPagePattern (true); };
     transport.onSaveWork = [this] { if (tracksMode()) saveTrackPattern(); else if (bassMode()) saveBassPattern(); else saveDrumPattern(); };
     toolbarRecord.getProperties().set ("masterRed", true);
     toolbarPlay.getProperties().set ("masterGreen", true);
@@ -1055,8 +1056,8 @@ void SliceLabEditor::refreshToolbarPlayback()
     }
     else if (drumRecording) recLine = "Recording Drums" + separator + "Rec again to stop";
     else if (drumMode())  recLine = "Rec: records the pads (Shift: saves)";
-    else if (bassMode())  recLine = "Rec: records the bass (Shift: new pattern)";
-    else if (track != nullptr) recLine = "Rec: records Track " + juce::String (index + 1) + " (Shift: new pattern)";
+    else if (bassMode())  recLine = "Rec: a new bass pattern (Shift: overdub)";
+    else if (track != nullptr) recLine = "Rec: a new pattern for Track " + juce::String (index + 1) + " (Shift: overdub)";
     else recLine = "Rec: select a track to record";
     toolbarTarget.setText (playLine + "\n" + recLine, juce::dontSendNotification);
 
@@ -1078,14 +1079,14 @@ void SliceLabEditor::refreshToolbarPlayback()
     toolbarRecord.setTooltip (taking ? (s.takeIsOverdub() ? "Stop recording; the working pattern keeps playing"
                                                             : "Finish the take and keep the pattern playing")
                               : drumRecording ? "Stop recording; the working pattern keeps playing"
-                                     : bassMode() ? "Record what you play into the pattern as it loops, on top of what's there "
-                                                    "(from a stop, after a count-in), straight into the pattern the Seq and Grid pages show. "
-                                                    "Rec again to stop; Undo takes it back. Shift+Rec starts a new pattern."
+                                     : bassMode() ? "Record a new bass pattern as it loops (from a stop, after a count-in), straight into "
+                                                    "a pattern the Seq and Grid pages show. Rec again to stop; Undo takes it back. "
+                                                    "Shift+Rec (or Overdub) records on top of the pattern you're on instead."
                                      : drumMode() ? "Record the pads into the working pattern as it loops (from a stop, after a count-in). "
                                                     "Rec again to stop. Shift+Rec saves the working pattern as a new pattern for the Grid."
-                                                  : "Record the selected track's pads into its pattern as it loops, on top of what's there "
-                                                    "(from a stop, after a count-in), straight into the pattern the Seq and Grid pages show. "
-                                                    "Rec again to stop; Undo takes it back. Shift+Rec starts a new pattern.");
+                                                  : "Record a new pattern of the selected track's pads as it loops (from a stop, after a "
+                                                    "count-in), straight into a pattern the Seq and Grid pages show. Rec again to stop; Undo takes it back. "
+                                                    "Shift+Rec (or Overdub) records on top of the pattern you're on instead.");
     if (toolbarRecordsSamples())
     {
         const auto st = proc.getRecState();
@@ -1174,25 +1175,47 @@ void SliceLabEditor::toggleToolbarRecord()
     {
         saveDrumPattern();
     }
-    else if (bassMode() && ! juce::ModifierKeys::currentModifiers.isShiftDown())
+    else if (bassMode() || tracksMode())
     {
-        startToolbarTake ({ seq::LaneKind::bass, 0 });
-    }
-    else if (bassMode() || (tracksMode() && juce::ModifierKeys::currentModifiers.isShiftDown()))
-    {
-        // Shift+Rec on Bass or Tracks: an empty pattern for the next idea (the one you were on stays as it is)
-        proc.startNewWorkPattern();
-        setStatus ("New pattern: Rec records into it, and it takes the next empty pattern slot with its first note. "
-                   "The arrows go back to the others.");
-        transport.refresh();
+        // Tracks and Bass: Rec records a new pattern; Shift+Rec (or Overdub) adds to the one you're on
+        recordPagePattern (juce::ModifierKeys::currentModifiers.isShiftDown());
+        return;
     }
     else
     {
+        // the other pages: the selected track, into a new pattern
         const int index = proc.currentTrack.load();
         if (index < 0 || index >= proc.getNumTracks()) return;
         proc.syncTrackWork();
         startToolbarTake ({ seq::LaneKind::trackPad, proc.getTrack (index).uid });
     }
+    refreshPadSource();
+    refreshToolbarPlayback();
+}
+
+void SliceLabEditor::recordPagePattern (bool overdub)
+{
+    auto& sequencer = proc.getSequencerUnlocked();
+    if (sequencer.getTakeState() != seq::TakeState::idle)
+        sequencer.stopTake();   // Rec or Overdub again: stop
+    else
+    {
+        std::optional<seq::RecordingSource> source;
+        if (bassMode()) source = seq::RecordingSource { seq::LaneKind::bass, 0 };
+        else if (const int index = proc.currentTrack.load(); tracksMode() && index >= 0 && index < proc.getNumTracks())
+        {
+            proc.syncTrackWork();
+            source = seq::RecordingSource { seq::LaneKind::trackPad, proc.getTrack (index).uid };
+        }
+        if (! source) return;
+        juce::String error;
+        const int target = overdub ? proc.startRecordingTake (error, source) : proc.recordNewPattern (error, *source);
+        if (target < 0)
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Record pattern", error);
+        overdubbing = target >= 0 && overdub;
+    }
+    transport.overdubLit = overdubbing && sequencer.getTakeState() != seq::TakeState::idle;
+    transport.refresh();
     refreshPadSource();
     refreshToolbarPlayback();
 }
@@ -1523,6 +1546,9 @@ void SliceLabEditor::timerCallback()
     releaseTypingPads (! hasKeyboardFocus (true));
     pads.tick();
     refreshToolbarPlayback();
+    // Overdub stays lit while its recording runs (stopped by Stop or another page too)
+    if (overdubbing && proc.getSequencer().getTakeState() == seq::TakeState::idle) overdubbing = false;
+    transport.overdubLit = overdubbing;
     if (bassMode()) { bassView.tick(); transport.tick(); }
     else if (drumMode()) { drumView.tick(); transport.tick(); }
     else if (seqMode()) { seqView.tick(); transport.tick(); }

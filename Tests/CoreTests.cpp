@@ -1363,6 +1363,26 @@ int main()
                 p.undo();
                 CHECK (lanesIn (one) == 1 && seq::partsOf (sq.trackWork).size() == 1, "and Undo brings it back");
 
+                // Rec (not Overdub) always records a new pattern; Undo goes back to the one you were on
+                {
+                    const int usedBefore = usedSlots();
+                    CHECK (p.recordNewPattern (error, seq::RecordingSource { seq::LaneKind::trackPad, first }) == sq.trackWorkIndex()
+                           && sq.trackWorkFrom.load() == -1 && seq::partsOf (sq.trackWork).empty(), "Rec starts a new, empty pattern");
+                    for (int b = 0; b < 600 && sq.getTakeState() != seq::TakeState::recording; ++b) p.processBlock (io, none);
+                    juce::MidiBuffer hit;
+                    hit.addEvent (juce::MidiMessage::noteOn (1, 40, 1.0f), 0);
+                    hit.addEvent (juce::MidiMessage::noteOff (1, 40), 100);
+                    p.processBlock (io, hit);
+                    p.drainRecordedHits();
+                    sq.stopTake();
+                    const int made = sq.trackWorkFrom.load();
+                    CHECK (made >= 0 && made != one && made != two && usedSlots() == usedBefore + 1 && lanesIn (made) == 1 && lanesIn (one) == 1,
+                           "it records into a new pattern; the one you were on is untouched");
+                    p.undo();
+                    CHECK (sq.trackWorkFrom.load() == one && usedSlots() == usedBefore && seq::partsOf (sq.trackWork).size() == 1,
+                           "one Undo takes it back, to the pattern you were on");
+                }
+
                 // another track has its own
                 p.currentTrack = 1;
                 p.syncTrackWork();
@@ -1847,6 +1867,25 @@ int main()
             CHECK (third >= 0 && third != first && anyEmptySlotsUsed() == before + 1, "its first note makes it a pattern (in the slot Clear emptied)");
             p.undo();
             CHECK (sq.bassWorkFrom.load() == -1 && anyEmptySlotsUsed() == before, "Undo takes it back");
+            {
+                // Rec (not Overdub) on a pattern with notes: a new pattern, the first untouched
+                p.loadBassWork (first);
+                p.processBlock (io, none);
+                CHECK (p.recordNewPattern (error, seq::RecordingSource { seq::LaneKind::bass, 0 }) == sq.bassWorkIndex()
+                       && sq.bassWorkFrom.load() == -1, "Rec on the Bass page starts a new pattern");
+                for (int b = 0; b < 40000 && sq.getTakeState() != seq::TakeState::recording; ++b) p.processBlock (io, none);
+                juce::MidiBuffer d, u;
+                d.addEvent (juce::MidiMessage::noteOn (16, 52, 1.0f), 0);
+                u.addEvent (juce::MidiMessage::noteOff (16, 52), 0);
+                p.processBlock (io, d);
+                for (int b = 0; b < 100; ++b) p.processBlock (io, none);
+                p.processBlock (io, u);
+                p.drainRecordedHits();
+                sq.stopTake();
+                const int made = sq.bassWorkFrom.load();
+                CHECK (made >= 0 && made != first && anyEmptySlotsUsed() == before + 1 && bassOn (sq.patterns[(size_t) first], 0),
+                       "the recording is a new bass pattern; the one you were on is untouched");
+            }
 
             p.setBassWorkMode (false);
             CHECK (&sq.pattern() != &sq.bassWork, "leaving the Bass page, the slots are on screen again");
