@@ -14,30 +14,79 @@ juce::Colour PatternSlots::partColour (seq::RowKind kind)
     return theme::textDim;
 }
 
+namespace
+{
+    constexpr float slotGap = 4.0f;
+    float arrowWidth (int height) { return juce::jmin (34.0f, juce::jmax (22.0f, (float) height * 0.7f)); }
+}
+
+juce::Rectangle<float> PatternSlots::arrowBounds (int direction) const
+{
+    const float w = arrowWidth (getHeight());
+    return { direction < 0 ? 0.0f : (float) getWidth() - w, 0.0f, w, (float) getHeight() };
+}
+
 juce::Rectangle<float> PatternSlots::slotBounds (int slot) const
 {
-    const float gap = 4.0f;
-    const float w = ((float) getWidth() - gap * (numSlots - 1)) / (float) numSlots;
-    return { (float) slot * (w + gap), 0.0f, w, (float) getHeight() };
+    const int i = slot - bank * numSlots;
+    if (i < 0 || i >= numSlots) return {};
+    const float left = arrowWidth (getHeight()) + slotGap;
+    const float w = ((float) getWidth() - 2.0f * left - slotGap * (numSlots - 1)) / (float) numSlots;
+    return { left + (float) i * (w + slotGap), 0.0f, w, (float) getHeight() };
 }
 
 int PatternSlots::slotAt (juce::Point<int> pt) const
 {
-    for (int i = 0; i < numSlots; ++i)
+    for (int i = bank * numSlots; i < (bank + 1) * numSlots; ++i)
         if (slotBounds (i).contains (pt.toFloat())) return i;
     return -1;
+}
+
+int PatternSlots::arrowAt (juce::Point<int> pt) const
+{
+    if (arrowBounds (-1).contains (pt.toFloat())) return -1;
+    if (arrowBounds (1).contains (pt.toFloat())) return 1;
+    return 0;
+}
+
+int PatternSlots::lastBank() const
+{
+    // the bank with the next new pattern (patternCount()), or the last pattern once a set is full
+    return juce::jmin (proc.getSequencer().patternCount(), seq::kMaxPatterns - 1) / numSlots;
+}
+
+void PatternSlots::showBank (int b)
+{
+    b = juce::jlimit (0, lastBank(), b);
+    if (b == bank) return;
+    bank = b;
+    repaint();
+}
+
+bool PatternSlots::usable (int slot) const
+{
+    // a pattern, or the next new one
+    const int count = proc.getSequencer().patternCount();
+    return slot >= 0 && slot <= count && slot < seq::kMaxPatterns;
 }
 
 juce::String PatternSlots::signature() const
 {
     const auto& s = proc.getSequencer();
     juce::String sig;
-    sig << proc.getSequencerVersion() << ':' << s.current.load() << ':' << (s.isRunning() ? 1 : 0);
+    sig << proc.getSequencerVersion() << ':' << s.current.load() << ':' << (s.isRunning() ? 1 : 0) << ':' << s.patternCount();
     return sig;
 }
 
 void PatternSlots::tick()
 {
+    // another pattern on screen (from the Grid, a page's arrows, a new recording): show its bank
+    if (const int current = proc.getSequencer().current.load(); current != followed)
+    {
+        followed = current;
+        showBank (current / numSlots);
+    }
+    if (bank > lastBank()) showBank (lastBank());
     if (const auto sig = signature(); sig != lastSignature)
     {
         lastSignature = sig;
@@ -49,10 +98,39 @@ void PatternSlots::paint (juce::Graphics& g)
 {
     const auto& s = proc.getSequencer();
     const int current = s.current.load();
-    const int count = juce::jmin (numSlots, s.patternCount());
-    for (int i = 0; i < numSlots; ++i)
+    const int count = s.patternCount();
+    // the arrows: lit when there's a bank that way; the bank's range under them
+    for (const int direction : { -1, 1 })
+    {
+        const auto r = arrowBounds (direction);
+        const bool can = direction < 0 ? bank > 0 : bank < lastBank();
+        g.setColour (theme::screen);
+        g.fillRoundedRectangle (r, theme::corner (5.0f));
+        g.setColour (theme::outline);
+        g.drawRoundedRectangle (r.reduced (0.5f), theme::corner (5.0f), 1.0f);
+        g.setColour (can ? theme::text : theme::textDim.withAlpha (0.4f));
+        auto top = r.withTrimmedBottom (r.getHeight() * 0.35f);
+        juce::Path arrow;
+        const auto c = top.getCentre();
+        const float a = juce::jmin (top.getWidth(), top.getHeight()) * 0.22f;
+        if (direction < 0) arrow.addTriangle (c.x + a * 0.6f, c.y - a, c.x + a * 0.6f, c.y + a, c.x - a * 0.7f, c.y);
+        else               arrow.addTriangle (c.x - a * 0.6f, c.y - a, c.x - a * 0.6f, c.y + a, c.x + a * 0.7f, c.y);
+        g.fillPath (arrow);
+        g.setColour (theme::textDim);
+        g.setFont (theme::font (10.0f));
+        g.drawText (direction < 0 ? juce::String (bank * numSlots + 1) + "-" + juce::String ((bank + 1) * numSlots)
+                                  : juce::String (bank + 1) + "/" + juce::String (lastBank() + 1),
+                    r.withTrimmedTop (r.getHeight() * 0.6f), juce::Justification::centred);
+    }
+    for (int i = bank * numSlots; i < (bank + 1) * numSlots; ++i)
     {
         const auto r = slotBounds (i);
+        if (! usable (i))
+        {
+            g.setColour (theme::outline.withAlpha (0.35f));
+            g.drawRoundedRectangle (r.reduced (0.5f), theme::corner (5.0f), 1.0f);
+            continue;
+        }
         const bool exists = i < count;
         const auto parts = exists ? seq::partsOf (s.patterns[(size_t) i]) : std::vector<seq::PatternPart> {};
         const bool has = ! parts.empty();
@@ -87,8 +165,15 @@ void PatternSlots::paint (juce::Graphics& g)
 
 void PatternSlots::mouseDown (const juce::MouseEvent& e)
 {
-    pressed = slotAt (e.getPosition());
     menuShown = false;
+    if (const int direction = arrowAt (e.getPosition()); direction != 0)
+    {
+        pressed = -1;
+        showBank (bank + direction);
+        return;
+    }
+    pressed = slotAt (e.getPosition());
+    if (pressed >= 0 && ! usable (pressed)) pressed = -1;
     if (pressed < 0) return;
     if (e.mods.isPopupMenu() || e.mods.isShiftDown())
     {
@@ -123,8 +208,11 @@ void PatternSlots::timerCallback()
 
 void PatternSlots::openSlot (int slot)
 {
-    if (slot < 0 || slot >= juce::jmin (numSlots, proc.getSequencer().patternCount())) return;
+    if (! usable (slot)) return;
+    if (slot == proc.getSequencer().patternCount())
+        proc.editSequencer ([slot] (seq::Sequencer& s) { if (slot == s.patternCount()) s.claim (slot); }, false);   // the next new one
     if (slot != proc.getSequencer().current.load()) proc.openPattern (slot);
+    showBank (slot / numSlots);
     repaint();
 }
 
@@ -135,15 +223,16 @@ int PatternSlots::copyNow (int slot)
     {
         if (slot < 0 || slot >= s.patternCount()) return;
         to = s.emptyPatternSlot (-1, slot);
-        if (to >= 0 && to < numSlots) { const auto copy = s.patterns[(size_t) slot]; s.claim (to) = copy; }
-        else to = -1;
+        if (to >= 0) { const auto copy = s.patterns[(size_t) slot]; s.claim (to) = copy; }
     });
     if (to >= 0)
     {
         proc.openPattern (to);
+        showBank (to / numSlots);
         if (onStatus) onStatus ("Pattern " + juce::String (slot + 1) + " copied to pattern " + juce::String (to + 1), false);
     }
-    else if (onStatus) onStatus ("No free slot to copy into: delete a pattern first.", true);
+    else if (onStatus) onStatus ("No free pattern to copy into: this set has the most it can hold ("
+                                 + juce::String (seq::kMaxPatterns) + "). Delete one first.", true);
     repaint();
     return to;
 }
@@ -184,12 +273,12 @@ void PatternSlots::askDelete (int slot)
 void PatternSlots::showMenu (int slot)
 {
     const auto& s = proc.getSequencer();
-    if (slot < 0 || slot >= juce::jmin (numSlots, s.patternCount())) return;
+    if (slot < 0 || slot >= s.patternCount()) return;
     const bool has = ! seq::partsOf (s.patterns[(size_t) slot]).empty();
     const int division = s.quantizeDivision.load();
     juce::PopupMenu m;
     m.addSectionHeader ("Pattern " + juce::String (slot + 1));
-    m.addItem (1, "Copy to a free slot", has);
+    m.addItem (1, "Copy to a free pattern", has);
     m.addItem (2, "Quantize to 1/" + juce::String (division), has);
     m.addItem (3, "Delete", has);
     const auto area = slotBounds (slot).toNearestInt();

@@ -19,6 +19,7 @@
 #include "../Source/ExportPanel.h"
 #include "../Source/DrumView.h"
 #include "../Source/PluginEditor.h"
+#include "../Source/PatternSlots.h"
 #if SLICELAB_WITH_DIG
  #include "../Source/DigPage.h"
 #endif
@@ -5799,6 +5800,41 @@ int main()
             seq::Sequencer copy;
             copy.fromTree (p.getSequencer().toTree ([] (int u) { return u; }), [] (int i) { return i; });
             CHECK (copy.countInBars.load() == 4 && copy.takeBars.load() == 16 && ! copy.clickWhileRecording.load(), "the Rec settings are saved (Click off stays off)");
+        }
+
+        // the Seq page's pattern slots (a host's seqPageWithPatterns): banks of 16, past pattern 16
+        {
+            SliceLabProcessor p;
+            PatternSlots slots (p);
+            slots.setSize (900, 44);
+            auto& sq = p.getSequencerUnlocked();
+            juce::String status;
+            slots.onStatus = [&status] (const juce::String& m, bool) { status = m; };
+            CHECK (sq.patternCount() == PatternSlots::numSlots && slots.getBank() == 0 && slots.lastBank() == 1,
+                   "16 patterns: the strip shows 1-16, and a second bank starts with the next new one");
+            CHECK (slots.slotAt (slots.slotBounds (3).getCentre().toInt()) == 3 && slots.slotBounds (16).isEmpty(),
+                   "slots are pattern numbers; one in another bank isn't on show");
+            CHECK (slots.arrowAt ({ 2, 20 }) == -1 && slots.arrowAt ({ 897, 20 }) == 1 && slots.arrowAt (slots.slotBounds (0).getCentre().toInt()) == 0,
+                   "an arrow at each end");
+            slots.showBank (1);
+            CHECK (slots.getBank() == 1 && slots.slotAt (slots.slotBounds (16).getCentre().toInt()) == 16, "the right arrow shows 17-32");
+            slots.showBank (5);
+            CHECK (slots.getBank() == 1, "and no further than the next new pattern");
+            slots.openSlot (16);
+            CHECK (sq.patternCount() == 17 && sq.current.load() == 16, "tapping slot 17 starts a new pattern 17 and shows it");
+            p.editSequencer ([] (seq::Sequencer& s) { for (auto& pattern : s.patterns) pattern.lanes[1].steps[0].on = true; });
+            slots.showBank (0);
+            const int copy = slots.copyNow (2);
+            CHECK (copy == 17 && sq.patternCount() == 18 && sq.current.load() == 17 && slots.getBank() == 1
+                       && sq.patterns[17].lanes[1].steps[0].on && status.contains ("pattern 18"),
+                   "with 1-17 in use, Copy makes pattern 18 and the strip goes to its bank: " + status);
+            p.openPattern (4);
+            slots.tick();
+            CHECK (slots.getBank() == 0, "opening a pattern elsewhere brings the strip to its bank");
+            slots.deleteNow (17);
+            slots.deleteNow (16);
+            slots.showBank (1);
+            CHECK (slots.getBank() == 1, "the bank with the next new pattern stays there after deleting");
         }
 
         // Rec while already playing: the count-in starts at the next bar line, and the take starts on a bar
