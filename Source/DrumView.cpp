@@ -353,10 +353,11 @@ void SeqTransport::refresh()
         patternBox.setButtonText ((w >= 170 ? "Working pattern" + dot : juce::String()) + state + arrow);
         patternBox.setTooltip (tracksWork()
             ? "This track's working pattern: Rec (top) records its pads into it, and Play loops it.\n"
-              "Shift+Rec saves it as a new pattern for the Grid. Click to save it, load one of this track's patterns into it, or clear it."
+              "Stopping Rec saves it for Seq and Grid (later recordings update that pattern); Shift+Rec saves it as a new pattern. Click to save it, load one of this track's patterns into it, or clear it."
             : bassWork()
             ? "The working pattern: build or record it here and hear it with Play.\n"
-              "Rec (top) records what you play into it; Shift+Rec saves it as a new pattern for the Grid. "
+              "Rec (top) records what you play into it, and stopping saves it for Seq and Grid (later recordings update that "
+              "pattern); Shift+Rec saves it as a new pattern. "
               "Click to save it, load a saved bass pattern into it, or clear it."
             : "The working pattern: build it here and hear it with Play, with the knobs as they are now.\n"
               "Rec (top) records the pads into it; Shift+Rec saves it as a new pattern for the Grid. Click to load a saved drum pattern into it, or clear it.");

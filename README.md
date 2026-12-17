@@ -203,12 +203,13 @@ no pads on screen, but your controller's pads play it.
   top right), on any page, so a separate MIDI track in Live set to that channel can play it while the pads play samples
   (if a SliceLab track uses the same channel, the track plays instead).
 - **Writing bass lines: the working pattern.** Like the Drums page, the Bass page has a working pattern: what the step
-  row shows, the top **Play** loops, and you build or record. It isn't one of the patterns until you save it:
-  **Shift+Rec** (or **Save as a new pattern** in its menu, the **Working pattern** bar in the row with the top Play, Stop and Rec, as on the Drums page, with its own **Play**)
-  saves a copy as the next empty pattern, ready for the Grid, and the working pattern stays as it is. So for several
-  bass lines: record or write one, Shift+Rec, change it or record the next, Shift+Rec again. The top **Rec** records
-  what you play into it as it loops, on top of what's there (as the Drums page's Rec does): straight away if it's
-  playing, after a count-in from a stop. **Rec** again stops; Undo takes back the whole recording. Its menu also loads a saved bass
+  row shows, the top **Play** loops, and you build or record. The top **Rec** records what you play into it as it
+  loops, on top of what's there (as the Drums page's Rec does): straight away if it's playing, after a count-in from
+  a stop. **Rec** again stops and saves it, ready for the Seq and Grid pages: the first time as the next empty
+  pattern, after that over that same pattern, so overdub passes build up one pattern (a pass with nothing played
+  saves nothing). Notes you write by hand aren't saved until you save them: **Shift+Rec** (or **Save as a new
+  pattern** in its menu, the **Working pattern** bar in the row with the top Play, Stop and Rec, with its own
+  **Play**) saves a copy as a new pattern, which later recordings then update; for a new idea, **Clear** it and record. Undo takes back the save, then the whole recording. Its menu also loads a saved bass
   pattern into it (opening a bass pattern from the Patterns or Seq page does the same) and clears it. While the Grid
   plays, the working pattern plays in place of the Grid's Bass row, so you hear it against the arrangement.
 - **A longer bass line**: its step row's **17-32 / 33-48 / 49-64** buttons show and hide pages as on the Drums
@@ -490,9 +491,11 @@ The plugin switches to the **TRACKS** view (use the EDIT / TRACKS switch at the 
 - **Recording patterns: each track's working pattern.** As on the Bass and Drums pages, every track has a working
   pattern (the **Working pattern** bar in the row with the top Play, Stop and Rec, with its own **Play**). On the Tracks page **Rec** records the
   selected track's pads into it as it loops, on top of what's there (each played pad gets its own lane): straight away
-  if it's playing, after a count-in from a stop. **Rec** again stops, and the top **Play** loops it. Nothing goes into a pattern slot until you keep it: **Shift+Rec** (or **Save as a new pattern** in its menu)
-  saves a copy as the next empty pattern, ready for the Grid. To record several versions: Rec, play, Rec to
-  stop, Shift+Rec; then add more and Shift+Rec again. Not happy with a pass? Undo takes it back. Its menu also loads one of the
+  if it's playing, after a count-in from a stop. **Rec** again stops, and the top **Play** loops it. Stopping saves
+  it, ready for the Seq and Grid pages: the first time as the next empty pattern, after that over that same pattern,
+  so a few passes of overdubbing build up one pattern rather than a pile of copies (a pass with nothing played saves
+  nothing). **Shift+Rec** (or **Save as a new pattern** in its menu) saves a copy as a new pattern, and later
+  recordings update that one. For a new idea, **Clear** the working pattern (its menu) and record: it saves as a new pattern. Not happy with a pass? Undo takes back the save, then the pass. Its menu also loads one of the
   track's saved patterns into it and clears it. Each track keeps its own, so changing track brings its working
   pattern forward. While the Grid plays, it plays in place of that track's Grid row. (On the other pages, Rec still
   records the selected track into a new pattern.)

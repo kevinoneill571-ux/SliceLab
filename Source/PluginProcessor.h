@@ -13,6 +13,7 @@
 #include <atomic>
 #include <deque>
 #include <functional>
+#include <map>
 #include <memory>
 
 namespace stems { class LiveRecording; struct Result; }
@@ -225,7 +226,7 @@ public:
         pattern (returns it, or -1 with `error`), Load copies a saved bass pattern into it, Clear
         empties it, and the editor turns it on while the Bass page is open. Rec there records a take
         into it. */
-    int captureBassPattern (juce::String& error);
+    int captureBassPattern (juce::String& error, int into = -1);
     bool loadBassWork (int index);
     void clearBassWork();
     void setBassWorkMode (bool on);
@@ -233,6 +234,13 @@ public:
         way: Shift+Rec saves it, Load copies the track's part of a saved pattern into it, Clear empties
         it, and Rec there records a take of the track's pads into it. */
     int captureTrackPattern (juce::String& error);
+    /** Stopping a recording on the Tracks or Bass page saves the working pattern, so it shows on the Seq
+        and Grid pages at once: the first time as a new pattern, after that over the pattern it was last
+        saved as (while the working pattern is still based on it), so overdub passes don't pile up copies.
+        Shift+Rec saves a new pattern, which later passes then update. A pass with nothing played saves
+        nothing. The editor's timer calls this: it returns the pattern saved (`updated` when it was one
+        already saved) or -1, with `error` set if it couldn't save. */
+    int saveFinishedTake (juce::String& error, bool& updated);
     bool loadTrackWork (int index);
     void clearTrackWork();
     void setTrackWorkMode (bool on);
@@ -694,6 +702,12 @@ private:
     std::deque<HistoryEntry> undoHistory, redoHistory;
     juce::ValueTree historyStart, takeHistoryStart;
     int takeHistoryId = 0;
+    // a recording into the Tracks or Bass working pattern, saved when it stops (see saveFinishedTake)
+    int workRecKind = 0, workRecUid = 0;   // 0 none, 1 Tracks (the track's uid), 2 Bass
+    bool workRecPlayed = false;
+    int bassLinkedSlot = -1;               // the pattern the working pattern was last saved as
+    std::map<int, int> trackLinkedSlot;    // the same, by track uid
+    int captureTrackPatternFor (int uid, int into, juce::String& error);
     mutable juce::var capturedTakeAudio;
     int historyDepth = 0;
     bool restoringHistory = false;

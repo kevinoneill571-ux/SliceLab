@@ -1075,13 +1075,13 @@ void SliceLabEditor::refreshToolbarPlayback()
                                                             : "Finish the take and keep the pattern playing")
                               : drumRecording ? "Stop recording; the working pattern keeps playing"
                                      : bassMode() ? "Record what you play into the working pattern as it loops, on top of what's there "
-                                                    "(from a stop, after a count-in). Rec again to stop. "
-                                                    "Shift+Rec saves the working pattern as a new pattern for the Grid."
+                                                    "(from a stop, after a count-in). Rec again to stop: it saves for Seq and Grid. "
+                                                    "Shift+Rec saves the working pattern as a new pattern."
                                      : drumMode() ? "Record the pads into the working pattern as it loops (from a stop, after a count-in). "
                                                     "Rec again to stop. Shift+Rec saves the working pattern as a new pattern for the Grid."
                                                   : "Record the selected track's pads into its working pattern as it loops, on top of "
-                                                    "what's there (from a stop, after a count-in). Rec again to stop. "
-                                                    "Shift+Rec saves the working pattern as a new pattern for the Grid.");
+                                                    "what's there (from a stop, after a count-in). Rec again to stop: it saves for Seq and Grid. "
+                                                    "Shift+Rec saves the working pattern as a new pattern.");
     if (toolbarRecordsSamples())
     {
         const auto st = proc.getRecState();
@@ -1214,8 +1214,8 @@ void SliceLabEditor::saveBassPattern()
     if (slot < 0) setStatus (error, true);
     else
     {
-        setStatus ("Saved as Pattern " + juce::String (slot + 1) + ", ready for the Grid. Record or change the working pattern "
-                   "and save again (Shift+Rec) for the next one.");
+        setStatus ("Saved as Pattern " + juce::String (slot + 1) + ", ready for the Grid. Recording now updates this pattern; "
+                   "Shift+Rec again starts the next one.");
         bassView.refresh();
     }
     refreshToolbarPlayback();
@@ -1228,8 +1228,8 @@ void SliceLabEditor::saveTrackPattern()
     if (slot < 0) setStatus (error, true);
     else
     {
-        setStatus ("Saved as Pattern " + juce::String (slot + 1) + ", ready for the Grid. Keep recording or changing the working "
-                   "pattern and save again (Shift+Rec) for the next version.");
+        setStatus ("Saved as Pattern " + juce::String (slot + 1) + ", ready for the Grid. Recording now updates this pattern; "
+                   "Shift+Rec again starts the next one.");
         transport.refresh();
     }
     refreshToolbarPlayback();
@@ -1485,6 +1485,24 @@ void SliceLabEditor::timerCallback()
     }
     refreshTempoField();
     proc.drainDrumRecording();   // the Drums page's Rec: pads played go into the working pattern
+    {
+        // Rec stopped on the Tracks or Bass page: the working pattern saves itself for the Seq and Grid pages
+        juce::String error;
+        bool updated = false;
+        if (const int slot = proc.saveFinishedTake (error, updated); slot >= 0)
+        {
+            const auto name = "Pattern " + juce::String (slot + 1);
+            setStatus (updated ? name + " updated with what you recorded. Shift+Rec to start a new pattern instead."
+                               : "Recording saved as " + name + ", ready for the Seq and Grid pages. Recording again updates it; "
+                                 "Shift+Rec starts a new pattern.");
+            if (tracksMode()) transport.refresh();
+            if (bassMode()) bassView.refresh();
+        }
+        else if (error.isNotEmpty())
+        {
+            setStatus (error, true);
+        }
+    }
     {
         // the Grid kept playing on another page: when it stops, that page plays its own pattern again
         auto& sq = proc.getSequencerUnlocked();

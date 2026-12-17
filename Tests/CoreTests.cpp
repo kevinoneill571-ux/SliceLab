@@ -1300,10 +1300,31 @@ int main()
                 sq.stopTake();
                 const auto parts = seq::partsOf (sq.trackWork);
                 CHECK (parts.size() == 1 && parts[0].kind == seq::RowKind::track && parts[0].trackUid == first && usedSlots() == 0,
-                       "the pad landed in the working pattern; no pattern slot used");
+                       "the pad landed in the working pattern; no pattern slot used while recording");
 
-                const int a = p.captureTrackPattern (error);
-                CHECK (a >= 0 && usedSlots() == 1 && sq.trackWorkFrom.load() == a, "Shift+Rec saves it as a new pattern " + error.toStdString());
+                bool updated = false;
+                const int a = p.saveFinishedTake (error, updated);
+                CHECK (a >= 0 && ! updated && usedSlots() == 1 && sq.trackWorkFrom.load() == a
+                       && seq::partsOf (sq.patterns[(size_t) a]).size() == 1 && seq::partsOf (sq.patterns[(size_t) a])[0].trackUid == first,
+                       "stopping Rec saves it as a new pattern, for Seq and Grid " + error.toStdString());
+                CHECK (p.saveFinishedTake (error, updated) < 0 && usedSlots() == 1, "and only once");
+                {
+                    // another pass: it updates that pattern rather than adding one
+                    CHECK (p.startRecordingTake (error, seq::RecordingSource { seq::LaneKind::trackPad, first }) == sq.trackWorkIndex(), "Rec again");
+                    for (int b = 0; b < 600 && sq.getTakeState() != seq::TakeState::recording; ++b) p.processBlock (io, none);
+                    juce::MidiBuffer other;
+                    other.addEvent (juce::MidiMessage::noteOn (1, 38, 1.0f), 0);
+                    other.addEvent (juce::MidiMessage::noteOff (1, 38), 100);
+                    p.processBlock (io, other);
+                    sq.stopTake();
+                    const int again = p.saveFinishedTake (error, updated);
+                    CHECK (again == a && updated && usedSlots() == 1 && seq::partsOf (sq.patterns[(size_t) a]).size() == 1
+                           && sq.patterns[(size_t) a].lanes.size() == sq.trackWork.lanes.size() && sq.trackWork.lanes.size() >= 2,
+                           "the next pass updates the same pattern, with both pads");
+                    CHECK (p.startRecordingTake (error, seq::RecordingSource { seq::LaneKind::trackPad, first }) == sq.trackWorkIndex(), "Rec once more");
+                    sq.stopTake();
+                    CHECK (p.saveFinishedTake (error, updated) < 0 && usedSlots() == 1, "a pass with nothing played saves nothing");
+                }
 
                 // another track has its own
                 p.currentTrack = 1;
@@ -1771,6 +1792,12 @@ int main()
             for (int b = 0; b < 4000; ++b) p.processBlock (io, none);   // past the 1-bar take length
             CHECK (sq.getTakeState() == seq::TakeState::recording, "it keeps recording as the pattern loops, until Rec again");
             sq.stopTake();
+            bool updated = false;
+            const int saved = p.saveFinishedTake (error, updated);
+            CHECK (saved >= 0 && saved != first && saved != second && ! updated && anyEmptySlotsUsed() == before + 1
+                   && sq.bassWorkFrom.load() == saved && bassOn (sq.patterns[(size_t) first], 0),
+                   "stopping Rec saves a new pattern (the one it was loaded from stays as it was) " + error.toStdString());
+            CHECK (p.saveFinishedTake (error, updated) < 0, "and only once");
             {
                 // already playing: Rec records straight away, in step with the loop (no count-in)
                 CHECK (p.startRecordingTake (error, seq::RecordingSource { seq::LaneKind::bass, 0 }) == sq.bassWorkIndex(), "Rec again");
@@ -1778,9 +1805,40 @@ int main()
                 CHECK (sq.getTakeState() == seq::TakeState::recording && sq.countInBeatsLeft() == 0,
                        "while it plays, Rec overdubs at once");
                 sq.stopTake();
+                CHECK (p.saveFinishedTake (error, updated) < 0 && anyEmptySlotsUsed() == before + 1, "a pass with nothing played saves nothing");
+            }
+            {
+                // a pass with a note: it updates the pattern it saved
+                CHECK (p.startRecordingTake (error, seq::RecordingSource { seq::LaneKind::bass, 0 }) == sq.bassWorkIndex(), "Rec again");
+                juce::MidiBuffer down2, up2;
+                down2.addEvent (juce::MidiMessage::noteOn (16, 48, 1.0f), 0);
+                up2.addEvent (juce::MidiMessage::noteOff (16, 48), 0);
+                p.processBlock (io, down2);
+                for (int b = 0; b < 100; ++b) p.processBlock (io, none);
+                p.processBlock (io, up2);
+                sq.stopTake();
+                const int again = p.saveFinishedTake (error, updated);
+                bool has48 = false;
+                for (const auto& l : sq.patterns[(size_t) juce::jmax (0, again)].lanes)
+                    if (l.kind == seq::LaneKind::bass)
+                        for (const auto& st : l.steps) has48 = has48 || (st.on && st.note == 48);
+                CHECK (again == saved && updated && has48 && anyEmptySlotsUsed() == before + 1, "the next pass updates that pattern");
             }
             const int third = p.captureBassPattern (error);
-            CHECK (third >= 0 && third != first && third != second, "and Shift+Rec keeps that take as a third pattern");
+            CHECK (third >= 0 && third != first && third != second && third != saved, "and Shift+Rec saves a new pattern");
+            {
+                // which later recordings update
+                CHECK (p.startRecordingTake (error, seq::RecordingSource { seq::LaneKind::bass, 0 }) == sq.bassWorkIndex(), "Rec after Shift+Rec");
+                juce::MidiBuffer down3, up3;
+                down3.addEvent (juce::MidiMessage::noteOn (16, 50, 1.0f), 0);
+                up3.addEvent (juce::MidiMessage::noteOff (16, 50), 0);
+                p.processBlock (io, down3);
+                for (int b = 0; b < 100; ++b) p.processBlock (io, none);
+                p.processBlock (io, up3);
+                sq.stopTake();
+                const int used = anyEmptySlotsUsed();
+                CHECK (p.saveFinishedTake (error, updated) == third && updated && anyEmptySlotsUsed() == used, "recording after Shift+Rec updates the new pattern");
+            }
 
             p.setBassWorkMode (false);
             CHECK (&sq.pattern() != &sq.bassWork, "leaving the Bass page, the slots are on screen again");
