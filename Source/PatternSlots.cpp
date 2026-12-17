@@ -135,7 +135,7 @@ int PatternSlots::copyNow (int slot)
     {
         if (slot < 0 || slot >= s.patternCount()) return;
         to = s.emptyPatternSlot (-1, slot);
-        if (to >= 0 && to < numSlots) s.patterns[(size_t) to] = s.patterns[(size_t) slot];
+        if (to >= 0 && to < numSlots) { const auto copy = s.patterns[(size_t) slot]; s.claim (to) = copy; }
         else to = -1;
     });
     if (to >= 0)

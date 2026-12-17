@@ -719,7 +719,7 @@ int SliceLabProcessor::startRecordingTake (juce::String& error, std::optional<se
         // the pattern on screen if it's empty, else the first empty one: each take gets its own pattern
         target = s.emptyPatternSlot (s.current.load());
         if (target < 0) return;
-        auto& p = s.patterns[(size_t) target];
+        auto& p = s.claim (target);
         p = seq::Pattern{};
         if (source->kind == seq::LaneKind::drum) p.lanes = seq::Sequencer::defaultLanes();
         p.stepSize = seq::sixteenth;
@@ -732,7 +732,7 @@ int SliceLabProcessor::startRecordingTake (juce::String& error, std::optional<se
         takeHistoryStart = std::move (before);
         ++takeHistoryId;
     }
-    if (target < 0) error = "All pattern slots are in use. Free one on the Patterns page to record a new take.";
+    if (target < 0) error = "This set has the most patterns it can hold (" + juce::String (seq::kMaxPatterns) + "). Delete one to record a new take.";
     return target;
 }
 
@@ -812,7 +812,7 @@ int SliceLabProcessor::captureDrumPattern (juce::String& error)
     const int slot = sequencer.emptyPatternSlot();
     if (slot < 0)
     {
-        error = "All pattern slots are in use. Free one on the Patterns page to save this beat.";
+        error = "This set has the most patterns it can hold (" + juce::String (seq::kMaxPatterns) + "). Delete one first.";
         return -1;
     }
 
@@ -827,7 +827,7 @@ int SliceLabProcessor::captureDrumPattern (juce::String& error)
         {
             return lane.kind != seq::LaneKind::drum && lane.kind != seq::LaneKind::accent;
         });
-        s.patterns[(size_t) slot] = std::move (beat);
+        s.claim (slot) = std::move (beat);
         s.drumWorkFrom = slot;
         if (s.lastTake.load() == slot) s.lastTake = -1;
     });
@@ -900,7 +900,7 @@ int SliceLabProcessor::captureBassPattern (juce::String& error)
     const int slot = sequencer.emptyPatternSlot();
     if (slot < 0)
     {
-        error = "All pattern slots are in use. Free one to save this bass line.";
+        error = "This set has the most patterns it can hold (" + juce::String (seq::kMaxPatterns) + "). Delete one first.";
         return -1;
     }
     // a bassline that came with its own sound (pulled from another set) keeps one: the knobs as they are now
@@ -915,7 +915,7 @@ int SliceLabProcessor::captureBassPattern (juce::String& error)
         line.bassSound = sound;
         line.drumKit.reset();
         line.drumDraft = false;
-        s.patterns[(size_t) slot] = std::move (line);
+        s.claim (slot) = std::move (line);
         s.bassWorkFrom = slot;
         if (s.lastTake.load() == slot) s.lastTake = -1;
     });
@@ -1024,9 +1024,9 @@ namespace
         {
             if (! content) { from = -1; return; }   // nothing yet: no slot taken
             slot = s.emptyPatternSlot();
-            if (slot < 0) return;                    // all in use: it stays on this page until one is free
+            if (slot < 0) return;                    // the most patterns a set can have: it stays on this page
         }
-        auto& dest = s.patterns[(size_t) slot];
+        auto& dest = s.claim (slot);
         if (! content)
         {
             // emptied (Clear, or Undo back to nothing): the slot is an empty pattern again
@@ -1155,7 +1155,7 @@ int SliceLabProcessor::captureTrackPattern (juce::String& error)
     const int slot = sequencer.emptyPatternSlot();
     if (slot < 0)
     {
-        error = "All pattern slots are in use. Free one to save this track pattern.";
+        error = "This set has the most patterns it can hold (" + juce::String (seq::kMaxPatterns) + "). Delete one first.";
         return -1;
     }
     editSequencer ([slot, uid] (seq::Sequencer& s)
@@ -1165,7 +1165,7 @@ int SliceLabProcessor::captureTrackPattern (juce::String& error)
         copy.drumKit.reset();
         copy.drumDraft = false;
         copy.cutoff.fill (-1);
-        s.patterns[(size_t) slot] = std::move (copy);
+        s.claim (slot) = std::move (copy);
         s.trackWorkFrom = slot;
         if (s.lastTake.load() == slot) s.lastTake = -1;
     });
@@ -3270,7 +3270,7 @@ int SliceLabProcessor::pullPart (const SliceLabProcessor& source, const Pullable
     if (seq::partsOf (p).empty()) { error = "That part has no steps"; return -1; }
 
     const int slot = sequencer.emptyPatternSlot();
-    if (slot < 0) { error = "All 16 patterns are in use: delete one on the Seq page first"; return -1; }
+    if (slot < 0) { error = "This set has the most patterns it can hold (" + juce::String (seq::kMaxPatterns) + "). Delete one first."; return -1; }
 
     // a track or chops part brings the sound it plays
     std::unique_ptr<Track> sound;
@@ -3310,7 +3310,7 @@ int SliceLabProcessor::pullPart (const SliceLabProcessor& source, const Pullable
     }
 
     const auto rowKind = uid != 0 ? seq::RowKind::track : part.kind;
-    editSequencer ([&p, slot] (seq::Sequencer& s) { s.patterns[(size_t) slot] = std::move (p); }, false);
+    editSequencer ([&p, slot] (seq::Sequencer& s) { s.claim (slot) = std::move (p); }, false);
     // the row is there now: the block goes after the last one on it
     editSequencer ([slot, rowKind, uid] (seq::Sequencer& s)
     {

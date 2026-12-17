@@ -32,8 +32,11 @@ double swungBeat (const Pattern& p, double beat) noexcept
     return k * pair + (r < g ? r * second / g : second + (r - g) * (pair - second) / g);
 }
 
-Sequencer::Sequencer() : patterns (kNumPatterns)
+Sequencer::Sequencer()
 {
+    // room for every pattern a set can have, so adding one never moves the others
+    patterns.reserve ((size_t) kMaxPatterns);
+    patterns.resize ((size_t) kNumPatterns);
     drumWork.lanes = defaultLanes();
     drumWorkOther.lanes = defaultLanes();
     clearAuditionLayers();
@@ -456,7 +459,20 @@ int Sequencer::emptyPatternSlot (int preferred, int excluded) const
     if (preferred != excluded && preferred >= 0 && preferred < patternCount() && isFree (preferred)) return preferred;
     for (int index = 0; index < patternCount(); ++index)
         if (index != preferred && index != excluded && isFree (index)) return index;
-    return -1;
+    return patternCount() < kMaxPatterns ? patternCount() : -1;   // a new one
+}
+
+Pattern& Sequencer::claim (int index)
+{
+    jassert (index >= 0 && index <= patternCount() && index < kMaxPatterns);
+    if (index >= patternCount())
+    {
+        Pattern fresh;
+        fresh.lanes = defaultLanes();
+        patterns.push_back (std::move (fresh));
+        return patterns.back();
+    }
+    return patterns[(size_t) index];
 }
 
 void Sequencer::clearAuditionLayers() noexcept
@@ -534,7 +550,7 @@ bool Sequencer::selectInstrumentPattern (Instrument source)
             fresh.lanes = defaultLanes();
             fresh.drumDraft = true;
         }
-        patterns[(size_t) next] = std::move (fresh);
+        claim (next) = std::move (fresh);
         if (! playsSong() && getTakeState() == TakeState::idle)
         {
             layerPrevious (previous, next, source);
@@ -568,12 +584,11 @@ void Sequencer::splitLegacyPatterns()
         for (size_t i = 0; i < parts.size(); ++i)
         {
             const Instrument instrument { parts[i].kind, parts[i].trackUid };
-            const int empty = i == 0 ? index : emptyPatternSlot();
-            const int slot = empty >= 0 ? empty : patternCount();
+            const int slot = i == 0 ? index : emptyPatternSlot();
+            if (slot < 0) break;   // the most patterns a set can have
             auto split = original;
             keepInstrument (split, instrument);
-            if (slot == patternCount()) patterns.push_back (std::move (split));
-            else patterns[(size_t) slot] = std::move (split);
+            claim (slot) = std::move (split);
             for (auto& row : song.rows)
                 if (row.sameAs (instrument.kind, instrument.trackUid))
                     for (auto& block : row.blocks)
@@ -1528,7 +1543,8 @@ void Sequencer::fromTree (const juce::ValueTree& t, const std::function<int (int
     stop();
     const auto count = std::count_if (t.begin(), t.end(), [] (const auto& child) { return child.hasType ("PATTERN"); });
     patterns.clear();
-    patterns.resize ((size_t) juce::jlimit (kNumPatterns, kNumPatterns * (kMaxLanes + 1), (int) count));
+    patterns.reserve ((size_t) kMaxPatterns);
+    patterns.resize ((size_t) juce::jlimit (kNumPatterns, kMaxPatterns, (int) count));
     for (auto& p : patterns) p.lanes = defaultLanes();
     song = Song{};
     songMode = false;

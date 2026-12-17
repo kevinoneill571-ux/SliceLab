@@ -1608,9 +1608,9 @@ int main()
                 s.drumWork.lanes[1].steps[0].on = true;
                 for (auto& pattern : s.patterns) pattern.lanes[1].steps[0].on = true;
             }, false);
-            const auto fullBefore = workTree();
-            CHECK (p.captureDrumPattern (error) < 0 && workTree().isEquivalentTo (fullBefore),
-                   "a full pattern bank leaves the working pattern intact");
+            CHECK (p.captureDrumPattern (error) == seq::kNumPatterns && sq.patternCount() == seq::kNumPatterns + 1
+                       && sq.patterns.back().lanes[1].steps[0].on && sq.drumWork.lanes[1].steps[0].on,
+                   "with every pattern in use, saving a beat adds a new pattern (no 16-pattern limit)");
 
             // Load copies a saved pattern into the working pattern and puts the knobs back
             {
@@ -5794,7 +5794,19 @@ int main()
             CHECK (p.deleteLastTake() == 1 && ! sq.recording.load() && seq::partsOf (p.getSequencer().patterns[1]).empty(),
                    "during a take, Delete take stops it and clears it");
             p.editSequencer ([] (seq::Sequencer& s) { for (int i = 1; i < seq::kNumPatterns; ++i) s.patterns[(size_t) i].lanes[1].steps[0].on = true; });
-            CHECK (p.startRecordingTake (err) < 0 && err.isNotEmpty(), "with no empty pattern left, Rec says so");
+            CHECK (p.startRecordingTake (err) == seq::kNumPatterns && sq.patternCount() == seq::kNumPatterns + 1,
+                   "with every pattern in use, Rec records into a new one");
+            sq.stopTake();
+            p.editSequencer ([] (seq::Sequencer& s)
+            {
+                while (s.patternCount() < seq::kMaxPatterns) s.claim (s.patternCount());
+                for (auto& pattern : s.patterns)
+                {
+                    if (pattern.lanes.size() < 2) pattern.lanes = seq::Sequencer::defaultLanes();
+                    pattern.lanes[1].steps[0].on = true;
+                }
+            });
+            CHECK (p.startRecordingTake (err) < 0 && err.isNotEmpty(), "at the most patterns a set can hold, Rec says so");
 
             // the Rec settings are saved
             CHECK (seq::Sequencer().clickWhileRecording.load() && seq::Sequencer().countInBars.load() == 1 && seq::Sequencer().takeBars.load() == 4,

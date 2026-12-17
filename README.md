@@ -300,7 +300,7 @@ keep ringing between hits, as the circuit does, so fast repeats don't restart fr
 ## Sequencer
 A step sequencer runs across the whole plugin: it plays the drums, and also **chops** and **track pads**.
 
-- **16 pattern slots** to start, with up to **256 steps** per pattern (16 bars of 16ths). ◀ ▶ (or the Left / Right keys on the Drums and Sequencer pages) change
+- **16 patterns** to start, and a new one is added whenever you record or save with all of them in use (up to 999), with up to **256 steps** per pattern (16 bars of 16ths). ◀ ▶ (or the Left / Right keys on the Drums and Sequencer pages) change
   pattern. Each pattern belongs to Drums, Bass, the Edit page's chops, or one sample track. Click the pattern name
   to copy it, clear its steps or reset its lanes.
 - **Timing**: when Live plays, the sequencer follows Live's song position (step 1 on each bar line) and tempo.

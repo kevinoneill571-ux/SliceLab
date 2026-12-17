@@ -10,7 +10,7 @@
 #include <span>
 #include <vector>
 
-/** SliceLab's step sequencer: 16 patterns of up to 256 steps (16 bars of 16ths). Each
+/** SliceLab's step sequencer: patterns (16 to start, more as you make them) of up to 256 steps (16 bars of 16ths). Each
     pattern has lanes, and a lane plays a drum voice, a chop of the program on screen or a
     pad of a track. The Accent lane makes every hit on its steps accented.
 
@@ -53,7 +53,8 @@ namespace seq
     constexpr int kMaxTies = 16;
 
     constexpr int kMaxSteps = 256;           // 16 bars of 16th notes
-    constexpr int kNumPatterns = 16;
+    constexpr int kNumPatterns = 16;         // the patterns a new set starts with; more are added as needed
+    constexpr int kMaxPatterns = 999;        // the most a set can have
     constexpr int kMaxLanes = 24;
 
     struct Lane
@@ -308,8 +309,12 @@ namespace seq
         bool syncRows (const std::function<bool (int)>& trackExists, const std::vector<int>& trackUidsInOrder);
         /** Patterns page: is pattern `index` used in the song (on any row)? */
         bool patternInSong (int index) const noexcept;
-        /** An unused pattern slot that is also free of Grid blocks, or -1. */
+        /** An unused pattern that is also free of Grid blocks; when every pattern is in use,
+            patternCount() (a new one, which claim() adds); -1 only with kMaxPatterns in use. */
         int emptyPatternSlot (int preferred = -1, int excluded = -1) const;
+        /** The pattern at `index` to write into, adding it (empty, with the default lanes) if it's
+            the next new one (index == patternCount()). Call under the lock; `index` must be valid. */
+        Pattern& claim (int index);
         /** Select a compatible editing slot, keeping the previous instrument available for audition. */
         bool selectInstrumentPattern (Instrument);
         bool isLayered (int pattern) const noexcept;
@@ -367,7 +372,7 @@ namespace seq
         Pattern bassWork;
         std::atomic<bool> bassWorkMode { false };
         std::atomic<int> bassWorkFrom { -1 };
-        int bassWorkIndex() const noexcept { return patternCount() + 1; }
+        int bassWorkIndex() const noexcept { return kMaxPatterns + 1; }
 
         /** The Tracks page's working pattern, one per track, as the Drums page has one per machine:
             `trackWork` is the selected track's (trackWorkUid), the others wait in trackWorkParked.
@@ -379,7 +384,7 @@ namespace seq
         std::vector<ParkedTrackWork> trackWorkParked;
         /** Brings track `uid`'s working pattern forward (call under the lock). True if it changed. */
         bool selectTrackWork (int uid);
-        int trackWorkIndex() const noexcept { return patternCount() + 2; }
+        int trackWorkIndex() const noexcept { return kMaxPatterns + 2; }
 
         /** The Drums page's working pattern: what you build and hear there, always with the knobs as they
             are now. It isn't one of the patterns: Rec saves a copy of it (with the knobs) as a new one.
@@ -399,8 +404,10 @@ namespace seq
         int drumWorkOtherFrom = -1;
         /** Brings `machine`'s working pattern forward (call under the lock). Returns true if it changed. */
         bool selectDrumWork (int machine);
-        /** Events from the working pattern carry this as their pattern (it isn't in `patterns`). */
-        int drumWorkIndex() const noexcept { return patternCount(); }
+        /** Events from the working pattern carry this as their pattern (it isn't in `patterns`). The
+            working patterns' indices sit past the most patterns there can be, so they stay the same
+            as patterns are added. */
+        int drumWorkIndex() const noexcept { return kMaxPatterns; }
 
         /** The Drums page's Rec: an overdub on the working pattern. Pads played while it loops go into
             it, on the nearest step, until it stops (Rec again, Stop, or leaving the page). From a stop
