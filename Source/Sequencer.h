@@ -186,6 +186,8 @@ namespace seq
     void resizeRepeating (Pattern&, int steps);
     /** An empty pattern with `p`'s length, step size and swing (no lanes). */
     Pattern emptyLike (const Pattern& p);
+    /** Moves every bass note of the pattern by `semitones` (kept within MIDI's 0..127). */
+    void shiftBassNotes (Pattern&, int semitones);
     /** Lengthens a pattern so it reaches `step`: to the next whole repeat of what it has
         (4 bars, a step in bar 6: 8 bars), else to that step's 16. Never shortens it. */
     void extendToStep (Pattern&, int step);
@@ -464,6 +466,9 @@ namespace seq
             uids change between sessions. */
         juce::ValueTree toTree (const std::function<int (int)>& uidToIndex) const;
         void fromTree (const juce::ValueTree&, const std::function<int (int)>& indexToUid);
+        /** After fromTree: false if the set is from before bass notes were saved at the pitch you heard
+            (they played moved by the Octave dial; the processor moves them by its turn once). */
+        bool bassNotesAsHeard = true;
 
         static juce::String encodeSteps (const Lane&);
         static void decodeSteps (Lane&, const juce::String&);

@@ -827,6 +827,9 @@ private:
     float limiterGain = 1.0f;                              // the output safety limiter's gain (audio thread)
     std::array<std::array<uint8_t, 128>, 17> bassMap {};   // per channel and key: bass note + 1 it started (0 = none)
     std::array<uint8_t, 128> bassKeysDown {};               // per bass note: how many keys hold it right now
+    std::atomic<float>* bassOctaveParam = nullptr;          // the Bass page's Octave dial
+    int bassDialShift() const noexcept;                     // the dial's turn, in semitones
+    std::array<uint8_t, 128> bassRecordedAs {};              // per key: the pitch its recorded note-on took (audio thread)
     void releaseSequencedBass (int note);                    // a sequenced note's end: lets go unless a key holds it
     std::atomic<int> bassNoteShown { -1 }, bassUiEvent { 0 };
     std::atomic<int> bassKeyNote { -1 };

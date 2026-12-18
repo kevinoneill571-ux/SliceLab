@@ -59,6 +59,7 @@ SliceLabProcessor::SliceLabProcessor()
     limitParam = apvts.getRawParameterValue ("master_limit");
     clickLevelParam = apvts.getRawParameterValue ("click_level");
     bass.attach (apvts);
+    bassOctaveParam = apvts.getRawParameterValue ("bass_octave");
     drums.attach (apvts);
     fltAutoParam = apvts.getRawParameterValue ("drum_flt_auto");
     cutoffRange = apvts.getParameterRange ("drum_flt_cutoff");
@@ -2220,6 +2221,23 @@ void SliceLabProcessor::restoreStateTree (const juce::ValueTree& root, bool hist
             return index >= 0 && index < (int) tracks.size() ? tracks[(size_t) index]->uid : 0;
         });
         if (! history) sq.splitLegacyPatterns();
+        if (! sq.bassNotesAsHeard)
+        {
+            // a set from before bass notes were saved as heard: they played moved by the Octave dial
+            // (a bassline with a sound of its own, by that sound's), so they take that move now
+            const int dial = bassDialShift();
+            const int octaveAt = BassSynth::soundIds().indexOf ("bass_octave");
+            for (auto& p : sq.patterns)
+            {
+                int shift = dial;
+                if (p.bassSound && octaveAt >= 0 && octaveAt < (int) p.bassSound->values.size()
+                    && ! std::isnan (p.bassSound->values[(size_t) octaveAt]))
+                    shift = 12 * juce::roundToInt (p.bassSound->values[(size_t) octaveAt]);
+                seq::shiftBassNotes (p, shift);
+            }
+            seq::shiftBassNotes (sq.bassWork, dial);
+            sq.bassNotesAsHeard = true;
+        }
     }, false);
     syncDrumWorkMachine();   // the loaded set's machine's working pattern in front
     if (auto bt = root.getChildWithName ("BASS"); bt.isValid())

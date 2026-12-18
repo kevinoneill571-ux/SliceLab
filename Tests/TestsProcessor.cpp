@@ -1366,6 +1366,74 @@ void testProcessor()
             sq.stopTake();
         }
 
+        std::cout << "Bass patterns keep the octave they were recorded at\n";
+        {
+            // The report: a pattern recorded with the Octave dial turned up moved every other bass
+            // pattern up with it. A note goes in at the pitch heard; the dial moves only what you play.
+            SliceLabProcessor p;
+            p.setPlayConfigDetails (0, 2, SR, 64);
+            p.prepareToPlay (SR, 64);
+            auto& sq = p.getSequencerUnlocked();
+            sq.takeBars = 1;
+            auto setParam = [] (SliceLabProcessor& sp, const char* id, float v)
+            {
+                auto* param = sp.apvts.getParameter (id);
+                param->setValueNotifyingHost (param->convertTo0to1 (v));
+            };
+            setParam (p, "bass_octave", 1.0f);
+            juce::String error;
+            juce::AudioBuffer<float> io (2, 64);
+            juce::MidiBuffer none;
+            CHECK (p.startRecordingTake (error, seq::RecordingSource { seq::LaneKind::bass, 0 }) >= 0, "a Bass take arms");
+            for (int b = 0; b < 40000 && sq.getTakeState() != seq::TakeState::recording; ++b) p.processBlock (io, none);
+            juce::MidiBuffer down, up;
+            down.addEvent (juce::MidiMessage::noteOn (16, 40, 1.0f), 0);
+            up.addEvent (juce::MidiMessage::noteOff (16, 40), 0);
+            p.processBlock (io, down);
+            CHECK (p.getBassNote() == 52, "the dial moves the key you play up an octave");
+            for (int b = 0; b < 100; ++b) p.processBlock (io, none);
+            p.processBlock (io, up);
+            p.drainRecordedHits();
+            const int take = sq.patternIndex (sq.takePattern());
+            sq.stopTake();
+            auto notes = [&sq] (int index)
+            {
+                std::vector<int> n;
+                for (const auto& l : sq.patterns[(size_t) index].lanes)
+                    if (l.kind == seq::LaneKind::bass)
+                        for (int i = 0; i < seq::kMaxSteps; ++i)
+                            if (l.steps[(size_t) i].on) n.push_back (l.steps[(size_t) i].note);
+                return n;
+            };
+            CHECK (notes (take) == std::vector<int> { 52 }, "the take holds the pitch heard (E2), not the key (E1)");
+
+            // the dial back down: the pattern still plays the octave it was recorded at
+            setParam (p, "bass_octave", 0.0f);
+            int heard = -1;
+            sq.auditionPlay (take);
+            for (int b = 0; b < 8000 && heard < 0; ++b) { p.processBlock (io, none); heard = p.getBassNote(); }
+            sq.auditionStop();
+            CHECK (heard == 52, "turning the dial later doesn't move a recorded pattern (heard " + std::to_string (heard) + ")");
+
+            // a set from before this: its bass notes played moved by the dial, and take that move on loading
+            juce::MemoryBlock saved;
+            p.getStateInformation (saved);
+            auto tree = juce::ValueTree::readFromData (saved.getData(), saved.getSize());
+            tree.getChildWithName ("SEQUENCER").removeProperty ("bassAsHeard", nullptr);
+            for (auto c : tree.getChildWithName (p.apvts.state.getType()))
+                if (c.getProperty ("id").toString() == "bass_octave") c.setProperty ("value", -1.0f, nullptr);
+            juce::MemoryOutputStream old;
+            tree.writeToStream (old);
+            SliceLabProcessor q;
+            q.setStateInformation (old.getData(), (int) old.getDataSize());
+            std::vector<int> qn;
+            for (const auto& l : q.getSequencer().patterns[(size_t) take].lanes)
+                if (l.kind == seq::LaneKind::bass)
+                    for (int i = 0; i < seq::kMaxSteps; ++i)
+                        if (l.steps[(size_t) i].on) qn.push_back (l.steps[(size_t) i].note);
+            CHECK (qn == std::vector<int> { 40 }, "an older set's bass notes take its dial's turn (-1 octave), so they sound as they did");
+        }
+
         std::cout << "The Bass page's working pattern\n";
         {
             SliceLabProcessor p;

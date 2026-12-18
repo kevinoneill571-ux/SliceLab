@@ -583,7 +583,7 @@ void BassSynth::pitchBend (int value)
 void BassSynth::startNote (int note, float vel, bool legato)
 {
     currentNote = note;
-    octaveShift = 12 * juce::roundToInt (val (pp->octave));
+    octaveShift = octaveShiftNow();
     targetPitch = juce::jlimit (0, 127, note + octaveShift);
     if (ampStage == 0) pitch = note;          // nothing sounding: no glide
 
@@ -614,7 +614,7 @@ void BassSynth::startNote (int note, float vel, bool legato)
 void BassSynth::updateBlockSettings()
 {
     // the Octave dial moves a held note too (it glides there)
-    octaveShift = 12 * juce::roundToInt (val (pp->octave));
+    octaveShift = octaveShiftNow();
     if (voiceOn) targetPitch = juce::jlimit (0, 127, currentNote + octaveShift);
 
     velAmp = val (pp->velAmp) / 100.0f;
@@ -977,8 +977,14 @@ void BassSynth::applySound (const Sound& sound, juce::AudioProcessorValueTreeSta
     }
 }
 
-void BassSynth::useSound (const Sound* sound) noexcept
+int BassSynth::octaveShiftNow() const noexcept
 {
+    return 12 * (fixedOctaves != followDial ? fixedOctaves : juce::roundToInt (val (pp->octave)));
+}
+
+void BassSynth::useSound (const Sound* sound, int octaves) noexcept
+{
+    fixedOctaves = octaves;
     if (sound == nullptr) { pp = &live; return; }
     const auto& ids = soundIds();
     for (int i = 0; i < ids.size(); ++i)

@@ -687,6 +687,18 @@ int Song::lengthBars() const noexcept
     return n;
 }
 
+void shiftBassNotes (Pattern& p, int semitones)
+{
+    if (semitones == 0) return;
+    const auto moved = [semitones] (uint8_t n) { return (uint8_t) juce::jlimit (0, 127, n + semitones); };
+    for (auto& lane : p.lanes)
+    {
+        if (lane.kind != LaneKind::bass) continue;
+        for (auto& st : lane.steps) st.note = moved (st.note);
+        for (auto& hit : lane.hits) hit.note = moved (hit.note);
+    }
+}
+
 Pattern emptyLike (const Pattern& p)
 {
     Pattern fresh;
@@ -1496,6 +1508,7 @@ void Sequencer::decodeSteps (Lane& l, const juce::String& s)
 juce::ValueTree Sequencer::toTree (const std::function<int (int)>& uidToIndex) const
 {
     juce::ValueTree t ("SEQUENCER");
+    t.setProperty ("bassAsHeard", true, nullptr);   // bass notes are the pitches heard (the Octave dial included)
     t.setProperty ("current", current.load(), nullptr);
     t.setProperty ("prob", probability.load(), nullptr);
     t.setProperty ("flam", flam.load(), nullptr);
@@ -1630,6 +1643,7 @@ juce::ValueTree Sequencer::toTree (const std::function<int (int)>& uidToIndex) c
 void Sequencer::fromTree (const juce::ValueTree& t, const std::function<int (int)>& indexToUid)
 {
     stop();
+    bassNotesAsHeard = ! t.isValid() || (bool) t.getProperty ("bassAsHeard", false);
     const auto count = std::count_if (t.begin(), t.end(), [] (const auto& child) { return child.hasType ("PATTERN"); });
     patterns.clear();
     patterns.reserve ((size_t) kMaxPatterns);

@@ -38,6 +38,13 @@ void SliceLabProcessor::recordHit (seq::LaneKind kind, int index, int uid, int n
     const int quantize = sequencer.quantizeOn.load() ? sequencer.quantizeDivision.load() : 0;
     if (! sequencer.takeAccepts (beat, quantize) && ! (off && kind == seq::LaneKind::bass)) return;
     if (kind != seq::LaneKind::bass && kind != seq::LaneKind::drum && (index < 0 || index >= kMaxSlices)) return;
+    if (kind == seq::LaneKind::bass && note >= 0 && note < 128)
+    {
+        // a bass note goes in at the pitch you heard (the Octave dial's turn included), so the
+        // pattern keeps it when the dial turns later; its note-off finds the pitch its note-on took
+        if (! off) bassRecordedAs[(size_t) note] = (uint8_t) juce::jlimit (0, 127, note + bassDialShift());
+        note = bassRecordedAs[(size_t) note];
+    }
     const juce::AbstractFifo::ScopedWrite w (recFifo, 1);
     if (w.blockSize1 < 1) return;
     auto& h = recHits[(size_t) w.startIndex1];
@@ -761,11 +768,21 @@ void SliceLabProcessor::drainRecordedHits()
     }
 }
 
+int SliceLabProcessor::bassDialShift() const noexcept
+{
+    return bassOctaveParam != nullptr ? 12 * juce::roundToInt (bassOctaveParam->load (std::memory_order_relaxed)) : 0;
+}
+
 void SliceLabProcessor::releaseSequencedBass (int note)
 {
     // A key you are holding keeps its note sounding: a sequenced note of the same pitch ending
     // (or the note you are recording, played back) doesn't cut it short.
-    if (note >= 0 && note < 128 && bassKeysDown[(size_t) note] > 0) return;
+    const int key = note - bassDialShift();   // patterns hold the pitch heard, keys the pitch before the dial
+    if (key >= 0 && key < 128 && bassKeysDown[(size_t) key] > 0)
+    {
+        if (key == note) return;
+        bass.useSound (nullptr);   // back to the key you hold, as you play it (the knobs, the dial)
+    }
     bass.noteOff (note);
 }
 
@@ -792,7 +809,7 @@ void SliceLabProcessor::fireSequencerEvent (const seq::Event& e)
         const BassSynth::Sound* sound = nullptr;
         if (e.pattern >= 0 && e.pattern < sequencer.patternCount())
             if (const auto& saved = sequencer.patterns[(size_t) e.pattern].bassSound) sound = &*saved;
-        bass.useSound (sound);
+        bass.useSound (sound, 0);   // its notes are the pitches you heard: the Octave dial doesn't move them
         bass.noteOn (e.note, (e.playedVelocity >= 0.0f ? e.playedVelocity : e.accent ? 1.0f : 0.8f) * e.level);
         for (auto& o : pendingOffs)
             if (! o.used)

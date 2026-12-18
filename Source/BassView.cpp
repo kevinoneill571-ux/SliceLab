@@ -548,6 +548,7 @@ BassView::BassView (SliceLabProcessor& p)
     velBoost.setTooltip ("How much velocity changes the boost");
     bend.setTooltip ("Pitch bend range, in semitones up or down");
     octave.setTooltip ("Moves everything you play down or up, up to 4 octaves each way.\n"
+                       "Patterns keep the pitch you recorded them at: turning it later moves only what you play.\n"
                        "Your computer keyboard's A key plays C3 in Live: -2 octaves makes it C1, deep in the bass.");
     glide.setTooltip ("Time to slide from one note's pitch to the next");
     startPhase.setTooltip ("Where the waveform starts when a note is triggered");

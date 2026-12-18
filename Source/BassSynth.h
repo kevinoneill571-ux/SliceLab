@@ -34,8 +34,11 @@ public:
     static Sound captureSound (const juce::AudioProcessorValueTreeState&, const juce::String& preset);
     /** Turns the knobs to `sound`. */
     static void applySound (const Sound&, juce::AudioProcessorValueTreeState&);
-    /** Audio thread: the notes from now on play `sound` (nullptr: the knobs). */
-    void useSound (const Sound*) noexcept;
+    /** Audio thread: the notes from now on play `sound` (nullptr: the knobs), moved by the Octave
+        dial (`octaves` = followDial) or by a fixed number of octaves instead. Patterns play with 0:
+        their notes were recorded at the pitch you heard, so the dial moves only what you play. */
+    static constexpr int followDial = -100;
+    void useSound (const Sound*, int octaves = followDial) noexcept;
 
     /** Adds every bass_* parameter. */
     static void addParameters (juce::AudioProcessorValueTreeState::ParameterLayout&);
@@ -184,6 +187,8 @@ private:
     bool voiceOn = false;
     int currentNote = 36;      // the key played (before the Octave dial)
     int octaveShift = 0;       // semitones
+    int fixedOctaves = followDial;   // useSound's octaves: the dial's turn, unless a pattern plays
+    int octaveShiftNow() const noexcept;
     float velocity = 1.0f;
     double pitch = 36.0, targetPitch = 36.0;   // in semitones (MIDI note numbers)
     float bendSemis = 0.0f;
