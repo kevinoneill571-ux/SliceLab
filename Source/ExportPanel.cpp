@@ -1,6 +1,8 @@
 #include "ExportPanel.h"
 #include "GridView.h"
 
+#include <map>
+
 namespace
 {
     constexpr double fixedRates[] { 0.0, 44100.0, 48000.0, 88200.0, 96000.0 };   // 0 = same as Live
@@ -48,7 +50,7 @@ ExportPanel::GridRow::GridRow (ExportPanel& o, int r) : owner (o), row (r)
     muted = sr.mute || (anySolo && ! sr.solo);
 
     tick.setColour (juce::ToggleButton::tickColourId, theme::marker);
-    tick.setTooltip ("Export this track as one WAV file");
+    tick.setTooltip ("Export this row (it plays in its instrument's WAV file)");
     const auto it = o.rowTicks.find (key);
     tick.setToggleState (it != o.rowTicks.end() ? it->second : ! muted, juce::dontSendNotification);
     tick.onClick = [this] { owner.rowTicks[key] = tick.getToggleState(); owner.updateControls(); };
@@ -87,7 +89,11 @@ void ExportPanel::GridRow::paint (juce::Graphics& g)
     g.drawText (name, nameArea.removeFromTop (nameArea.getHeight() / 2 + 2), juce::Justification::bottomLeft, true);
     g.setColour (theme::textDim);
     g.setFont (theme::font (13.0f));
-    g.drawText (muted ? source + juce::String::fromUTF8 (" \xc2\xb7 muted on the Grid") : source, nameArea, juce::Justification::topLeft, true);
+    const auto dot = juce::String::fromUTF8 (" \xc2\xb7 ");
+    g.drawText (muted ? source + dot + "muted on the Grid"
+                      : on && ! sharesFileWith.isEmpty() ? "one file with " + sharesFileWith.joinIntoString (", ")
+                                                         : source,
+                nameArea, juce::Justification::topLeft, true);
 
     // the track's blocks, over the bars being exported
     auto right = r.removeFromRight (owner.rightWidth);
@@ -326,6 +332,28 @@ int ExportPanel::tickedRows() const
     return n;
 }
 
+int ExportPanel::tickedFiles()
+{
+    std::map<int, juce::StringArray> files;   // the instrument's file (its first stem) -> the ticked rows in it
+    for (const auto& r : gridRows)
+    {
+        r->sharesFileWith.clear();
+        if (! r->tick.getToggleState()) continue;
+        const auto st = stems::rowStems (proc, r->row, false);
+        if (! st.empty()) files[st.front()].add (r->name);
+    }
+    for (const auto& r : gridRows)
+    {
+        if (! r->tick.getToggleState()) continue;
+        const auto st = stems::rowStems (proc, r->row, false);
+        if (st.empty()) continue;
+        for (const auto& other : files[st.front()])
+            if (other != r->name) r->sharesFileWith.add (other);
+        r->repaint();
+    }
+    return (int) files.size();
+}
+
 juce::Range<int> ExportPanel::exportBars() const
 {
     const auto& song = proc.getSequencer().song;
@@ -416,7 +444,8 @@ void ExportPanel::savePrefs()
 void ExportPanel::updateControls()
 {
     const bool grid = view == gridView, rec = recordMode();
-    blurb = grid ? "Each ticked track becomes one WAV file that plays its patterns in order, exactly as arranged on the Grid. "
+    blurb = grid ? "Each ticked instrument becomes one WAV file that plays its patterns in order, exactly as arranged on the Grid. "
+                   "Rows added with + (Drums 2, Bass 2 ...) play in their instrument's file. "
                    "All files start at the first bar and are the same length, so they line up in Live."
           : rec  ? "Records each sound while Live plays (so it catches anything Live's MIDI plays): arm it, then press play in Live. It stops when Live stops."
                  : "Renders one pattern on its own, offline, as one file per sound. Live doesn't need to play.";
@@ -438,10 +467,11 @@ void ExportPanel::updateControls()
     if (grid)
     {
         const int n = tickedRows();
+        const int files = tickedFiles();   // fewer than the rows when layered rows share their instrument's file
         goButton.setButtonText (job != nullptr ? juce::String ("Cancel")
                                 : n == 0 ? juce::String ("Export")
                                 : what() == whatMix ? juce::String ("Export the mix")
-                                : "Export " + juce::String (n) + (n == 1 ? " track" : " tracks") + (what() == whatBoth ? " + mix" : ""));
+                                : "Export " + juce::String (files) + (files == 1 ? " file" : " files") + (what() == whatBoth ? " + mix" : ""));
         goButton.setEnabled (job != nullptr || n > 0);
     }
     else

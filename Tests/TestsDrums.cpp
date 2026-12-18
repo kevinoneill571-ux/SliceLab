@@ -1042,19 +1042,34 @@ void testDrums()
                     {
                         for (auto* ch : comp.getChildren())
                         {
-                            if (auto* t = dynamic_cast<juce::ToggleButton*> (ch); t && t->getTooltip() == "Export this track as one WAV file") ticks.push_back (t);
+                            if (auto* t = dynamic_cast<juce::ToggleButton*> (ch); t && t->getTooltip().startsWith ("Export this row")) ticks.push_back (t);
                             if (auto* b = dynamic_cast<juce::TextButton*> (ch); b && b->getButtonText().startsWith ("Export ")) goButton = b;
                             self (self, *ch);
                         }
                     };
                     find (find, *panel);
-                    CHECK (ticks.size() == 5 && goButton != nullptr && goButton->getButtonText() == "Export 5 tracks",
-                           "it lists the Grid's five tracks (two Drums rows, two Bass rows), all ticked (" + std::to_string (ticks.size()) + ")");
+                    CHECK (ticks.size() == 5 && goButton != nullptr && goButton->getButtonText() == "Export 3 files",
+                           "it lists the Grid's five rows (two Drums rows, two Bass rows), all ticked: three files, since a "
+                           "row added with + plays in its instrument's file (" + std::to_string (ticks.size()) + ", "
+                           + (goButton != nullptr ? goButton->getButtonText().toStdString() : std::string()) + ")");
                     if (ticks.size() == 5 && goButton != nullptr)
                     {
-                        ticks[2]->setToggleState (false, juce::dontSendNotification);
-                        ticks[2]->onClick();
-                        CHECK (goButton->getButtonText() == "Export 4 tracks", "unticking a track updates the Export button");
+                        int sharing = 0;
+                        juce::ToggleButton* alone = nullptr;   // the Chops row, in a file of its own
+                        for (auto* t : ticks)
+                            if (auto* gr = dynamic_cast<ExportPanel::GridRow*> (t->getParentComponent()))
+                            {
+                                if (gr->sharesFileWith.isEmpty()) alone = t;
+                                else ++sharing;
+                            }
+                        CHECK (sharing == 4 && alone != nullptr, "the four layered rows say whose file they share (" + std::to_string (sharing) + ")");
+                        if (alone != nullptr)
+                        {
+                            alone->setToggleState (false, juce::dontSendNotification);
+                            alone->onClick();
+                        }
+                        CHECK (goButton->getButtonText() == "Export 2 files", "unticking a row updates the Export button ("
+                               + goButton->getButtonText().toStdString() + ")");
                     }
                     panel->setVisible (false);
                 }

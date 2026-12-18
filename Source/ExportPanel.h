@@ -30,7 +30,6 @@ public:
     void setView (int);
     int getView() const noexcept { return view; }
 
-private:
     /** One Grid track: tick, name, a picture of its blocks, and how long its file is. */
     struct GridRow : public juce::Component
     {
@@ -42,9 +41,14 @@ private:
         juce::String name, source, key;
         juce::Colour colour;
         bool muted = false;
+        /** The other ticked rows that go into the same file (a Drums or Bass row added with "+"
+            plays in its instrument's file), for the row's note. */
+        juce::StringArray sharesFileWith;
         juce::ToggleButton tick;
         std::unique_ptr<juce::ToggleButton> split;   // the Drums row: one file per drum voice
     };
+
+private:
 
     /** A sound in the pattern and Record-from-Live lists. */
     struct StemRow : public juce::Component
@@ -84,6 +88,10 @@ private:
     void showMoreMenu();
     void selectAll (bool on);
     int tickedRows() const;
+    /** The files a Grid export writes, one per instrument: rows of one instrument (Drums and the
+        Drums rows added with "+", Bass and Bass 2) play into the same file. Also fills each row's
+        sharesFileWith. (With drums split per voice, a drum machine's files count as one here.) */
+    int tickedFiles();
     juce::Range<int> exportBars() const;   // start bar and end bar (exclusive) of a Grid export
 
     SliceLabProcessor& proc;
