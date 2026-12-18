@@ -149,6 +149,25 @@ void testEditorParts()
             if (rec != nullptr && rec->isEnabled()) rec->onClick();
             CHECK (p.getRecState() == SliceLabProcessor::RecState::idle, "without the option, Rec on the Sample tab doesn't sample");
         }
+        {
+            // Quantize On/Off: in the toolbar's Quantize menu (it used to be on buttons that were never laid out)
+            SliceLabProcessor p;
+            SliceLabEditor ed (p);
+            ed.setSize (1340, 800);
+            juce::Button* q = nullptr;
+            for (auto* c : ed.getChildren())
+                if (auto* b = dynamic_cast<juce::TextButton*> (c); b != nullptr && b->getButtonText().startsWith ("Quantize")) q = b;
+            auto& sq = p.getSequencerUnlocked();
+            CHECK (q != nullptr && q->isVisible() && ! q->getBounds().isEmpty() && sq.quantizeOn.load(), "the toolbar's Quantize, on");
+            ed.chooseQuantize (SliceLabEditor::quantizeToggleId);
+            CHECK (! sq.quantizeOn.load() && q != nullptr && q->getButtonText().startsWith ("Quantize Off"),
+                   "its menu switches recorded hits' quantize off, and the button says so");
+            p.undo();
+            CHECK (sq.quantizeOn.load(), "one undo step");
+            ed.chooseQuantize (8);
+            CHECK (sq.quantizeDivision.load() == 8 && sq.quantizeOn.load() && q != nullptr && q->getButtonText().startsWith ("Quantize 1/8"),
+                   "a note value sets the grid");
+        }
     }
 
     {

@@ -1307,23 +1307,38 @@ void SliceLabEditor::refreshTempoField()
 void SliceLabEditor::showQuantizeMenu()
 {
     juce::PopupMenu menu;
+    // Ids: the note values are their own numbers (4..64); On/Off (quantizeToggleId) is apart from them
     menu.addSectionHeader ("Quantize to");
-    const int current = proc.getSequencer().quantizeDivision.load();
+    const auto& sq = proc.getSequencer();
+    const int current = sq.quantizeDivision.load();
     const std::pair<int, const char*> notes[] = { { 4, "1/4 note" }, { 8, "1/8 note" }, { 16, "1/16 note" },
                                                   { 32, "1/32 note" }, { 64, "1/64 note" } };
     for (const auto& [value, name] : notes)
         menu.addItem (value, name, true, value == current);
+    menu.addSeparator();
+    // recorded hits play on the grid while this is on (they keep their own timing underneath)
+    menu.addItem (quantizeToggleId, "Recorded hits play quantized", true, sq.quantizeOn.load());
     juce::Component::SafePointer<SliceLabEditor> safe (this);
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (toolbarQuantize), [safe] (int value)
     {
-        if (safe == nullptr || value == 0) return;
-        {
-            const SliceLabProcessor::HistoryEdit history (safe->proc);
-            safe->proc.getSequencerUnlocked().quantizeDivision = value;
-        }
-        safe->setStatus ("Quantize grid: 1/" + juce::String (value) + " note");
-        safe->refreshToolbarPlayback();
+        if (safe != nullptr && value != 0) safe->chooseQuantize (value);
     });
+}
+
+void SliceLabEditor::chooseQuantize (int value)
+{
+    auto& s = proc.getSequencerUnlocked();
+    {
+        const SliceLabProcessor::HistoryEdit history (proc);
+        if (value == quantizeToggleId) s.quantizeOn = ! s.quantizeOn.load();
+        else s.quantizeDivision = juce::jlimit (1, 64, value);
+    }
+    if (value == quantizeToggleId)
+        setStatus (s.quantizeOn.load() ? "Quantize on: recorded hits play on the 1/" + juce::String (s.quantizeDivision.load()) + " grid"
+                                        : juce::String ("Quantize off: recorded hits play with their own timing"));
+    else
+        setStatus ("Quantize grid: 1/" + juce::String (value) + " note");
+    refreshToolbarPlayback();
 }
 
 namespace

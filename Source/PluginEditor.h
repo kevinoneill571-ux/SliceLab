@@ -160,6 +160,12 @@ private:
         by Quantize in the pattern bar's menu. */
     juce::TextButton toolbarQuantize;
     void showQuantizeMenu();
+public:
+    /** The toolbar Quantize menu's choice: a note value (4..64), or quantizeToggleId to switch
+        playing recorded hits on the grid on or off. One undo step. */
+    void chooseQuantize (int value);
+    static constexpr int quantizeToggleId = 1000;
+private:
     void refreshTempoField();
     juce::Label toolbarTarget;
     theme::SkinPicker skinPicker;

@@ -216,33 +216,7 @@ SeqTransport::SeqTransport (SliceLabProcessor& p) : proc (p)
             s.setInternalPlay (s.toolbarTarget() != 0 || ! s.isInternalPlay());
         refresh();
     };
-    quantize.setTooltip ("Switch recorded patterns between the selected grid and their saved timing.");
-    quantize.setColour (juce::TextButton::buttonOnColourId, theme::marker);
-    quantize.setColour (juce::TextButton::textColourOnId, theme::markerText);
-    quantize.onClick = [this]
-    {
-        auto& s = proc.getSequencerUnlocked();
-        const SliceLabProcessor::HistoryEdit history (proc);
-        s.quantizeOn = ! s.quantizeOn.load();
-        refresh();
-    };
-    division.setTooltip ("Playback grid for recorded hits when Quantize is on.");
-    division.onClick = [this]
-    {
-        juce::PopupMenu menu;
-        const int currentDivision = proc.getSequencer().quantizeDivision.load();
-        for (const int value : { 64, 32, 16, 8, 4 })
-            menu.addItem (value, "1/" + juce::String (value), true, value == currentDivision);
-        juce::Component::SafePointer<SeqTransport> safe (this);
-        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (division), [safe] (int value)
-        {
-            if (safe == nullptr || value == 0) return;
-            const SliceLabProcessor::HistoryEdit history (safe->proc);
-            safe->proc.getSequencerUnlocked().quantizeDivision = value;
-            safe->refresh();
-        });
-    };
-    for (auto* b : { &prev, &next, &patternBox, &quantize, &division, &play }) addAndMakeVisible (b);
+    for (auto* b : { &prev, &next, &patternBox, &play }) addAndMakeVisible (b);
     overdub.setTooltip ("Overdub: record on top of the pattern you're on as it loops, until you click again "
                         "(Shift+Rec does the same). Rec, by itself, records a new pattern.");
     overdub.setColour (juce::TextButton::buttonOnColourId, theme::marker);
@@ -598,11 +572,7 @@ void SeqTransport::refresh()
     play.setButtonText (host ? "Live" : patternPlayback && s.isInternalPlay() ? "Stop" : "Play");
     if (withGrid) play.setTooltip (juce::String ("This pattern is playing along with the Grid, in place of its ")
                                    + (bassWork() ? "Bass" : "Drums") + " row. Click to stop.");
-    lastQuantize = s.quantizeOn.load();
-    lastDivision = s.quantizeDivision.load();
-    quantize.setButtonText (lastQuantize ? "Quantize On" : "Quantize Off");
-    quantize.setToggleState (lastQuantize, juce::dontSendNotification);
-    division.setButtonText ("1/" + juce::String (lastDivision));
+    lastDivision = s.quantizeDivision.load();   // (the pattern menu's Quantize item names it)
     lastCurrent = s.current.load();
     lastRunning = s.isRunning();
     lastHost = host;
@@ -617,7 +587,7 @@ void SeqTransport::tick()
             && s.isHostDriven() && s.isRunning()) != lastHost
         || s.current.load() != lastCurrent || workMode() != lastWork || workFrom() != lastWorkFrom || showArrows() != laidOutArrows
         || boundWork() != laidOutBound || overdub.getToggleState() != overdubLit
-        || s.quantizeOn.load() != lastQuantize || s.quantizeDivision.load() != lastDivision)
+        || s.quantizeDivision.load() != lastDivision)
         refresh();
 }
 
