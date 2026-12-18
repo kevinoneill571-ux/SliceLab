@@ -461,7 +461,7 @@ int SliceLabProcessor::pullPart (const SliceLabProcessor& source, const Pullable
         const auto& pat = s.patterns[(size_t) slot];
         for (auto& row : s.song.rows)
         {
-            const bool mine = rowKind == seq::RowKind::drums ? row.kind == seq::RowKind::drums && row.machine == seq::drumMachineOf (pat)
+            const bool mine = rowKind == seq::RowKind::drums ? row.kind == seq::RowKind::drums && row.layer == 0 && row.machine == seq::drumMachineOf (pat)
                                                              : row.sameAs (rowKind, uid);
             if (! mine) continue;
             int start = 0;

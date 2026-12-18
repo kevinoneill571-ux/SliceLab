@@ -994,6 +994,12 @@ void testDrums()
                     if (r.kind == seq::RowKind::chops) r.blocks = { { 0, 0, 1 }, { 0, 4, 1 }, { 0, 5, 1 }, { 0, 8, 1 } };
                     if (r.kind == seq::RowKind::bass) r.blocks = { { 0, 2, 1 }, { 0, 3, 1 }, { 0, 6, 1 }, { 0, 7, 1 }, { 0, 8, 1 }, { 0, 9, 1 } };
                 }
+                for (int i = 0; i < (int) s.song.rows.size(); ++i)
+                    if (s.song.rows[(size_t) i].kind == seq::RowKind::drums)
+                    {
+                        if (const int a = s.addDrumRow (i); a >= 0) s.song.rows[(size_t) a].blocks = { { 1, 4, 1 }, { 1, 5, 1 } };   // a second drum row
+                        break;
+                    }
                 s.song.loop = true;
                 s.song.loopStart = 4;
                 s.song.loopEnd = 7;
@@ -1036,13 +1042,13 @@ void testDrums()
                         }
                     };
                     find (find, *panel);
-                    CHECK (ticks.size() == 3 && goButton != nullptr && goButton->getButtonText() == "Export 3 tracks",
-                           "it lists the Grid's three tracks, all ticked (" + std::to_string (ticks.size()) + ")");
-                    if (ticks.size() == 3 && goButton != nullptr)
+                    CHECK (ticks.size() == 4 && goButton != nullptr && goButton->getButtonText() == "Export 4 tracks",
+                           "it lists the Grid's four tracks (two Drums rows), all ticked (" + std::to_string (ticks.size()) + ")");
+                    if (ticks.size() == 4 && goButton != nullptr)
                     {
                         ticks[2]->setToggleState (false, juce::dontSendNotification);
                         ticks[2]->onClick();
-                        CHECK (goButton->getButtonText() == "Export 2 tracks", "unticking a track updates the Export button");
+                        CHECK (goButton->getButtonText() == "Export 3 tracks", "unticking a track updates the Export button");
                     }
                     panel->setVisible (false);
                 }
@@ -1136,6 +1142,41 @@ void testDrums()
             CHECK (qs.song.rows.size() == 2 && qs.song.rows[0].blocks.size() == 2 && qs.song.rows[0].blocks[1].start == 2
                      && qs.song.rows[0].blocks[1].pattern == 1 && qs.songMode.load(),
                    "the song is saved with the set");
+            {
+                // more than one drum pattern at once: a Drums row added under the machine's own row
+                p.getSequencerUnlocked().setInternalPlay (false);
+                int added = -1, onBass = 0;
+                p.editSequencer ([&] (seq::Sequencer& s)
+                {
+                    onBass = s.addDrumRow (1);   // the bass row: no
+                    added = s.addDrumRow (0);
+                    s.song.rows[0].blocks = { { 0, 0, 1 } };                 // pattern 1's kick
+                    if (added > 0) s.song.rows[(size_t) added].blocks = { { 1, 0, 1 } };   // pattern 2's snare, same bar
+                    s.song.loop = false;
+                });
+                const auto& sr = p.getSequencer().song.rows;
+                CHECK (onBass == -1 && added == 1 && sr.size() == 3 && sr[1].kind == seq::RowKind::drums && sr[1].layer == 1
+                         && sr[1].machine == sr[0].machine && sr[2].kind == seq::RowKind::bass,
+                       "+ on a Drums row adds another one right under it (not on other rows)");
+                const int kicks = hitsOf (p, DrumSynth::kick), snares = hitsOf (p, DrumSynth::snare);
+                head.playing = true;
+                head.ppq = 0.0;
+                run (p, barLen / 512 - 2, nullptr, &head);
+                CHECK (hitsOf (p, DrumSynth::kick) - kicks == 1 && hitsOf (p, DrumSynth::snare) - snares == 1,
+                       "both drum rows play in the same bar: the kick and the snare");
+                head.playing = false;
+                run (p, 2, nullptr, &head);
+
+                juce::MemoryBlock saved;
+                p.getStateInformation (saved);
+                SliceLabProcessor r;
+                r.setStateInformation (saved.getData(), (int) saved.getSize());
+                const auto& rr = r.getSequencer().song.rows;
+                CHECK (rr.size() == 3 && rr[1].layer == 1 && rr[1].blocks.size() == 1 && rr[1].blocks[0].pattern == 1,
+                       "the added row is saved with the set, blocks and all");
+                p.editSequencer ([] (seq::Sequencer& s) { CHECK (! s.removeDrumRow (0), "the machine's own row can't be removed"); s.removeDrumRow (1); });
+                CHECK (p.getSequencer().song.rows.size() == 2, "the added row can be removed");
+            }
             const auto bassRow = std::find_if (qs.song.rows.begin(), qs.song.rows.end(), [] (const auto& row)
             {
                 return row.kind == seq::RowKind::bass;

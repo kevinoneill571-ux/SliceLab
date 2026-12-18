@@ -61,6 +61,15 @@ GridView::TrackRow::TrackRow (GridView& o, int r) : owner (o), row (r)
     solo.setColour (juce::TextButton::buttonOnColourId, theme::orange);
     mute.setTooltip ("Mute: silence this track in the song");
     solo.setTooltip ("Solo: hear only the soloed tracks");
+    for (auto* b : { &addRow, &removeRow })
+    {
+        styleKey (*b);
+        addChildComponent (b);
+    }
+    addRow.setTooltip ("Add another Drums row for this machine, to play a second drum pattern at the same time");
+    removeRow.setTooltip ("Remove this Drums row and the blocks on it (Undo brings it back)");
+    addRow.onClick = [this] { owner.addDrumRow (row); };
+    removeRow.onClick = [this] { owner.removeDrumRow (row); };
     mute.onClick = [this] { owner.proc.editSequencer ([ri = row] (seq::Sequencer& s) { if (ri < (int) s.song.rows.size()) s.song.rows[(size_t) ri].mute = ! s.song.rows[(size_t) ri].mute; }); };
     solo.onClick = [this] { owner.proc.editSequencer ([ri = row] (seq::Sequencer& s) { if (ri < (int) s.song.rows.size()) s.song.rows[(size_t) ri].solo = ! s.song.rows[(size_t) ri].solo; }); };
     update();
@@ -78,6 +87,9 @@ void GridView::TrackRow::update()
         pattern.setSelectedId (c + 1, juce::dontSendNotification);
     }
     const auto& song = owner.proc.getSequencer().song;
+    const bool drums = row < (int) song.rows.size() && song.rows[(size_t) row].kind == seq::RowKind::drums;
+    addRow.setVisible (drums);
+    removeRow.setVisible (drums && song.rows[(size_t) row].layer > 0);
     if (row < (int) song.rows.size())
     {
         mute.setToggleState (song.rows[(size_t) row].mute, juce::dontSendNotification);
@@ -100,6 +112,10 @@ void GridView::TrackRow::resized()
         r.removeFromRight (8);
     }
     pattern.setBounds (r.removeFromRight (86).withSizeKeepingCentre (86, 22));
+    r.removeFromRight (4);
+    addRow.setBounds (r.removeFromRight (18).withSizeKeepingCentre (18, 18));
+    r.removeFromRight (2);
+    removeRow.setBounds (r.removeFromRight (18).withSizeKeepingCentre (18, 18));
 }
 
 void GridView::TrackRow::paint (juce::Graphics& g)
@@ -117,7 +133,7 @@ void GridView::TrackRow::paint (juce::Graphics& g)
     g.setFont (theme::font (11.0f));
     g.drawText (juce::String (row + 1), r.removeFromLeft (14), juce::Justification::centred);
     r.removeFromLeft (8);
-    r.setRight (pattern.getX() - 8);
+    r.setRight ((removeRow.isVisible() ? removeRow.getX() : addRow.isVisible() ? addRow.getX() : pattern.getX()) - 6);
     auto top = r.withTrimmedBottom (r.getHeight() / 2).withTrimmedTop (r.getHeight() / 2 - 15);
     auto bottom = r.withTrimmedTop (r.getHeight() / 2 + 1).withHeight (15);
     g.setColour (theme::text);
@@ -195,6 +211,7 @@ GridView::RowInfo GridView::infoFor (const SliceLabProcessor& proc, int row)
     {
         case seq::RowKind::drums:
             i.name = r.machine == 1 ? "Drums Hybrid" : "Drums Analog";
+            if (r.layer > 0) i.name << " " << (r.layer + 1);
             i.source = r.machine == 1 ? "Hybrid drum synth" : "Analog drum synth";
             break;
         case seq::RowKind::bass:  i.name = "Bass";  i.source = "Bass synth"; break;
@@ -453,6 +470,36 @@ void GridView::pasteAt (int row, int bar)
     if (placed) { selRow = row; setHint ("Pasted at bar " + juce::String (bar + 1) + ". Click more free bars, or click Paste to stop."); }
     else setHint ("No room there. Pick free bars.");
     canvas.repaint();
+}
+
+void GridView::addDrumRow (int row)
+{
+    int added = -1;
+    proc.editSequencer ([&] (seq::Sequencer& s) { added = s.addDrumRow (row); });
+    if (added < 0) return;
+    if (row < (int) chosen.size())
+        chosen.insert (chosen.begin() + juce::jmin (added, (int) chosen.size()), chosen[(size_t) row]);   // the same pattern, ready to place
+    selRow = selBlock = -1;
+    clip = {};
+    pasting = false;
+    rebuildRows();
+    refresh();
+    setHint ("Added " + infoFor (added).name + ": place a pattern on it to play along with the row above.");
+}
+
+void GridView::removeDrumRow (int row)
+{
+    const auto name = infoFor (row).name;
+    bool removed = false;
+    proc.editSequencer ([&] (seq::Sequencer& s) { removed = s.removeDrumRow (row); });
+    if (! removed) return;
+    if (row < (int) chosen.size()) chosen.erase (chosen.begin() + row);
+    selRow = selBlock = -1;
+    clip = {};
+    pasting = false;
+    rebuildRows();
+    refresh();
+    setHint ("Removed " + name + ". Undo brings it back.");
 }
 
 void GridView::setLoop (int a, int b)

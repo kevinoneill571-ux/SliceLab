@@ -26,7 +26,8 @@ namespace
     juce::String rowKey (const seq::SongRow& r)
     {
         return juce::String ((int) r.kind) + ":" + juce::String (r.kind == seq::RowKind::track ? r.trackUid
-                                                                 : r.kind == seq::RowKind::drums ? r.machine : 0);
+                                                                 : r.kind == seq::RowKind::drums ? r.machine : 0)
+             + (r.layer > 0 ? ":" + juce::String (r.layer) : juce::String());
     }
 
     juce::String barsText (int bars) { return juce::String (bars) + (bars == 1 ? " bar" : " bars"); }
