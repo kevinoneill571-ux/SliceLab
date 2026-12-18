@@ -51,6 +51,13 @@ public:
     /** "Drums Analog", "Bass", "Chops", a track's name, or empty for a pattern with no steps. */
     juce::String instrumentName (int pattern) const;
 
+    /** The pattern menus' item ids. Opening a pattern is openPatternId + its index, so it must stay
+        clear of the other items for every pattern a set can have (patterns 801 and 802 used to
+        open Quantize and Delete). */
+    static constexpr int quantizePatternId = 900, deletePatternId = 901, openPatternId = 10000;
+    static_assert (openPatternId > deletePatternId && openPatternId + seq::kMaxPatterns < 0x7fffffff,
+                   "pattern ids must not run into the menu's other items");
+
 private:
     void showPatternMenu();
     void showWorkMenu();

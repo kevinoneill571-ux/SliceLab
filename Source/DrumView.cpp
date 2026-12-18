@@ -350,15 +350,15 @@ void SeqTransport::addPatternItems (juce::PopupMenu& m)
 {
     const int index = proc.pagePatternIndex();
     m.addSeparator();
-    m.addItem (900, "Quantize this pattern's recorded hits to 1/" + juce::String (proc.getSequencer().quantizeDivision.load())
+    m.addItem (quantizePatternId, "Quantize this pattern's recorded hits to 1/" + juce::String (proc.getSequencer().quantizeDivision.load())
                         + " for good", index >= 0);
-    m.addItem (901, "Delete this pattern", index >= 0);
+    m.addItem (deletePatternId, "Delete this pattern", index >= 0);
 }
 
 bool SeqTransport::handlePatternItem (int r)
 {
-    if (r == 900) { quantizeNow(); return true; }
-    if (r == 901) { askDelete(); return true; }
+    if (r == quantizePatternId) { quantizeNow(); return true; }
+    if (r == deletePatternId) { askDelete(); return true; }
     return false;
 }
 
@@ -434,7 +434,7 @@ void SeqTransport::showPatternMenu()
         if (const auto name = instrumentName (i); name.isNotEmpty() && ! seen.contains (name))
         {
             seen.add (name);
-            others.addItem (100 + i, name, true, name == instrumentName (cur));
+            others.addItem (openPatternId + i, name, true, name == instrumentName (cur));
         }
     juce::PopupMenu m;
     m.addSubMenu ("Show another instrument's patterns", others, others.getNumItems() > 0);
@@ -446,7 +446,7 @@ void SeqTransport::showPatternMenu()
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (patternBox), [safe, cur] (int r)
     {
         if (safe == nullptr || r <= 0 || safe->handlePatternItem (r)) return;
-        if (r >= 100) { safe->proc.openPattern (r - 100); safe->refresh(); return; }
+        if (r >= openPatternId) { safe->proc.openPattern (r - openPatternId); safe->refresh(); return; }
         if (r == 3) { safe->duplicateNow(); return; }
         safe->proc.editSequencer ([r, cur] (seq::Sequencer& sq)
         {
@@ -480,7 +480,7 @@ void SeqTransport::showWorkMenu()
         int steps = 0;
         for (const auto& part : seq::partsOf (p)) steps = juce::jmax (steps, part.steps);
         const double bars = steps * seq::stepBeats (p.stepSize) / seq::kBeatsPerBar;
-        load.addItem (100 + i, "Pattern " + juce::String (i + 1) + juce::String::fromUTF8 (" \xc2\xb7 ") + seq::barsText (bars),
+        load.addItem (openPatternId + i, "Pattern " + juce::String (i + 1) + juce::String::fromUTF8 (" \xc2\xb7 ") + seq::barsText (bars),
                       i != workFrom());
     }
     // the pattern itself: nothing to save
@@ -502,7 +502,7 @@ void SeqTransport::showWorkMenu()
         else
         {
             const SliceLabProcessor::HistoryEdit history (safe->proc);
-            if (r >= 100) safe->openOwn (r - 100);
+            if (r >= openPatternId) safe->openOwn (r - openPatternId);
             else if (r == 1) { if (tracks) safe->proc.clearTrackWork(); else if (bass) safe->proc.clearBassWork(); else safe->proc.clearDrumWork(); }
         }
         safe->refresh();
