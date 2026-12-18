@@ -263,8 +263,14 @@ public:
     bool pressChannelButton (const juce::String& which);
     /** -1: this voice has no such button now; 0 off; 1 on. */
     int channelButtonState (const juce::String& which) const;
-    /** Step mode: pads 1-16 program the selected voice's steps (see proc.drumStepMode). */
+    /** Step mode: pads 1-16 program the selected voice's steps (see proc.drumStepMode) in the pad
+        bar: pad bank A-H picks bars 1-8, movePadBar steps through all 16 (the panel's bank keys in
+        Step mode), and picking a bar on screen makes it the pad bar. */
     void setStepMode (bool on);
+    /** One pad in Step mode (as a pad press does). */
+    void stepPad (int pad);
+    int getPadBar() const noexcept { return padBar; }
+    void movePadBar (int delta);
     /** How many bars the step rows show at once, stacked: 8 at half height (the plugin), or 1 (the touch
         layout, so each step is big enough for a finger, picked with a BarPager as on the Bass page). 4 is
         offered too. The page buttons pick which. */
@@ -326,7 +332,8 @@ private:
     juce::TextButton clearLane { "Clear" };
     juce::TextButton padSteps { "Pad steps" };
     int lastBank = -1;   // the pad bank Step mode last showed the steps of
-    void stepPad (int pad);
+    int padBar = 0;      // the bar Step mode's pads program
+    void setPadBar (int bar);
     juce::RangedAudioParameter* channelParam (const juce::String& which) const;
 
     std::vector<Section> sections;
@@ -352,12 +359,15 @@ public:
     /** The selected lane (Seq page), in the pattern on screen. */
     int getSelectedLane() const noexcept { return selectedLane; }
     void selectLane (int lane);
-    /** Step mode (Seq page): pads 1-16 program the selected lane's steps in the pad bank on show
-        (A: 1-16, B: 17-32, C: 33-48, D: 49-64); a pad past the pattern's end makes it longer. */
+    /** Step mode (Seq page): pads 1-16 program the selected lane's steps in the pad bar: pad bank
+        A-H picks bars 1-8, movePadBar steps through all 16; a pad past the pattern's end makes it
+        longer. */
     void setStepMode (bool on);
     bool isStepMode() const noexcept { return proc.seqStepMode.load(); }
     /** One pad in Step mode (as a pad press does). */
     void stepPad (int pad);
+    int getPadBar() const noexcept { return padBar; }
+    void movePadBar (int delta);
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -391,6 +401,7 @@ private:
     juce::TextButton addLane { "+ Add lane" };
     std::unique_ptr<PatternSlots> slots;
     juce::TextButton padSteps { "Pad steps" };
+    int padBar = 0;   // the bar Step mode's pads program
     int selectedLane = 0, lastBank = -1, laneSelectedIn = -1;   // the pattern the lane was selected in
     juce::Rectangle<int> slotArea;
     SegmentedControl editMode { { "Steps", "Accent", "Prob", "Flam", "Repeat", "Rand" } };

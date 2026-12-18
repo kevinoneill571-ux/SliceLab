@@ -1518,7 +1518,7 @@ DrumView::DrumView (SliceLabProcessor& p)
     addAndMakeVisible (clearLane);
     padSteps.setClickingTogglesState (true);
     padSteps.setTooltip ("Pads program steps: pads 1-16 turn the selected voice's steps on and off, "
-                         "on the steps of the pad bank (A: 1-16, B: 17-32, C: 33-48, D: 49-64). "
+                         "in one bar: pad banks A-H pick bars 1-8, and the panel's bank keys step through all 16. "
                          "Off: the pads play the voices.");
     padSteps.onClick = [this] { setStepMode (padSteps.getToggleState()); };
     addAndMakeVisible (padSteps);
@@ -1672,7 +1672,7 @@ void DrumView::tick()
     if (isStepMode())
     {
         const int bank = proc.padBank.load();
-        if (bank != lastBank && bank < 4 && bank / barsPerView != stepView) showStepView (bank / barsPerView);
+        if (bank != lastBank && lastBank >= 0) setPadBar (bank);   // bank A-H: bars 1-8
         lastBank = bank;
         if (const uint32_t padsDown = proc.takeDrumStepPads())
             for (int pad = 0; pad < 16; ++pad)
@@ -1701,6 +1701,7 @@ void DrumView::setBarsPerView (int bars)
 void DrumView::showStepView (int view)
 {
     stepView = juce::jlimit (0, seq::kMaxSteps / (16 * barsPerView) - 1, view);
+    if (padBar / barsPerView != stepView) padBar = stepView * barsPerView;   // the pads follow the bars on show
     refreshStepView();
 }
 
@@ -1751,17 +1752,33 @@ void DrumView::setStepMode (bool on)
     proc.takeDrumStepPads();
     lastBank = -1;
     padSteps.setToggleState (on, juce::dontSendNotification);
-    if (onStatus) onStatus (on ? "Pads program steps: pads 1-16 are the selected voice's steps in this bank (A: 1-16, B: 17-32 ...)"
-                               : "Pads play the voices", false);
+    if (on)
+    {
+        padBar = barsPerView == 1 ? stepView * barsPerView : juce::jlimit (0, seq::kMaxSteps / 16 - 1, proc.padBank.load());
+        if (padBar / barsPerView != stepView) showStepView (padBar / barsPerView);
+    }
+    if (onStatus) onStatus (on ? "Pads program steps: pads 1-16 are the selected voice's steps in bar " + juce::String (padBar + 1)
+                                     + " (bank keys: another bar)"
+                               : juce::String ("Pads play the voices"), false);
 }
+
+void DrumView::setPadBar (int bar)
+{
+    padBar = juce::jlimit (0, seq::kMaxSteps / 16 - 1, bar);
+    if (padBar / barsPerView != stepView) showStepView (padBar / barsPerView);   // its bar on show
+    if (onStatus && isStepMode())
+        onStatus ("Pads program bar " + juce::String (padBar + 1) + " (steps " + juce::String (padBar * 16 + 1) + "-"
+                  + juce::String (padBar * 16 + 16) + ")", false);
+}
+
+void DrumView::movePadBar (int delta) { setPadBar (padBar + delta); }
 
 void DrumView::stepPad (int pad)
 {
-    const int bank = proc.padBank.load();
-    if (bank >= 4) return;   // the steps go up to 64: banks A-D
-    const int step = bank * 16 + pad;
+    if (pad < 0 || pad >= 16) return;
+    const int step = padBar * 16 + pad;   // any of the 256 steps (16 bars)
     const SliceLabProcessor::HistoryEdit history (proc);
-    if (bank / barsPerView != stepView) showStepView (bank / barsPerView);   // this bank's bar on show
+    if (padBar / barsPerView != stepView) showStepView (padBar / barsPerView);   // the pad bar on show
     cells.toggleStep (step);   // a step past the end lengthens the pattern to reach it
     refresh();
     if (step >= proc.getSequencer().pattern().length) return;   // no pattern slot free (onNoPatternSlot says so)
@@ -2069,7 +2086,7 @@ SequencerView::SequencerView (SliceLabProcessor& p) : proc (p), groove (p)
     addAndMakeVisible (groove);
     padSteps.setClickingTogglesState (true);
     padSteps.setTooltip ("Pads program steps: pads 1-16 turn the selected lane's steps on and off, "
-                         "on the steps of the pad bank (A: 1-16, B: 17-32, C: 33-48, D: 49-64). "
+                         "in one bar: pad banks A-H pick bars 1-8, and the panel's bank keys step through all 16. "
                          "Off: the pads play as usual.");
     padSteps.setColour (juce::TextButton::buttonOnColourId, theme::marker);
     padSteps.setColour (juce::TextButton::textColourOnId, theme::markerText);
@@ -2119,14 +2136,28 @@ void SequencerView::setStepMode (bool on)
     if (! showsPatternSlots() || onStatus == nullptr) return;
     const auto& lanes = proc.getSequencer().pattern().lanes;
     const auto name = selectedLane < (int) lanes.size() ? seq_ui::laneName (proc, lanes[(size_t) selectedLane]) : juce::String ("the selected lane");
-    onStatus (on ? "Pads program steps: pads 1-16 are " + name + "'s steps in this bank (A: 1-16, B: 17-32 ...)"
+    if (on && ! shownPages.empty()) padBar = shownPages.front();
+    onStatus (on ? "Pads program steps: pads 1-16 are " + name + "'s steps in bar " + juce::String (padBar + 1) + " (bank keys: another bar)"
                  : juce::String ("Pads play as usual"), false);
+}
+
+void SequencerView::movePadBar (int delta)
+{
+    padBar = juce::jlimit (0, seq::kMaxSteps / 16 - 1, padBar + delta);
+    if (padBar * 16 < proc.getSequencer().pattern().length && shownPages != std::vector<int> { padBar })
+    {
+        shownPages = { padBar };
+        refresh();
+    }
+    if (onStatus && isStepMode())
+        onStatus ("Pads program bar " + juce::String (padBar + 1) + " (steps " + juce::String (padBar * 16 + 1) + "-"
+                  + juce::String (padBar * 16 + 16) + ")", false);
 }
 
 void SequencerView::stepPad (int pad)
 {
-    const int bank = proc.padBank.load();
-    if (bank >= 4 || pad < 0 || pad >= 16) return;   // the steps go up to 64: banks A-D
+    if (pad < 0 || pad >= 16) return;
+    const int bank = padBar;   // any of the 256 steps (16 bars)
     const int step = bank * 16 + pad;
     const auto& pat = proc.getSequencer().pattern();
     if (selectedLane >= (int) pat.lanes.size()) return;
@@ -2329,11 +2360,7 @@ void SequencerView::tick()
         {
             // the steps of the pad bank on show, and the pads pressed
             const int bank = proc.padBank.load();
-            if (bank != lastBank && bank < 4 && bank * 16 < proc.getSequencer().pattern().length && shownPages != std::vector<int> { bank })
-            {
-                shownPages = { bank };
-                refresh();
-            }
+            if (bank != lastBank && lastBank >= 0) movePadBar (bank - padBar);   // bank A-H: bars 1-8
             lastBank = bank;
             if (const uint32_t padsDown = proc.takeSeqStepPads())
                 for (int pad = 0; pad < 16; ++pad)

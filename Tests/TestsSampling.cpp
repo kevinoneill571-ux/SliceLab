@@ -796,9 +796,6 @@ void testSampling()
                 padHit (2);
                 padHit (2);
                 CHECK (! snareStep (18), "a second press takes the step off again");
-                p.padBank = 4;
-                padHit (0);
-                CHECK (p.getSequencerUnlocked().pattern().length == 64, "banks past D program nothing");
                 drums->setStepMode (false);
                 p.padBank = 0;
                 padHit (5);
@@ -866,10 +863,22 @@ void testSampling()
                            "Follow shows the bar playing");
                     pager.follow.setToggleState (false, juce::dontSendNotification);
                     CHECK (pager.followBar (16 * 5 + 3, 256) == -1, "without Follow the bar stays");
-                    p.padBank = 2;
                     drums->setStepMode (true);
                     drums->tick();
-                    CHECK (drums->getStepView() == 2, "Step mode on pad bank C shows bar 3, the bank's steps");
+                    CHECK (drums->getStepView() == 0 && drums->getPadBar() == 0, "in the touch layout Step mode programs the bar on show");
+                    p.padBank = 2;
+                    drums->tick();
+                    CHECK (drums->getStepView() == 2 && drums->getPadBar() == 2, "pad bank C: bar 3, the bank's steps, on show");
+                    pager.next.onClick();
+                    CHECK (drums->getPadBar() == 3, "the bar pager moves the pads to the bar it shows");
+                    // all 16 bars from the pads: bank keys (movePadBar) step past bank H's bar 8
+                    drums->movePadBar (12);
+                    CHECK (drums->getPadBar() == 15 && drums->getStepView() == 15, "bar 16 on show");
+                    drums->stepPad (0);
+                    CHECK (p.getSequencerUnlocked().pattern().length == 256 && snareStep (240),
+                           "pad 1 in bar 16 is step 241 of a 16-bar pattern");
+                    drums->movePadBar (5);
+                    CHECK (drums->getPadBar() == 15, "no bar past 16");
                     drums->setStepMode (false);
                     p.padBank = 0;
                     ed->setTouchLayout (false);
