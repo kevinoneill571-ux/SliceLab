@@ -126,6 +126,10 @@ public:
         writing the whole set out. Page and selection changes, which aren't undo steps, leave it
         alone. (Parameter moves outside an undo step, as host automation, don't change it.) */
     uint64_t getEditMark() const noexcept { return editMark; }
+    /** Ends what is being recorded into patterns, keeping it: a pattern take (its last hits
+        written), drum hits being recorded (one undo step) and an erase pass. Not the audio input's
+        take, which needs Keep or Discard. A host calls it before it saves or swaps the set. */
+    void finishRecording();
 
     void chop (const slicelab::ChopSettings& settings);
 
@@ -809,7 +813,14 @@ private:
     juce::AbstractFifo overdubFifo { 256 };
     std::array<OverdubHit, 256> overdubHits;
     juce::ValueTree overdubHistoryStart;
+    /** A recording pass that changed the set before its undo step: the edit mark it started at
+        (0: none), so its undo step goes back to it. The marks move as hits land, so unsaved work
+        (and a recovery copy) includes a pass still going on. */
+    uint64_t overdubStartMark = 0, eraseStartMark = 0;
+    void markPassChanged (uint64_t& startMark) noexcept { if (startMark == 0) startMark = editMark; editMark = ++lastEditMark; }
     void endDrumRecordingHistory();
+    /** setStateInformation: nothing being recorded carries into the new set. */
+    void abandonRecording();
     seq::Sequencer sequencer;
     std::atomic<int> seqVersion { 0 };
     std::array<seq::Event, 256> seqEvents;

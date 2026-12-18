@@ -1274,4 +1274,117 @@ void testSampling()
             snap ("_sampler");
         }
     }
+
+    std::cout << "Recording and a new set: nothing carries over, and recorded work counts as changed at once\n";
+    {
+        juce::MemoryBlock newSet;
+        { SliceLabProcessor fresh; fresh.getStateInformation (newSet); }
+        juce::AudioBuffer<float> buf (2, 512);
+        SliceLabProcessor p;
+        p.setPlayConfigDetails (0, 2, SR, 512);
+        p.prepareToPlay (SR, 512);
+        p.setOwnTempo (120.0);
+        auto& sq = p.getSequencerUnlocked();
+        auto block = [&] (int note = -1, int channel = 1)
+        {
+            juce::MidiBuffer midi;
+            if (note >= 0) midi.addEvent (juce::MidiMessage::noteOn (channel, note, (juce::uint8) 100), 0);
+            buf.clear();
+            p.processBlock (buf, midi);
+        };
+        auto anyDrumSteps = [&]
+        {
+            for (const auto& l : sq.drumWork.lanes) for (const auto& st : l.steps) if (st.on) return true;
+            return false;
+        };
+        const int snarePad = p.getRootNote() + DrumSynth::snare;
+
+        // Drums: an overdub's hits change the edit mark as they land, before the pass ends
+        p.viewMode = SliceLabProcessor::kDrumPage;
+        p.setDrumWorkMode (true);
+        sq.setInternalPlay (true);
+        block();
+        const auto markBefore = p.getEditMark();
+        p.startDrumRecording();   // playing already: records at once
+        for (int i = 0; i < 8; ++i) block (i == 4 ? snarePad : -1);
+        p.drainDrumRecording();
+        CHECK (p.isDrumRecording() && anyDrumSteps() && p.getEditMark() != markBefore,
+               "hits recorded in an overdub mark the set changed while it goes on (so a recovery copy has them)");
+        p.stopDrumRecording();
+        CHECK (p.canUndo(), "the pass is one undo step");
+        p.undo();
+        CHECK (! anyDrumSteps() && p.getEditMark() == markBefore, "Undo takes it back, to the edit mark it started at");
+        p.redo();
+
+        // a new set during an overdub: it stops, its hits stay out, and Undo can't reach the set before
+        p.startDrumRecording();
+        block (snarePad);
+        p.setStateInformation (newSet.getData(), (int) newSet.getSize());
+        CHECK (! p.isDrumRecording() && ! p.canUndo() && ! p.canRedo(), "a new set ends the overdub, with no undo steps");
+        p.viewMode = SliceLabProcessor::kDrumPage;
+        p.setDrumWorkMode (true);
+        for (int i = 0; i < 4; ++i) block (snarePad);
+        p.drainDrumRecording();
+        CHECK (! anyDrumSteps() && ! p.canUndo(), "hits after it go nowhere, and no undo step brings back the old set");
+        p.undo();
+        CHECK (! anyDrumSteps(), "Undo in the new set changes nothing");
+
+        // Bass: a take (MIDI recording) during a new set
+        p.viewMode = SliceLabProcessor::kBassPage;
+        p.setBassWorkMode (true);
+        sq.setInternalPlay (true);
+        block();
+        juce::String error;
+        CHECK (p.recordNewPattern (error, seq::RecordingSource { seq::LaneKind::bass, 0 }) >= 0, "a bass take starts " + error.toStdString());
+        const auto takeMark = p.getEditMark();
+        for (int i = 0; i < 6; ++i) block (i == 2 ? 48 : -1, p.bassChannel.load());
+        p.drainRecordedHits();
+        CHECK (sq.getTakeState() != seq::TakeState::idle && p.getEditMark() != takeMark, "a bass take's notes mark the set changed as they land");
+        p.setStateInformation (newSet.getData(), (int) newSet.getSize());
+        CHECK (sq.getTakeState() == seq::TakeState::idle && ! p.canUndo(), "a new set ends the take, with no undo steps");
+
+        // the audio input's take, waiting for Keep or Discard: it doesn't turn up in the new set
+        p.sampler.source = SliceLabProcessor::RecSource::resample;   // no interface here: SliceLab's own output
+        p.startRecording();
+        for (int i = 0; i < 4; ++i) block();
+        p.stopRecording();
+        block();
+        CHECK (p.getRecState() == SliceLabProcessor::RecState::done, "a sampled take waits for Keep or Discard");
+        const int programs = p.getNumLibraryPrograms();
+        p.setStateInformation (newSet.getData(), (int) newSet.getSize());
+        CHECK (p.getRecState() == SliceLabProcessor::RecState::idle && p.getRecLength() == 0
+                   && p.keepRecording ("late") < 0 && p.getNumLibraryPrograms() == programs,
+               "a new set drops it (the host asks first): Keep can't put it in the new set");
+
+        // looking around isn't work: removeViewState leaves states that differ only in that the same
+        {
+            SliceLabProcessor a;
+            auto content = [&a]
+            {
+                juce::MemoryBlock m;
+                a.getStateInformation (m);
+                auto tree = juce::ValueTree::readFromData (m.getData(), m.getSize());
+                SliceLabProcessor::removeViewState (tree);
+                return tree;
+            };
+            const auto before = content();
+            a.viewMode = SliceLabProcessor::kGridPage;
+            a.padBank = 3;
+            a.getSequencerUnlocked().songMode = true;
+            a.getSequencerUnlocked().current = 4;
+            CHECK (content().isEquivalentTo (before), "pages, pad banks, the selected pattern and the Grid's mode aren't work");
+            a.editSequencer ([] (seq::Sequencer& s) { s.patterns[1].lanes[0].steps[3].on = true; }, false);
+            CHECK (! content().isEquivalentTo (before), "a step is");
+        }
+
+        // finishRecording: keeps what a pass recorded, as one undo step (a host calls it before a save)
+        p.viewMode = SliceLabProcessor::kDrumPage;
+        p.setDrumWorkMode (true);
+        sq.setInternalPlay (true);
+        block();
+        p.startDrumRecording();
+        for (int i = 0; i < 4; ++i) block (snarePad);
+        p.finishRecording();
+        CHECK (! p.isDrumRecording() && anyDrumSteps() && p.canUndo(), "finishRecording ends the pass and keeps it as an undo step");
+    }
 }

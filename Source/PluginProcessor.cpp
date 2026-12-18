@@ -1400,7 +1400,7 @@ void SliceLabProcessor::undo()
 
 void SliceLabProcessor::pushUndo (HistoryEntry entry)
 {
-    entry.beforeMark = editMark;
+    if (entry.beforeMark == 0) entry.beforeMark = editMark;   // (a recording pass gives the mark it started at)
     editMark = entry.afterMark = ++lastEditMark;
     undoHistory.push_back (std::move (entry));
     redoHistory.clear();
@@ -1704,6 +1704,28 @@ void SliceLabProcessor::stopRecording()
     const int st = recState.load();
     if (st == (int) RecState::recording) stopRequested.store (true);
     else if (st == (int) RecState::armed) recState.store ((int) RecState::idle);   // nothing recorded yet
+}
+
+void SliceLabProcessor::abandonRecording()
+{
+    // Pattern recording: stopped, and the hits on their way dropped (they were played into the set
+    // that is going). The audio thread only adds to these FIFOs; reading them all empties them.
+    sequencer.stopDrumOverdub();
+    if (sequencer.getTakeState() != seq::TakeState::idle) sequencer.stopTake();
+    eraseHeld.store (false);
+    auto empty = [] (juce::AbstractFifo& fifo) { const juce::AbstractFifo::ScopedRead r (fifo, fifo.getNumReady()); };
+    empty (overdubFifo);
+    empty (recFifo);
+    empty (eraseFifo);
+    overdubHistoryStart = eraseHistoryStart = takeHistoryStart = juce::ValueTree{};
+    overdubStartMark = eraseStartMark = 0;
+    // The audio input's take: a host asks Keep or Discard before it swaps the set; if it didn't,
+    // the take mustn't turn up in the new set (Keep there would put it in the wrong project).
+    capturedTakeAudio = juce::var{};
+    const juce::SpinLock::ScopedLockType lock (recBufferLock);
+    recState.store ((int) RecState::idle);
+    recLength.store (0);
+    numMarks.store (0);
 }
 
 void SliceLabProcessor::discardRecording()
@@ -2147,6 +2169,7 @@ void SliceLabProcessor::setStateInformation (const void* bytes, int sizeInBytes)
 {
     const auto root = juce::ValueTree::readFromData (bytes, (size_t) sizeInBytes);
     if (! root.hasType ("SLICELAB")) return;
+    abandonRecording();   // a new set: what was being recorded belongs to the one before
     historyStart = juce::ValueTree{};
     takeHistoryStart = juce::ValueTree{};
     learnedPreviousRoot = -1;

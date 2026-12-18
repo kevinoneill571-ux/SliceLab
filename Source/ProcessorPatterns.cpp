@@ -161,6 +161,16 @@ void SliceLabProcessor::stopDrumRecording()
     drainDrumRecording();
 }
 
+void SliceLabProcessor::finishRecording()
+{
+    drainRecordedHits();
+    if (sequencer.getTakeState() != seq::TakeState::idle) sequencer.stopTake();
+    drainRecordedHits();
+    if (sequencer.isDrumOverdub()) stopDrumRecording();
+    else drainDrumRecording();
+    setErase (false);
+}
+
 void SliceLabProcessor::drainDrumRecording()
 {
     if (const int n = overdubFifo.getNumReady(); n > 0)
@@ -171,7 +181,8 @@ void SliceLabProcessor::drainDrumRecording()
             for (int i = 0; i < r.blockSize1; ++i) got.push_back (overdubHits[(size_t) (r.startIndex1 + i)]);
             for (int i = 0; i < r.blockSize2; ++i) got.push_back (overdubHits[(size_t) (r.startIndex2 + i)]);
         }
-        editSequencer ([&got] (seq::Sequencer& s)
+        bool changed = false;
+        editSequencer ([&got, &changed] (seq::Sequencer& s)
         {
             auto& pat = s.drumWork;
             auto laneFor = [&pat] (seq::LaneKind kind, int index) -> seq::Lane*
@@ -186,14 +197,21 @@ void SliceLabProcessor::drainDrumRecording()
                 pat.lanes.push_back (l);
                 return &pat.lanes.back();
             };
+            auto set = [&changed] (seq::Lane* lane, int step)
+            {
+                if (lane == nullptr || lane->steps[(size_t) step].on) return;
+                lane->steps[(size_t) step].on = true;
+                changed = true;
+            };
             for (const auto& h : got)
             {
                 if (h.step < 0 || h.step >= seq::kMaxSteps) continue;
-                if (auto* lane = laneFor (seq::LaneKind::drum, h.voice)) lane->steps[(size_t) h.step].on = true;
-                if (h.accent)
-                    if (auto* accent = laneFor (seq::LaneKind::accent, 0)) accent->steps[(size_t) h.step].on = true;
+                set (laneFor (seq::LaneKind::drum, h.voice), h.step);
+                if (h.accent) set (laneFor (seq::LaneKind::accent, 0), h.step);
             }
         }, false);
+        // the set has changed now, not when the pass ends (unsaved work, a recovery copy)
+        if (changed) markPassChanged (overdubStartMark);
     }
     if (! sequencer.isDrumOverdub()) endDrumRecordingHistory();   // the pass ended (Rec, Stop or another page)
 }
@@ -204,10 +222,11 @@ void SliceLabProcessor::endDrumRecordingHistory()
     auto after = makeStateTree (true);
     if (! overdubHistoryStart.getChildWithName ("SEQUENCER").isEquivalentTo (after.getChildWithName ("SEQUENCER")))
     {
-        pushUndo ({ std::move (overdubHistoryStart), std::move (after), -1 });
+        pushUndo ({ std::move (overdubHistoryStart), std::move (after), -1, overdubStartMark });
         trimHistory();
     }
     overdubHistoryStart = juce::ValueTree{};
+    overdubStartMark = 0;
 }
 
 namespace
@@ -713,6 +732,7 @@ void SliceLabProcessor::drainErased()
         for (int i = 0; i < r.blockSize2; ++i) got.push_back (eraseRequests[(size_t) (r.startIndex2 + i)]);
     }
     editSequencer ([&got] (seq::Sequencer& s) { for (const auto& e : got) s.eraseStep (e); }, false);
+    if (eraseHistoryStart.isValid()) markPassChanged (eraseStartMark);   // changed now (see drainDrumRecording)
 }
 
 void SliceLabProcessor::endEraseHistory()
@@ -721,11 +741,13 @@ void SliceLabProcessor::endEraseHistory()
     auto after = makeStateTree (true);
     if (! eraseHistoryStart.getChildWithName ("SEQUENCER").isEquivalentTo (after.getChildWithName ("SEQUENCER")))
     {
-        pushUndo ({ std::move (eraseHistoryStart), std::move (after), -1 });   // -1: no take
+        pushUndo ({ std::move (eraseHistoryStart), std::move (after), -1, eraseStartMark });   // -1: no take
         trimHistory();
         ++dataVersion;
     }
+    else if (eraseStartMark != 0) editMark = eraseStartMark;   // nothing was there to erase after all
     eraseHistoryStart = juce::ValueTree{};
+    eraseStartMark = 0;
 }
 
 void SliceLabProcessor::drainRecordedHits()
