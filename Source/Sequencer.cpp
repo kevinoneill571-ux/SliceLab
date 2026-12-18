@@ -690,6 +690,38 @@ int Song::lengthBars() const noexcept
     return n;
 }
 
+void resizeRepeating (Pattern& work, int steps)
+{
+    steps = juce::jlimit (1, kMaxSteps, steps);
+    const int old = juce::jlimit (1, kMaxSteps, work.length);
+    if (steps == old) return;
+    if (steps > old)
+    {
+        // whole repeats of what's there; past the last whole repeat (a length that isn't a multiple), empty steps
+        const int whole = steps % old == 0 ? steps : old;
+        for (auto& lane : work.lanes)
+        {
+            if (lane.length > 0) continue;   // a lane with its own length repeats by itself
+            for (int i = old; i < steps; ++i) lane.steps[(size_t) i] = i < whole ? lane.steps[(size_t) (i % old)] : Step{};
+            std::vector<StepHit> tiled;
+            for (int k = 0; k < whole / old; ++k)
+                for (auto hit : lane.hits)
+                    if (hit.step < old) { hit.step += k * old; tiled.push_back (hit); }
+            lane.hits = std::move (tiled);
+        }
+        for (int i = old; i < steps; ++i) work.cutoff[(size_t) i] = i < whole ? work.cutoff[(size_t) (i % old)] : (int16_t) -1;
+    }
+    work.length = steps;
+}
+
+void extendToStep (Pattern& work, int step)
+{
+    const int old = juce::jlimit (1, kMaxSteps, work.length);
+    if (step < old || step >= kMaxSteps) return;
+    const int repeats = step / old + 1;
+    resizeRepeating (work, repeats * old <= kMaxSteps ? repeats * old : (step / 16 + 1) * 16);
+}
+
 int patternBars (const Pattern& p) noexcept
 {
     const double beats = juce::jlimit (1, kMaxSteps, p.length) * stepBeats (p.stepSize);

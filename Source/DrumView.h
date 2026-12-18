@@ -114,6 +114,9 @@ public:
     /** Bass page: a click on a note selects it (a second click removes it), a key played sets the
         selected note's pitch, and editing a recorded note puts it on the grid. */
     bool bassPage = false;
+    /** Drums page: steps past the pattern's end show greyed out, and turning one on lengthens the
+        pattern to reach it (repeating what it has: see seq::extendToStep). */
+    bool extendsPattern = false;
     int getSelectedStep() const noexcept { return selectedStep; }
     void clearSelection() { if (selectedStep >= 0) { selectedStep = -1; repaint(); } }
     /** Bass page: a key was played; sets the selected note's pitch (false if no note is selected). */
@@ -212,6 +215,13 @@ public:
     int channelButtonState (const juce::String& which) const;
     /** Step mode: pads 1-16 program the selected voice's steps (see proc.drumStepMode). */
     void setStepMode (bool on);
+    /** How many bars the step rows show at once, stacked: 8 at half height (the plugin), or 4
+        (the touch layout, so each step stays big enough for a finger). The page buttons pick which. */
+    void setBarsPerView (int bars);
+    int getBarsPerView() const noexcept { return barsPerView; }
+    /** The bars on show: view 0 is bars 1-8 (1-4 in the touch layout), view 1 the next ... */
+    int getStepView() const noexcept { return stepView; }
+    void showStepView (int view);
     bool isStepMode() const noexcept { return proc.drumStepMode.load(); }
 
     /** Shown in the header by the editor. */
@@ -255,8 +265,10 @@ private:
     ParamChoice fltType;
     GrooveControls groove;
     SegmentedControl editMode { { "Steps", "Accent", "Prob", "Flam", "Repeat", "Rand", "Cutoff" } };
-    std::array<juce::TextButton, 4> pages;
-    int shownLength = -1;   // the pattern length the step pages were last fitted to
+    std::array<juce::TextButton, 4> pages;   // the views: 1-8, 9-16 (touch: 1-4, 5-8, 9-12, 13-16)
+    int barsPerView = 8, stepView = 0;
+    int shownLength = -1;   // the pattern length the step view was last fitted to
+    void refreshStepView();
     StepCells cells;
     juce::TextButton clearLane { "Clear" };
     juce::TextButton padSteps { "Pad steps" };

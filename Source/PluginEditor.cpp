@@ -430,6 +430,7 @@ void SliceLabEditor::setTouchLayout (bool on)
 {
     if (std::exchange (touchLayout, on) == on) return;
     pads.setBankBar (on ? &bankBar : nullptr);
+    drumView.setBarsPerView (on ? 4 : 8);   // fewer, taller step rows for fingers
     // larger text too, so it reads on the small screen
     theme::largeText = on;
     theme::refreshLabelFonts (*this);

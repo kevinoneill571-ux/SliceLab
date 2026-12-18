@@ -2101,9 +2101,10 @@ int main()
                 s.drumWork.lanes[1].steps[8].on = true;
             }, false);
             p.setDrumWorkMode (true);
-            CHECK (sq.drumWork.length == 16 && sq.drumWork.lanes[1].steps[8].on && sq.drumWorkFrom.load() == 2
-                   && sq.patterns[2].lanes[1].steps[8].on,
-                   "on the Drums page a beat with steps is a pattern of its own and keeps its length (the Grid loop doesn't stretch it)");
+            CHECK (sq.drumWork.length == 64 && sq.drumWork.lanes[1].steps[8].on && sq.drumWork.lanes[1].steps[56].on
+                   && ! sq.drumWork.lanes[1].steps[4].on && sq.drumWorkFrom.load() == 2
+                   && sq.patterns[2].length == 64 && sq.patterns[2].lanes[1].steps[56].on,
+                   "on the Drums page a 1-bar beat grows to the 4-bar Grid loop, repeating, and its pattern does too");
 
             sq.playFromToolbar (seq::Sequencer::toolbarGrid);
             std::array<seq::Event, 64> events {};
@@ -3826,23 +3827,75 @@ int main()
                     return li >= 0 && pat.lanes[(size_t) li].steps[(size_t) step].on;
                 };
                 padHit (2);
-                CHECK (snareStep (2) && p.getSequencerUnlocked().pattern().length == 16, "in Step mode pad 3 puts a snare on step 3");
+                CHECK (snareStep (2) && p.getSequencerUnlocked().pattern().length == 64, "in Step mode pad 3 puts a snare on step 3 (of a new 4-bar pattern)");
                 CHECK (drums->channelButtonState ("mute") == 0 && drums->pressChannelButton ("mute")
                        && drums->channelButtonState ("mute") == 1, "Mute mutes the selected voice's lane");
                 p.padBank = 1;
                 padHit (0);
-                CHECK (snareStep (16) && p.getSequencerUnlocked().pattern().length == 32,
-                       "bank B's pad 1 is step 17, and the pattern grows to 32 steps");
+                CHECK (snareStep (16) && p.getSequencerUnlocked().pattern().length == 64 && drums->getStepView() == 0,
+                       "bank B's pad 1 is step 17");
                 padHit (2);
                 padHit (2);
                 CHECK (! snareStep (18), "a second press takes the step off again");
                 p.padBank = 4;
                 padHit (0);
-                CHECK (p.getSequencerUnlocked().pattern().length == 32, "banks past D program nothing");
+                CHECK (p.getSequencerUnlocked().pattern().length == 64, "banks past D program nothing");
                 drums->setStepMode (false);
                 p.padBank = 0;
                 padHit (5);
                 CHECK (! snareStep (5), "out of Step mode the pads play the voices again");
+
+                // the step rows: 8 bars at a time, the bars past the pattern's end greyed out; a step
+                // turned on there makes the pattern long enough to reach it, repeating what it has
+                StepCells* cells = nullptr;
+                for (auto* child : drums->getChildren())
+                    if ((cells = dynamic_cast<StepCells*> (child)) != nullptr) break;
+                auto* ed = dynamic_cast<SliceLabEditor*> (editor.get());
+                const auto viewButton = [drums] (const juce::String& text) -> juce::Button*
+                {
+                    for (auto* child : drums->getChildren())
+                        if (auto* b = dynamic_cast<juce::Button*> (child); b != nullptr && b->isVisible() && b->getButtonText() == text) return b;
+                    return nullptr;
+                };
+                auto* bars9 = viewButton ("Bars 9-16");
+                CHECK (drums->getBarsPerView() == 8 && cells != nullptr && cells->pages == (std::vector<int> { 0, 1, 2, 3, 4, 5, 6, 7 })
+                       && cells->stepOf (16 * 5) == 80 && bars9 != nullptr && bars9->isVisible(),
+                       "the Drums page shows bars 1-8 at once, with a button for 9-16");
+                const auto drumSnap = [&] (const juce::String& suffix)
+                {
+                    const auto path = juce::SystemStats::getEnvironmentVariable ("SLICELAB_SNAPSHOT", {});
+                    if (path.isEmpty()) return;
+                    editor->setSize (1400, 900);
+                    drums->refresh();
+                    const auto img = editor->createComponentSnapshot (editor->getLocalBounds(), true, 1.0f);
+                    juce::File f (path + suffix + ".png");
+                    f.deleteFile();
+                    juce::FileOutputStream fos (f);
+                    juce::PNGImageFormat().writeImageToStream (img, fos);
+                    std::cout << "  wrote snapshot " << f.getFullPathName() << "\n";
+                };
+                if (cells != nullptr)
+                {
+                    const auto& pat = p.getSequencerUnlocked().pattern();
+                    drumSnap ("-drums-4of8");
+                    cells->toggleStep (16 * 5);   // bar 6 of a 4-bar pattern (snare on step 3)
+                    CHECK (pat.length == 128 && snareStep (16 * 5) && snareStep (64 + 2),
+                           "a step in greyed-out bar 6 makes the 4-bar pattern 8 bars, repeating its first 4");
+                    if (bars9 != nullptr) bars9->onClick();
+                    CHECK (drums->getStepView() == 1 && cells->stepOf (0) == 128, "one press shows bars 9-16");
+                    cells->toggleStep (128 + 16 * 4);   // bar 13
+                    CHECK (pat.length == 256 && snareStep (128 + 2), "a step in bar 13 makes it 16 bars");
+                }
+                // SliceBox's touch layout: 4 bars at a time, so each step stays big enough to touch
+                if (ed != nullptr)
+                {
+                    ed->setTouchLayout (true);
+                    drumSnap ("-drums-touch");
+                    CHECK (drums->getBarsPerView() == 4 && cells != nullptr && cells->pages.size() == 4
+                           && viewButton ("Bars 13-16") != nullptr, "the touch layout shows 4 bars at a time, in 4 views");
+                    ed->setTouchLayout (false);
+                    CHECK (drums->getBarsPerView() == 8, "and back to 8 in the plugin");
+                }
             }
         }
 

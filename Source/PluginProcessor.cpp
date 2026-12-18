@@ -63,37 +63,13 @@ namespace
 //==============================================================================
 namespace
 {
-    /** Sets a pattern's length in steps. Growing by a whole multiple repeats what's there, so a
-        1-bar loop lengthened to 4 bars still plays the same; lanes with their own length repeat by themselves. */
-    void resizeRepeating (seq::Pattern& work, int steps)
-    {
-        steps = juce::jlimit (1, seq::kMaxSteps, steps);
-        const int old = juce::jlimit (1, seq::kMaxSteps, work.length);
-        if (steps == old) return;
-        if (steps > old && steps % old == 0)
-        {
-            for (auto& lane : work.lanes)
-            {
-                if (lane.length > 0) continue;
-                for (int i = old; i < steps; ++i) lane.steps[(size_t) i] = lane.steps[(size_t) (i % old)];
-                std::vector<seq::StepHit> tiled;
-                for (int k = 0; k < steps / old; ++k)
-                    for (auto hit : lane.hits)
-                        if (hit.step < old) { hit.step += k * old; tiled.push_back (hit); }
-                lane.hits = std::move (tiled);
-            }
-            for (int i = old; i < steps; ++i) work.cutoff[(size_t) i] = work.cutoff[(size_t) (i % old)];
-        }
-        work.length = steps;
-    }
-
     /** A Rec take into a page's working pattern runs for the Rec menu's take length: an empty pattern
         takes that length, and a shorter one with steps grows to it (repeating what it has). */
     void fitWorkToTake (seq::Sequencer& s, seq::Pattern& work)
     {
         const int bars = juce::jlimit (1, 16, s.takeBars.load());
         const int steps = juce::roundToInt (bars * seq::kBeatsPerBar / seq::stepBeats (work.stepSize));
-        if (seq::partsOf (work).empty() || steps > work.length) resizeRepeating (work, steps);
+        if (seq::partsOf (work).empty() || steps > work.length) seq::resizeRepeating (work, steps);
     }
 
     bool loadedAsStandalone()
@@ -1361,13 +1337,17 @@ void SliceLabProcessor::syncDrumWorkMachine()
 
 void SliceLabProcessor::matchDrumWorkToGridLoop()
 {
-    // With a Grid loop on, a new (still empty) drum pattern starts as long as the loop. A pattern
-    // with steps is a real pattern, maybe on the Grid: its length is yours to change.
-    const auto& song = sequencer.song;
-    if (! song.loop || ! seq::partsOf (sequencer.drumWork).empty()) return;
+    // The Drums page's pattern is at least as long as the Grid loop: an empty one takes the loop's
+    // length, and a shorter one with steps grows to it, repeating what it has (so it sounds the same).
+    // It never gets shorter. With no loop, an empty pattern starts at 4 bars.
     auto& work = sequencer.drumWork;
-    const int bars = juce::jmax (1, song.loopEnd - song.loopStart + 1);
-    resizeRepeating (work, juce::roundToInt (bars * seq::kBeatsPerBar / seq::stepBeats (work.stepSize)));
+    const auto& song = sequencer.song;
+    const bool empty = seq::partsOf (work).empty();
+    const int bars = song.loop ? juce::jmax (1, song.loopEnd - song.loopStart + 1) : 4;
+    const int steps = juce::jlimit (1, seq::kMaxSteps, juce::roundToInt (bars * seq::kBeatsPerBar / seq::stepBeats (work.stepSize)));
+    if (empty ? (song.loop ? steps == work.length : steps <= work.length) : steps <= work.length) return;
+    seq::resizeRepeating (work, steps);
+    if (! empty) mirrorWorkLocked();   // the pattern it's saved as grows too
 }
 
 void SliceLabProcessor::holdErasePad (seq::LaneKind kind, int index, int uid)

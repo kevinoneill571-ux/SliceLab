@@ -181,6 +181,12 @@ namespace seq
 
     /** How many bars a pattern takes (at least 1). */
     int patternBars (const Pattern&) noexcept;
+    /** Sets a pattern's length in steps. Growing by a whole multiple repeats what's there (a 1-bar
+        beat lengthened to 4 bars sounds the same); otherwise the new steps are empty. */
+    void resizeRepeating (Pattern&, int steps);
+    /** Lengthens a pattern so it reaches `step`: to the next whole repeat of what it has
+        (4 bars, a step in bar 6: 8 bars), else to that step's 16. Never shortens it. */
+    void extendToStep (Pattern&, int step);
     /** Does this pattern have any steps for this row's instrument? */
     bool patternHasRow (const Pattern&, const SongRow&) noexcept;
     /** The drum machine a pattern plays on: 0 Analog, 1 Hybrid. Its blocks go on that machine's Drums row. */

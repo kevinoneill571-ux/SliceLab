@@ -759,12 +759,15 @@ juce::Rectangle<float> StepCells::cellBounds (int i) const
     auto r = getLocalBounds().toFloat();
     const int rows = juce::jmax (1, (int) pages.size());
     if (showNumbers && rows == 1) r.removeFromBottom (16.0f);   // stacked rows number each cell inside it
-    const float groupGap = 8.0f, gap = 3.0f, rowGap = 4.0f;
+    const float groupGap = 8.0f, gap = 3.0f;
+    // more than 4 rows (the Drums page's 8 bars): tighter rows, a wider gap after every 4th bar
+    const float rowGap = rows > 4 ? 2.0f : 4.0f, barGroupGap = rows > 4 ? 6.0f : rowGap;
+    const int groupBreaks = (rows - 1) / 4;
     const float w = (r.getWidth() - 3 * groupGap - 12 * gap) / 16.0f;
-    const float h = (r.getHeight() - (rows - 1) * rowGap) / (float) rows;
+    const float h = (r.getHeight() - (rows - 1) * rowGap - groupBreaks * (barGroupGap - rowGap)) / (float) rows;
     const int c = i % 16, row = i / 16;
     const float x = r.getX() + c * (w + gap) + (c / 4) * (groupGap - gap);
-    return { x, r.getY() + row * (h + rowGap), w, h };
+    return { x, r.getY() + row * (h + rowGap) + (row / 4) * (barGroupGap - rowGap), w, h };
 }
 
 int StepCells::cellAt (juce::Point<int> pt) const
@@ -926,7 +929,7 @@ void StepCells::edit (int step, bool first)
         const auto& pat = proc.getSequencer().pattern();
         auto& pm = const_cast<seq::Pattern&> (pat);
         const int li = m == EditMode::accent ? seq_ui::findAccentLane (pat) : (laneOf ? laneOf (pm, false) : -1);
-        const bool on = li >= 0 && li < (int) pat.lanes.size() && pat.lanes[(size_t) li].steps[(size_t) step].on;
+        const bool on = li >= 0 && li < (int) pat.lanes.size() && step < pat.length && pat.lanes[(size_t) li].steps[(size_t) step].on;
         paintValue = ! on;
     }
     int from = -1, to = -1;
@@ -936,6 +939,7 @@ void StepCells::edit (int step, bool first)
         if (! prepareEdit (s, drumEditing || m == EditMode::accent)) return;
         to = s.current.load();
         auto& pat = s.pattern();
+        if (extendsPattern && step >= pat.length) seq::extendToStep (pat, step);
         const int li = m != EditMode::accent && laneOf ? laneOf (pat, true) : -1;
         if (bassPage && m != EditMode::steps && li >= 0 && li < (int) pat.lanes.size())
             putOnGrid (pat.lanes[(size_t) li], step, pat.stepSize);
@@ -1023,7 +1027,10 @@ void StepCells::mouseDown (const juce::MouseEvent& e)
     const int li = laneOf ? laneOf (pm, false) : -1;
     const int patLen = juce::jlimit (1, seq::kMaxSteps, pat.length);
     const int laneLen = li >= 0 ? pat.lanes[(size_t) li].lengthIn (patLen) : patLen;
-    if (stepOf (lastCell) >= laneLen) return;
+    const auto editMode = mode ? mode() : EditMode::steps;
+    const bool extend = extendsPattern && stepOf (lastCell) >= patLen && laneLen == patLen
+                        && (editMode == EditMode::steps || editMode == EditMode::accent);
+    if (stepOf (lastCell) >= laneLen && ! extend) return;
     // bass: dragging a note up or down changes its pitch; a click without dragging removes it
     if (const auto* b = bassLane(); b != nullptr && (mode ? mode() : EditMode::steps) == EditMode::steps
                                     && b->steps[(size_t) (stepOf (lastCell))].on)
@@ -1395,17 +1402,16 @@ DrumView::DrumView (SliceLabProcessor& p)
                          "of the voices with Rand on a step, one plays, chosen at random each time)");
     editMode.onChange = [this] (int) { cells.repaint(); repaint (stepTitleArea); };
     addAndMakeVisible (editMode);
-    const char* pageNames[] { "1-16", "17-32", "33-48", "49-64" };
     for (int i = 0; i < 4; ++i)
     {
-        pages[(size_t) i].setButtonText (pageNames[i]);
         pages[(size_t) i].setColour (juce::TextButton::buttonOnColourId, theme::pale);
         pages[(size_t) i].setColour (juce::TextButton::textColourOnId, theme::paleText);
-        pages[(size_t) i].onClick = [this, i] { clickPage (cells.pages, i, proc.getSequencer().pattern().length); refresh(); };
+        pages[(size_t) i].onClick = [this, i] { showStepView (i); };
         addAndMakeVisible (pages[(size_t) i]);
     }
     cells.showNumbers = true;
     cells.drumEditing = true;
+    cells.extendsPattern = true;
     cells.onNoPatternSlot = [this]
     {
         if (onStatus) onStatus ("Free a pattern slot before adding drum steps.", true);
@@ -1527,14 +1533,11 @@ void DrumView::refresh()
     }
     if (pat.length != shownLength)
     {
-        // a new length shows all of it (up to the four pages that stack), e.g. a 4-bar Grid loop shows 1-64
-        const int numPages = (juce::jmax (1, pat.length) + 15) / 16;
-        cells.pages.clear();
-        for (int i = 0; i < (numPages > 4 ? 1 : numPages); ++i) cells.pages.push_back (i);
+        // a new, shorter pattern: back to a view that shows some of it
+        if (stepView * barsPerView * 16 >= pat.length) stepView = 0;
         shownLength = pat.length;
     }
-    clampPages (cells.pages, pat.length);
-    refreshPages (pages, cells.pages, pat.length, pat.stepSize);
+    refreshStepView();
     groove.refresh();
     channel.setValue (proc.drumChannel.load());
     cells.repaint();
@@ -1581,12 +1584,7 @@ void DrumView::tick()
     if (isStepMode())
     {
         const int bank = proc.padBank.load();
-        if (bank != lastBank && bank < 4 && bank * 16 < proc.getSequencer().pattern().length)
-        {
-            cells.pages = { bank };
-            refreshPages (pages, cells.pages, proc.getSequencer().pattern().length, proc.getSequencer().pattern().stepSize);
-            cells.repaint();
-        }
+        if (bank != lastBank && bank < 4 && bank / barsPerView != stepView) showStepView (bank / barsPerView);
         lastBank = bank;
         if (const uint32_t padsDown = proc.takeDrumStepPads())
             for (int pad = 0; pad < 16; ++pad)
@@ -1598,6 +1596,58 @@ void DrumView::tick()
         proc.takeDrumStepPads();
     }
     cells.tick();
+}
+
+void DrumView::setBarsPerView (int bars)
+{
+    bars = bars <= 4 ? 4 : 8;
+    if (bars == barsPerView) return;
+    stepView = stepView * barsPerView / bars;   // the same first bar stays on show (as near as it can)
+    barsPerView = bars;
+    resized();
+    refresh();
+}
+
+void DrumView::showStepView (int view)
+{
+    stepView = juce::jlimit (0, seq::kMaxSteps / (16 * barsPerView) - 1, view);
+    refreshStepView();
+}
+
+void DrumView::refreshStepView()
+{
+    const auto& pat = proc.getSequencer().pattern();
+    const int views = seq::kMaxSteps / (16 * barsPerView);   // 16 bars: 2 views of 8, or 4 of 4
+    stepView = juce::jlimit (0, views - 1, stepView);
+    std::vector<int> shown;
+    for (int b = 0; b < barsPerView; ++b) shown.push_back (stepView * barsPerView + b);
+    if (cells.pages != shown)
+    {
+        cells.pages = std::move (shown);
+        cells.repaint();
+    }
+    const int len = juce::jlimit (1, seq::kMaxSteps, pat.length);
+    const int bars = (len + 15) / 16;
+    for (int i = 0; i < 4; ++i)
+    {
+        auto& b = pages[(size_t) i];
+        b.setVisible (i < views);
+        if (i >= views) continue;
+        const int first = i * barsPerView + 1, last = first + barsPerView - 1;
+        b.setButtonText (pat.stepSize == seq::sixteenth ? "Bars " + juce::String (first) + "-" + juce::String (last)
+                                                        : juce::String ((first - 1) * 16 + 1) + "-" + juce::String (last * 16));
+        b.setToggleState (i == stepView, juce::dontSendNotification);
+        b.setTooltip ("Show bars " + juce::String (first) + "-" + juce::String (last) + " of the pattern ("
+                      + juce::String (bars) + (bars == 1 ? " bar" : " bars")
+                      + " long). Bars past its end are greyed out: turn a step on there to make the pattern longer.");
+    }
+    // two views (the plugin): each button takes half the room
+    if (views == 2 && pages[0].getWidth() > 0)
+    {
+        const auto area = pages[0].getBounds().getUnion (pages[3].getBounds());
+        pages[0].setBounds (area.withWidth (area.getWidth() / 2 - 2));
+        pages[1].setBounds (area.withTrimmedLeft (area.getWidth() / 2 + 2));
+    }
 }
 
 void DrumView::setStepMode (bool on)
@@ -1616,23 +1666,10 @@ void DrumView::stepPad (int pad)
     if (bank >= 4) return;   // the steps go up to 64: banks A-D
     const int step = bank * 16 + pad;
     const SliceLabProcessor::HistoryEdit history (proc);
-    // a step past the end makes the pattern longer, a page of 16 at a time
-    if (step >= proc.getSequencer().pattern().length)
-    {
-        proc.editSequencer ([step] (seq::Sequencer& s)
-        {
-            if (s.selectInstrumentPattern ({ seq::RowKind::drums }))
-                s.pattern().length = juce::jmax (s.pattern().length, (step / 16 + 1) * 16);
-        });
-        refresh();
-    }
+    if (bank / barsPerView != stepView) showStepView (bank / barsPerView);   // this bank's bar on show
+    cells.toggleStep (step);   // a step past the end lengthens the pattern to reach it
+    refresh();
     if (step >= proc.getSequencer().pattern().length) return;   // no pattern slot free (onNoPatternSlot says so)
-    if (cells.pages != std::vector<int> { bank })   // just this bank's steps
-    {
-        cells.pages = { bank };
-        refreshPages (pages, cells.pages, proc.getSequencer().pattern().length, proc.getSequencer().pattern().stepSize);
-    }
-    cells.toggleStep (step);
     // hear the voice when its step goes on
     const auto& pat = proc.getSequencer().pattern();
     const int li = laneForColumn (const_cast<seq::Pattern&> (pat), selected, false);
@@ -1727,7 +1764,7 @@ void DrumView::resized()
         padSteps.setBounds (top.removeFromRight (96));
         top.removeFromRight (10);
         layoutPages (pages, top.removeFromRight (juce::jmin (260, top.getWidth() / 2)));
-        refreshPages (pages, cells.pages, proc.getSequencer().pattern().length, proc.getSequencer().pattern().stepSize);
+        refreshStepView();
         top.removeFromRight (10);
         editMode.setBounds (top.removeFromRight (juce::jmin (480, top.getWidth())));
         inner.removeFromTop (6);
