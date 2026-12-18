@@ -243,8 +243,9 @@ public:
     void setTrackWorkMode (bool on);
     /** Brings the selected track's working pattern forward if it isn't already (the timer does too). */
     void syncTrackWork();
-    /** Makes the working pattern as long as the Grid loop (when Loop is on). */
-    void matchDrumWorkToGridLoop();
+    /** Rec on the Drums page: an empty pattern takes the Rec menu's take length, a shorter one with
+        steps grows to it (repeating). The Grid loop never sets its length. */
+    void fitDrumWorkToTake();
     /** Brings the selected drum machine's working pattern forward, if it isn't already (message
         thread; also done by the timer and by every sequencer edit). */
     void syncDrumWorkMachine();

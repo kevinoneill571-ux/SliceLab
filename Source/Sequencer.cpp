@@ -39,6 +39,7 @@ Sequencer::Sequencer()
     patterns.resize ((size_t) kNumPatterns);
     drumWork.lanes = defaultLanes();
     drumWorkOther.lanes = defaultLanes();
+    drumWork.length = drumWorkOther.length = 64;   // the Drums page starts at 4 bars
     clearAuditionLayers();
     for (auto& p : patterns) p.lanes = defaultLanes();
 }
@@ -1624,9 +1625,11 @@ void Sequencer::fromTree (const juce::ValueTree& t, const std::function<int (int
     current = 0;
     drumWork = Pattern{};
     drumWork.lanes = defaultLanes();
+    drumWork.length = 64;        // the Drums page starts at 4 bars
     drumWorkFrom = -1;
     drumWorkOther = Pattern{};
     drumWorkOther.lanes = defaultLanes();
+    drumWorkOther.length = 64;
     drumWorkOtherFrom = -1;
     drumWorkMachine = 0;
     bassWork = Pattern{};

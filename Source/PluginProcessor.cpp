@@ -760,7 +760,19 @@ void SliceLabProcessor::startDrumRecording()
     if (viewMode.load() != kDrumPage || sequencer.isDrumOverdub()) return;
     drainDrumRecording();
     overdubHistoryStart = makeStateTree (true);
+    fitDrumWorkToTake();
     sequencer.startDrumOverdub();
+}
+
+void SliceLabProcessor::fitDrumWorkToTake()
+{
+    // as Rec on Tracks and Bass: an empty pattern takes the Rec menu's take length, a shorter one grows to it
+    {
+        const juce::SpinLock::ScopedLockType lock (dataLock);
+        fitWorkToTake (sequencer, sequencer.drumWork);
+        mirrorWorkLocked();
+    }
+    ++seqVersion;
 }
 
 void SliceLabProcessor::recordNewDrumPattern()
@@ -769,6 +781,7 @@ void SliceLabProcessor::recordNewDrumPattern()
     drainDrumRecording();
     auto before = makeStateTree (true);   // Undo goes back to the pattern you were on
     if (! seq::partsOf (sequencer.drumWork).empty()) startNewWorkPattern (false);
+    fitDrumWorkToTake();
     sequencer.startDrumOverdub();
     overdubHistoryStart = std::move (before);
 }
@@ -917,7 +930,7 @@ void SliceLabProcessor::setDrumWorkMode (bool on)
     if (on)
     {
         reloadDrumWorkLocked();   // as its pattern is now (the Seq or Grid page may have changed it)
-        matchDrumWorkToGridLoop();
+        // its length is yours: the Grid loop doesn't change it (Length, a step in a greyed bar, or Rec's take length)
     }
     ++seqVersion;
 }
@@ -1321,7 +1334,6 @@ bool SliceLabProcessor::syncDrumWorkLocked()
     // forward (a fresh one the first time), and the one you leave keeps its steps for later.
     if (! sequencer.selectDrumWork (drums.isHybrid() ? 1 : 0)) return false;
     reloadDrumWorkLocked();   // as its pattern is now
-    if (sequencer.drumWorkMode.load()) matchDrumWorkToGridLoop();
     return true;
 }
 
@@ -1333,21 +1345,6 @@ void SliceLabProcessor::syncDrumWorkMachine()
         if (! syncDrumWorkLocked()) return;
     }
     ++seqVersion;
-}
-
-void SliceLabProcessor::matchDrumWorkToGridLoop()
-{
-    // The Drums page's pattern is at least as long as the Grid loop: an empty one takes the loop's
-    // length, and a shorter one with steps grows to it, repeating what it has (so it sounds the same).
-    // It never gets shorter. With no loop, an empty pattern starts at 4 bars.
-    auto& work = sequencer.drumWork;
-    const auto& song = sequencer.song;
-    const bool empty = seq::partsOf (work).empty();
-    const int bars = song.loop ? juce::jmax (1, song.loopEnd - song.loopStart + 1) : 4;
-    const int steps = juce::jlimit (1, seq::kMaxSteps, juce::roundToInt (bars * seq::kBeatsPerBar / seq::stepBeats (work.stepSize)));
-    if (empty ? (song.loop ? steps == work.length : steps <= work.length) : steps <= work.length) return;
-    seq::resizeRepeating (work, steps);
-    if (! empty) mirrorWorkLocked();   // the pattern it's saved as grows too
 }
 
 void SliceLabProcessor::holdErasePad (seq::LaneKind kind, int index, int uid)

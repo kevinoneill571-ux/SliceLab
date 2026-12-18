@@ -2097,14 +2097,14 @@ int main()
                 s.song.loopStart = 0;
                 s.song.loopEnd = 3;
                 // a 1-bar working beat: kick on 1 and 9
+                s.drumWork.length = 16;
                 s.drumWork.lanes[1].steps[0].on = true;
                 s.drumWork.lanes[1].steps[8].on = true;
             }, false);
             p.setDrumWorkMode (true);
-            CHECK (sq.drumWork.length == 64 && sq.drumWork.lanes[1].steps[8].on && sq.drumWork.lanes[1].steps[56].on
-                   && ! sq.drumWork.lanes[1].steps[4].on && sq.drumWorkFrom.load() == 2
-                   && sq.patterns[2].length == 64 && sq.patterns[2].lanes[1].steps[56].on,
-                   "on the Drums page a 1-bar beat grows to the 4-bar Grid loop, repeating, and its pattern does too");
+            CHECK (sq.drumWork.length == 16 && sq.drumWork.lanes[1].steps[8].on && sq.drumWorkFrom.load() == 2
+                   && sq.patterns[2].lanes[1].steps[8].on,
+                   "on the Drums page a beat keeps its own length: the 4-bar Grid loop doesn't change it");
 
             sq.playFromToolbar (seq::Sequencer::toolbarGrid);
             std::array<seq::Event, 64> events {};
@@ -3909,6 +3909,19 @@ int main()
             p.viewMode = SliceLabProcessor::kDrumPage;
             p.setDrumWorkMode (true);
             auto& sq = p.getSequencerUnlocked();
+            CHECK (sq.drumWork.length == 64, "a new Drums page pattern is 4 bars");
+            {
+                // Rec takes the Rec menu's take length: an empty pattern 8 bars, a Grid loop or not
+                p.editSequencer ([] (seq::Sequencer& s) { s.song.loop = true; s.song.loopStart = 0; s.song.loopEnd = 1; }, false);
+                sq.takeBars = 8;
+                p.recordNewDrumPattern();
+                CHECK (sq.drumWork.length == 128, "Rec with an 8-bar take length makes the Drums page pattern 8 bars (the 2-bar Grid loop doesn't matter)");
+                p.stopDrumRecording();
+                sq.setInternalPlay (false);
+                p.undo();
+                p.editSequencer ([] (seq::Sequencer& s) { s.song.loop = false; s.drumWork.length = 16; }, false);
+                sq.takeBars = 1;
+            }
             sq.countInBars = 1;
             juce::AudioBuffer<float> buf (2, 512);
             auto block = [&] (int note = -1, int velocity = 100, int offset = 0)
