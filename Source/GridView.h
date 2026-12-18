@@ -27,6 +27,11 @@ public:
 
     // for tests
     int numRows() const noexcept { return (int) rows.size(); }
+    /** Brings a row fully into view (scrolling the rows if it's below or above what fits). */
+    void showRow (int row);
+    /** The rows wholly on screen now, first and last (for tests and the panel). */
+    juce::Range<int> rowsOnScreen() const noexcept;
+    juce::ScrollBar& getRowScrollBar() noexcept { return vscroll; }
 
     struct RowInfo { juce::String name, source; juce::Colour colour; };
     /** A Grid row's name, source and colour, as the Grid shows them (the Export panel uses them too). */
@@ -69,6 +74,7 @@ private:
 
     void rebuildRows();
     void layoutRows();
+    void layoutRowColumn();
     void scrollBarMoved (juce::ScrollBar*, double) override;
     void updateScrollBar();
     void setHint (const juce::String&);
@@ -78,7 +84,11 @@ private:
     float barX (double bar) const noexcept { return (float) ((bar - firstBar) * barWidth); }
     double barAt (float x) const noexcept { return firstBar + x / barWidth; }
     int rowAt (float y) const noexcept;
-    float rowY (int row) const noexcept { return (float) (rulerHeight + row * rowHeight); }
+    float rowY (int row) const noexcept { return (float) (rulerHeight + row * rowHeight - firstRowPx); }
+    /** Rows scroll under the fixed ruler (and the track column with them) when there are more than fit. */
+    void scrollRowsTo (int px);
+    int maxRowScroll() const noexcept;
+    juce::Rectangle<int> rowsArea() const noexcept { return canvas.getLocalBounds().withTrimmedTop (rulerHeight); }
 
     // editing (message thread, through editSequencer)
     void place (int row, int bar);
@@ -94,7 +104,7 @@ private:
     std::unique_ptr<juce::LookAndFeel> comboLook;   // before the rows that use it
     juce::Component trackColumn;
     Canvas canvas { *this };
-    juce::ScrollBar hscroll { false };
+    juce::ScrollBar hscroll { false }, vscroll { true };
     std::vector<std::unique_ptr<TrackRow>> rows;
     std::vector<int> chosen;                  // pattern picked in each row's drop-down
     juce::TextButton loopBtn { "Loop" }, msBtn { "Mute / Solo" }, copyBtn { "Copy" },
@@ -103,6 +113,7 @@ private:
 
     juce::Rectangle<int> columnHeader, softKeys;
     double firstBar = 0.0;                    // scroll position, in bars
+    int firstRowPx = 0;                       // vertical scroll position, in pixels
     double barWidth = 64.0;                   // zoom, in pixels
     bool showMuteSolo = false, pasting = false;
     int selRow = -1, selBlock = -1;

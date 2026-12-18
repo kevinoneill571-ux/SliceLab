@@ -1467,6 +1467,53 @@ void testDrums()
             run (p, 1, nullptr);
             CHECK (sq.getStep() == 0, "after stop, play starts from the top");
         }
+
+        // a Grid taller than the screen: every row can be reached (rows scroll under the ruler, and
+        // the track column scrolls with them)
+        {
+            SliceLabProcessor p;
+            fresh (p);
+            p.editSequencer ([] (seq::Sequencer& s)
+            {
+                for (auto& ln : s.patterns[0].lanes) ln.clear();
+                s.patterns[0].lanes[1].steps[0].on = true;
+                s.syncRows ([] (int) { return true; }, {});
+                int drums = -1;
+                for (int i = 0; i < (int) s.song.rows.size(); ++i)
+                    if (s.song.rows[(size_t) i].kind == seq::RowKind::drums) drums = i;
+                for (int k = 0; k < 23 && drums >= 0; ++k) s.addRow (drums);
+                s.song.rows.back().blocks = { { 0, 0, 1 } };
+            });
+            p.viewMode = SliceLabProcessor::kGridPage;
+            std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+            ed->setSize (1343, 839);   // SliceBox's touch screen
+            GridView* grid = nullptr;
+            for (auto* c : ed->getChildren()) if ((grid = dynamic_cast<GridView*> (c)) != nullptr) break;
+            CHECK (grid != nullptr, "the Grid page");
+            if (grid != nullptr)
+            {
+                grid->tick();
+                const int n = grid->numRows();
+                const auto first = grid->rowsOnScreen();
+                CHECK (n >= 24 && first.getStart() == 0 && first.getEnd() < n && grid->getRowScrollBar().isVisible(),
+                       "24 rows don't fit: a scroll bar shows (" + std::to_string (n) + " rows, "
+                       + std::to_string (first.getEnd()) + " on screen)");
+                grid->showRow (n - 1);
+                if (const auto path = juce::SystemStats::getEnvironmentVariable ("SLICELAB_SNAPSHOT", {}); path.isNotEmpty())
+                {
+                    juce::File f (path + "-grid-24-rows-end.png");
+                    f.deleteFile();
+                    juce::FileOutputStream fos (f);
+                    juce::PNGImageFormat().writeImageToStream (ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f), fos);
+                }
+                const auto last = grid->rowsOnScreen();
+                CHECK (last.getEnd() == n && last.getStart() > 0, "the last row scrolls into view");
+                grid->getRowScrollBar().setCurrentRangeStart (0.0, juce::sendNotificationSync);
+                CHECK (grid->rowsOnScreen().getStart() == 0, "and the scroll bar brings the first back");
+                grid->getRowScrollBar().setCurrentRangeStart (1.0e6, juce::sendNotificationSync);
+                CHECK (grid->rowsOnScreen().getEnd() == n, "scrolled to the end: the last row is fully on screen");
+            }
+        }
     }
 }
 

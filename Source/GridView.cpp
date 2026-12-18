@@ -158,6 +158,11 @@ GridView::GridView (SliceLabProcessor& p) : proc (p), comboLook (std::make_uniqu
     hscroll.setColour (juce::ScrollBar::trackColourId, theme::bar);
     hscroll.addListener (this);
     addAndMakeVisible (hscroll);
+    vscroll.setAutoHide (true);   // only when there are more rows than fit
+    vscroll.setColour (juce::ScrollBar::thumbColourId, theme::outline);
+    vscroll.setColour (juce::ScrollBar::trackColourId, theme::bar);
+    vscroll.addListener (this);
+    addAndMakeVisible (vscroll);
 
     for (auto* b : { &loopBtn, &msBtn, &copyBtn, &pasteBtn, &deleteBtn, &zoomOut, &zoomIn })
     {
@@ -199,7 +204,7 @@ GridView::GridView (SliceLabProcessor& p) : proc (p), comboLook (std::make_uniqu
     refresh();
 }
 
-GridView::~GridView() { hscroll.removeListener (this); }
+GridView::~GridView() { hscroll.removeListener (this); vscroll.removeListener (this); }
 
 GridView::RowInfo GridView::infoFor (const SliceLabProcessor& proc, int row)
 {
@@ -330,13 +335,14 @@ void GridView::resized()
     auto column = r.removeFromLeft (colW);
     columnHeader = column.removeFromTop (rulerHeight);
     trackColumn.setBounds (column);
-    for (int i = 0; i < (int) rows.size(); ++i)
-        rows[(size_t) i]->setBounds (0, i * rowHeight, colW - 1, rowHeight);
     hscroll.setBounds (r.removeFromBottom (10));
+    // the rows' scroll bar, beside them (wide enough for a finger), under the ruler
+    vscroll.setBounds (r.removeFromRight (14).withTrimmedTop (rulerHeight));
     canvas.setBounds (r);
     emptyNote.setBounds (canvas.getBounds().withTrimmedTop (rulerHeight));
     if (canvas.getWidth() > 0 && barWidth * 4 > canvas.getWidth()) barWidth = juce::jmax (16.0, canvas.getWidth() / 4.0);
-    updateScrollBar();
+    updateScrollBar();   // (keeps the row scroll in range)
+    layoutRowColumn();
 }
 
 void GridView::paint (juce::Graphics& g)
@@ -363,10 +369,56 @@ void GridView::updateScrollBar()
     const double total = juce::jmax ((double) proc.getSequencer().song.lengthBars() + 8.0, firstBar + shown, 16.0);
     hscroll.setRangeLimits (0.0, total, juce::dontSendNotification);
     hscroll.setCurrentRange (firstBar, shown, juce::dontSendNotification);
+    // rows: all of them, and the part that fits under the ruler
+    const int visible = juce::jmax (1, canvas.getHeight() - rulerHeight);
+    const int content = (int) rows.size() * rowHeight;
+    firstRowPx = juce::jlimit (0, maxRowScroll(), firstRowPx);
+    vscroll.setRangeLimits (0.0, (double) juce::jmax (content, visible), juce::dontSendNotification);
+    vscroll.setCurrentRange ((double) firstRowPx, (double) visible, juce::dontSendNotification);
 }
 
-void GridView::scrollBarMoved (juce::ScrollBar*, double start)
+int GridView::maxRowScroll() const noexcept
 {
+    return juce::jmax (0, (int) rows.size() * rowHeight - juce::jmax (1, canvas.getHeight() - rulerHeight));
+}
+
+void GridView::layoutRowColumn()
+{
+    const int colW = trackColumn.getWidth() + 1;
+    for (int i = 0; i < (int) rows.size(); ++i)
+        rows[(size_t) i]->setBounds (0, i * rowHeight - firstRowPx, colW - 1, rowHeight);
+}
+
+void GridView::scrollRowsTo (int px)
+{
+    const int to = juce::jlimit (0, maxRowScroll(), px);
+    if (to == firstRowPx) return;
+    firstRowPx = to;
+    layoutRowColumn();
+    updateScrollBar();
+    canvas.repaint();
+}
+
+void GridView::showRow (int row)
+{
+    if (row < 0 || row >= (int) rows.size()) return;
+    const int visible = juce::jmax (rowHeight, canvas.getHeight() - rulerHeight);
+    const int top = row * rowHeight;
+    if (top < firstRowPx) scrollRowsTo (top);
+    else if (top + rowHeight > firstRowPx + visible) scrollRowsTo (top + rowHeight - visible);
+}
+
+juce::Range<int> GridView::rowsOnScreen() const noexcept
+{
+    const int visible = juce::jmax (0, canvas.getHeight() - rulerHeight);
+    const int first = (firstRowPx + rowHeight - 1) / rowHeight;
+    const int last = juce::jmin ((int) rows.size(), (firstRowPx + visible) / rowHeight);
+    return { first, juce::jmax (first, last) };
+}
+
+void GridView::scrollBarMoved (juce::ScrollBar* bar, double start)
+{
+    if (bar == &vscroll) { scrollRowsTo (juce::roundToInt (start)); return; }
     firstBar = juce::jmax (0.0, start);
     canvas.repaint();
 }
@@ -394,7 +446,7 @@ bool GridView::keyPressed (const juce::KeyPress& k)
 int GridView::rowAt (float y) const noexcept
 {
     if (y < rulerHeight) return -1;
-    const int r = (int) ((y - rulerHeight) / rowHeight);
+    const int r = (int) ((y - (float) (rulerHeight - firstRowPx)) / (float) rowHeight);
     return r < (int) proc.getSequencer().song.rows.size() ? r : -2;
 }
 
@@ -526,8 +578,12 @@ void GridView::Canvas::paint (juce::Graphics& g)
     const float gridBottom = juce::jmin (h, o.rowY (nRows));
 
     g.fillAll (theme::screen);
-    g.setColour (theme::header);
-    g.fillRect (0.0f, 0.0f, w, (float) rulerHeight);
+    const double first = o.firstBar, last = o.barAt (w);
+    const int loopA = song.loopStart, loopB = song.loopEnd;
+    {
+    // the rows scroll under the ruler: clipped to below it
+    const juce::Graphics::ScopedSaveState underRuler (g);
+    g.reduceClipRegion (o.rowsArea());
     for (int r = 0; r < nRows; ++r)
     {
         g.setColour (r % 2 ? theme::screen.contrasting (0.025f) : theme::screen);
@@ -539,8 +595,6 @@ void GridView::Canvas::paint (juce::Graphics& g)
         }
     }
 
-    const double first = o.firstBar, last = o.barAt (w);
-    const int loopA = song.loopStart, loopB = song.loopEnd;
     if (song.loop)
     {
         g.setColour (loopColour.withAlpha (0.07f));
@@ -560,6 +614,9 @@ void GridView::Canvas::paint (juce::Graphics& g)
     }
     g.setColour (theme::chassis);
     for (int r = 0; r <= nRows; ++r) g.drawHorizontalLine ((int) o.rowY (r), 0.0f, w);
+    }
+    g.setColour (theme::header);
+    g.fillRect (0.0f, 0.0f, w, (float) rulerHeight);
 
     // ruler: bar numbers (and beats when zoomed in), the loop range
     {
@@ -591,7 +648,9 @@ void GridView::Canvas::paint (juce::Graphics& g)
             }
     }
 
-    // blocks
+    // blocks (under the ruler, as the rows)
+    const juce::Graphics::ScopedSaveState blocksUnderRuler (g);
+    g.reduceClipRegion (o.rowsArea());
     bool anySolo = false;
     for (const auto& r : song.rows) anySolo = anySolo || r.solo;
     for (int ri = 0; ri < nRows; ++ri)
@@ -753,6 +812,12 @@ void GridView::Canvas::mouseWheelMove (const juce::MouseEvent& e, const juce::Mo
 {
     auto& o = owner;
     if (e.mods.isCommandDown()) { o.zoom (w.deltaY > 0 ? 1.25f : 0.8f); return; }
+    // more rows than fit: the wheel (up and down) scrolls the rows, sideways or Shift the bars
+    if (o.maxRowScroll() > 0 && ! e.mods.isShiftDown() && std::abs (w.deltaY) > std::abs (w.deltaX))
+    {
+        o.scrollRowsTo (o.firstRowPx - juce::roundToInt (w.deltaY * 4.0f * rowHeight));
+        return;
+    }
     const float d = std::abs (w.deltaX) > std::abs (w.deltaY) ? w.deltaX : w.deltaY;
     o.firstBar = juce::jmax (0.0, o.firstBar - d * 8.0);
     o.updateScrollBar();
