@@ -89,6 +89,7 @@ SliceLabProcessor::SliceLabProcessor()
     formatManager.registerBasicFormats();
     masterParam = apvts.getRawParameterValue ("master");
     limitParam = apvts.getRawParameterValue ("master_limit");
+    clickLevelParam = apvts.getRawParameterValue ("click_level");
     bass.attach (apvts);
     drums.attach (apvts);
     fltAutoParam = apvts.getRawParameterValue ("drum_flt_auto");
@@ -119,6 +120,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout SliceLabProcessor::createLay
         juce::AudioParameterFloatAttributes().withLabel ("dB")));
     // the output's safety limiter, on by default: off to compare with the unlimited output
     layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { "master_limit", 1 }, "Master Limiter", true));
+    // the metronome click's level, on top of Master: 0 dB is the level it always had
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "click_level", 1 }, "Click Level",
+        juce::NormalisableRange<float> (kClickMinDb, kClickMaxDb, 0.5f), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("dB")));
     BassSynth::addParameters (layout);
     DrumSynth::addParameters (layout);
     return layout;
@@ -418,7 +424,9 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         recordBlock (buffer.getReadPointer (0), buffer.getReadPointer (juce::jmin (1, buffer.getNumChannels() - 1)), numSamples);
 
     // Rec's metronome click: heard only (not in stems, exports or resampling), at the Master level
+    // times Click level (the limiter after this keeps a loud click under the ceiling)
     {
+        const float clickLevel = juce::Decibels::decibelsToGain (clickLevelParam->load());
         const seq::Click* cl = nullptr;
         const int nc = sequencer.getClicks (cl);
         int next = 0;
@@ -433,7 +441,7 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
                 clickDecay = (float) std::exp (-1.0 / (0.008 * hostRate));
             }
             if (clickLeft <= 0) continue;
-            const float v = clickGain * masterGain * (float) std::sin (clickPhase);   // follows Master
+            const float v = clickGain * clickLevel * masterGain * (float) std::sin (clickPhase);   // follows Master
             clickPhase += clickInc;
             clickGain *= clickDecay;
             --clickLeft;

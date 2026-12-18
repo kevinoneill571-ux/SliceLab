@@ -306,6 +306,20 @@ int main()
         CHECK (juce::approximatelyEqual (before->load(), previousMaster)
                && juce::approximatelyEqual (unrelated->getValue(), automation),
                "Undo reverses the touched parameter and keeps unrelated automation");
+
+        auto* clickLevel = p.apvts.getParameter ("click_level");
+        CHECK (clickLevel != nullptr
+               && juce::approximatelyEqual (p.apvts.getRawParameterValue ("click_level")->load(), 0.0f)
+               && juce::approximatelyEqual (clickLevel->convertFrom0to1 (0.0f), SliceLabProcessor::kClickMinDb)
+               && juce::approximatelyEqual (clickLevel->convertFrom0to1 (1.0f), SliceLabProcessor::kClickMaxDb),
+               "Click level starts at 0 dB (the click's usual level) and runs from -24 to +12 dB");
+        {
+            const SliceLabProcessor::HistoryEdit gesture (p);
+            clickLevel->setValueNotifyingHost (clickLevel->convertTo0to1 (9.0f));
+        }
+        CHECK (juce::approximatelyEqual (p.apvts.getRawParameterValue ("click_level")->load(), 9.0f), "Click level turns up");
+        p.undo();
+        CHECK (juce::approximatelyEqual (p.apvts.getRawParameterValue ("click_level")->load(), 0.0f), "Undo puts Click level back");
     }
 
     std::cout << "Recorded pattern quantization\n";

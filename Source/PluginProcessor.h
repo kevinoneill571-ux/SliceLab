@@ -26,6 +26,8 @@ public:
     static constexpr int kMaxTracks = 16;
     static constexpr float kMasterMinDb = -60.0f;       // Master's bottom: silence (shown as Off)
     static constexpr float kMasterDefaultDb = -12.0f;   // Master at power-on and when reset: a safe level
+    static constexpr float kClickMinDb = -24.0f;        // Click level: the metronome's loudness, after Master
+    static constexpr float kClickMaxDb = 12.0f;
     /** The output limiter's lowest gain since the last call (then starts again): 1 = it didn't limit (or it's off). */
     float takeLimiterGain() noexcept { return limiterGainShown.exchange (1.0f, std::memory_order_relaxed); }
 
@@ -816,6 +818,7 @@ private:
     bool queueErase (ErasePad&);
     void endEraseHistory();
     int midiOffset = 0;                                    // sample of the MIDI event being handled
+    std::atomic<float>* clickLevelParam = nullptr;         // the click's level in dB (0 dB: as it always was)
     int clickLeft = 0;                                     // Rec's metronome click (audio thread)
     double clickPhase = 0.0, clickInc = 0.0;
     float clickGain = 0.0f, clickDecay = 1.0f;

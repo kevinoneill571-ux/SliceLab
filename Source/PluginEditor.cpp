@@ -76,7 +76,7 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p, SliceLabHostOptions hostOp
     toolbarRecord.setTitle ("Record pattern");
     toolbarRecordSetup.onClick = [this] { showToolbarRecordSetup(); };
     toolbarRecordSetup.setTitle ("Recording setup");
-    toolbarRecordSetup.setTooltip ("Set the count-in, take length and recording click");
+    toolbarRecordSetup.setTooltip ("Set the count-in, take length, recording click and click level");
     toolbarQuantize.onClick = [this] { showQuantizeMenu(); };
     toolbarQuantize.setTitle ("Quantize grid");
     toolbarQuantize.setTooltip ("The note value Quantize snaps to: Quantize in the pattern bar's menu, and recorded hits "
@@ -1302,6 +1302,47 @@ void SliceLabEditor::showQuantizeMenu()
     });
 }
 
+namespace
+{
+    /** The Rec menu's Click level: a slider for the metronome's loudness (0 dB is the level it always
+        had; it still follows Master). Dragging it is one undo step; double-click goes back to 0 dB. */
+    struct ClickLevelItem : juce::PopupMenu::CustomComponent
+    {
+        ClickLevelItem (SliceLabProcessor& p, bool touch)
+            : juce::PopupMenu::CustomComponent (false), proc (p), height (touch ? 56 : 36)
+        {
+            slider.setSliderStyle (juce::Slider::LinearHorizontal);
+            slider.setTextBoxStyle (juce::Slider::TextBoxRight, false, touch ? 76 : 62, height - 12);
+            slider.setDoubleClickReturnValue (true, 0.0);
+            slider.setColour (juce::Slider::trackColourId, theme::red);
+            slider.setColour (juce::Slider::thumbColourId, theme::bright);
+            slider.setTooltip ("Click level: how loud the metronome is, on top of Master. 0 dB is the usual level; "
+                               "double-click to go back there.");
+            slider.onDragStart = [this] { proc.beginHistoryEdit(); };
+            slider.onDragEnd   = [this] { proc.endHistoryEdit(); };
+            attachment = std::make_unique<juce::SliderParameterAttachment> (*proc.apvts.getParameter ("click_level"), slider);
+            // after the attachment, which sets the parameter's own text
+            slider.textFromValueFunction = [] (double v) { return (v > 0.0 ? "+" : "") + juce::String (v, 1) + " dB"; };
+            slider.updateText();
+            addAndMakeVisible (slider);
+        }
+
+        void getIdealSize (int& w, int& h) override { w = 260; h = height; }
+        void resized() override { slider.setBounds (getLocalBounds().reduced (10, 4).withTrimmedLeft (48)); }
+        void paint (juce::Graphics& g) override
+        {
+            g.setColour (theme::text);
+            g.setFont (theme::font (14.0f));
+            g.drawText ("Level", getLocalBounds().withTrimmedLeft (10).withWidth (48), juce::Justification::centredLeft);
+        }
+
+        SliceLabProcessor& proc;
+        const int height;
+        juce::Slider slider;
+        std::unique_ptr<juce::SliderParameterAttachment> attachment;
+    };
+}
+
 void SliceLabEditor::showToolbarRecordSetup()
 {
     const auto& sequencer = proc.getSequencer();
@@ -1343,6 +1384,8 @@ void SliceLabEditor::showToolbarRecordSetup()
         auto& s = safe->proc.getSequencerUnlocked();
         s.clickWhileRecording = ! s.clickWhileRecording.load();
     });
+    menu.addSectionHeader ("Click level");
+    menu.addCustomItem (-1, std::make_unique<ClickLevelItem> (proc, touchLayout), nullptr, "Click level");
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (toolbarRecordSetup));
 }
 
