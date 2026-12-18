@@ -63,6 +63,39 @@ namespace
 //==============================================================================
 namespace
 {
+    /** Sets a pattern's length in steps. Growing by a whole multiple repeats what's there, so a
+        1-bar loop lengthened to 4 bars still plays the same; lanes with their own length repeat by themselves. */
+    void resizeRepeating (seq::Pattern& work, int steps)
+    {
+        steps = juce::jlimit (1, seq::kMaxSteps, steps);
+        const int old = juce::jlimit (1, seq::kMaxSteps, work.length);
+        if (steps == old) return;
+        if (steps > old && steps % old == 0)
+        {
+            for (auto& lane : work.lanes)
+            {
+                if (lane.length > 0) continue;
+                for (int i = old; i < steps; ++i) lane.steps[(size_t) i] = lane.steps[(size_t) (i % old)];
+                std::vector<seq::StepHit> tiled;
+                for (int k = 0; k < steps / old; ++k)
+                    for (auto hit : lane.hits)
+                        if (hit.step < old) { hit.step += k * old; tiled.push_back (hit); }
+                lane.hits = std::move (tiled);
+            }
+            for (int i = old; i < steps; ++i) work.cutoff[(size_t) i] = work.cutoff[(size_t) (i % old)];
+        }
+        work.length = steps;
+    }
+
+    /** A Rec take into a page's working pattern runs for the Rec menu's take length: an empty pattern
+        takes that length, and a shorter one with steps grows to it (repeating what it has). */
+    void fitWorkToTake (seq::Sequencer& s, seq::Pattern& work)
+    {
+        const int bars = juce::jlimit (1, 16, s.takeBars.load());
+        const int steps = juce::roundToInt (bars * seq::kBeatsPerBar / seq::stepBeats (work.stepSize));
+        if (seq::partsOf (work).empty() || steps > work.length) resizeRepeating (work, steps);
+    }
+
     bool loadedAsStandalone()
     {
         return juce::PluginHostType::getPluginLoadedAs() == juce::AudioProcessor::wrapperType_Standalone;
@@ -713,6 +746,7 @@ int SliceLabProcessor::startRecordingTake (juce::String& error, std::optional<se
             // the Tracks page: the track's pads overdub its working pattern as it loops, keeping what's
             // there, until Rec again (as on the Drums page; Shift+Rec saves it as a new pattern)
             target = s.trackWorkIndex();
+            fitWorkToTake (s, s.trackWork);
             s.startTake (target, source);
             return;
         }
@@ -721,6 +755,7 @@ int SliceLabProcessor::startRecordingTake (juce::String& error, std::optional<se
             // the Bass page: what you play overdubs its working pattern as it loops, keeping what's
             // there, until Rec again (as on the Drums page; Shift+Rec saves it as a new pattern)
             target = s.bassWorkIndex();
+            fitWorkToTake (s, s.bassWork);
             s.startTake (target, source);
             return;
         }
@@ -1332,24 +1367,7 @@ void SliceLabProcessor::matchDrumWorkToGridLoop()
     if (! song.loop || ! seq::partsOf (sequencer.drumWork).empty()) return;
     auto& work = sequencer.drumWork;
     const int bars = juce::jmax (1, song.loopEnd - song.loopStart + 1);
-    const int steps = juce::jlimit (1, seq::kMaxSteps, juce::roundToInt (bars * seq::kBeatsPerBar / seq::stepBeats (work.stepSize)));
-    const int old = juce::jlimit (1, seq::kMaxSteps, work.length);
-    if (steps == old) return;
-    if (steps > old && steps % old == 0)
-    {
-        for (auto& lane : work.lanes)
-        {
-            if (lane.length > 0) continue;   // a lane with its own length repeats by itself
-            for (int i = old; i < steps; ++i) lane.steps[(size_t) i] = lane.steps[(size_t) (i % old)];
-            std::vector<seq::StepHit> tiled;
-            for (int k = 0; k < steps / old; ++k)
-                for (auto hit : lane.hits)
-                    if (hit.step < old) { hit.step += k * old; tiled.push_back (hit); }
-            lane.hits = std::move (tiled);
-        }
-        for (int i = old; i < steps; ++i) work.cutoff[(size_t) i] = work.cutoff[(size_t) (i % old)];
-    }
-    work.length = steps;
+    resizeRepeating (work, juce::roundToInt (bars * seq::kBeatsPerBar / seq::stepBeats (work.stepSize)));
 }
 
 void SliceLabProcessor::holdErasePad (seq::LaneKind kind, int index, int uid)

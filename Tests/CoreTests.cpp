@@ -1303,6 +1303,51 @@ int main()
                    "Rec again uses the track that already plays the sample, rather than making another");
         }
 
+        std::cout << "Rec on the Tracks page records for the Rec menu's take length\n";
+        {
+            SliceLabProcessor p;
+            p.setPlayConfigDetails (0, 2, SR, 512);
+            p.prepareToPlay (SR, 512);
+            juce::String error;
+            p.loadFile (tmp, error);
+            p.sliceToNewTrack (error);
+            if (p.getNumTracks() == 1)
+            {
+                auto& sq = p.getSequencerUnlocked();
+                const int uid = p.getTrack (0).uid;
+                p.currentTrack = 0;
+                p.setTrackWorkMode (true);
+                p.editSequencer ([] (seq::Sequencer& s) { s.trackWork.length = 64; });   // a 4-bar page pattern
+                sq.takeBars = 8;
+                CHECK (p.startRecordingTake (error, seq::RecordingSource { seq::LaneKind::trackPad, uid }) == sq.trackWorkIndex()
+                       && seq::patternBars (sq.trackWork) == 8, "an 8-bar take makes the empty page pattern 8 bars");
+                juce::AudioBuffer<float> io (2, 512);
+                juce::MidiBuffer none, hit;
+                for (int b = 0; b < 600 && sq.getTakeState() != seq::TakeState::recording; ++b) p.processBlock (io, none);
+                hit.addEvent (juce::MidiMessage::noteOn (1, 36, 1.0f), 0);
+                hit.addEvent (juce::MidiMessage::noteOff (1, 36), 100);
+                p.processBlock (io, hit);
+                p.drainRecordedHits();
+                sq.stopTake();
+                const int slot = sq.trackWorkFrom.load();
+                CHECK (slot >= 0 && seq::patternBars (sq.patterns[(size_t) slot]) == 8, "the recorded pattern (the one Grid places) is 8 bars");
+
+                // a 1-bar pattern with steps grows to a 2-bar take, repeating what it has; a longer one stays
+                p.editSequencer ([] (seq::Sequencer& s) { s.trackWork.length = 16; });
+                sq.takeBars = 2;
+                p.startRecordingTake (error, seq::RecordingSource { seq::LaneKind::trackPad, uid });
+                sq.stopTake();
+                bool repeated = false;
+                for (const auto& l : sq.trackWork.lanes)
+                    if (l.trackUid == uid) repeated = l.steps[0].on && l.steps[16].on;
+                CHECK (sq.trackWork.length == 32 && repeated, "a shorter pattern grows to the take length, repeating its steps");
+                sq.takeBars = 1;
+                p.startRecordingTake (error, seq::RecordingSource { seq::LaneKind::trackPad, uid });
+                sq.stopTake();
+                CHECK (sq.trackWork.length == 32, "a shorter take never cuts a pattern down");
+            }
+        }
+
         std::cout << "The Tracks page's working pattern, one per track\n";
         {
             SliceLabProcessor p;
