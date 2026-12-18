@@ -432,6 +432,7 @@ void SliceLabEditor::setTouchLayout (bool on)
     if (std::exchange (touchLayout, on) == on) return;
     pads.setBankBar (on ? &bankBar : nullptr);
     drumView.setBarsPerView (on ? 4 : 8);   // fewer, taller step rows for fingers
+    transport.moveOverdubTo (on ? this : nullptr);   // Overdub joins Rec, Stop and Play in the toolbar
     // larger text too, so it reads on the small screen
     theme::largeText = on;
     theme::refreshLabelFonts (*this);
@@ -469,7 +470,19 @@ void SliceLabEditor::resized()
     toolbarStop.setBounds (historyControls.removeFromRight (tw (62, 78)));
     historyControls.removeFromRight (6);
     toolbarPlay.setBounds (historyControls.removeFromRight (tw (62, 78)));
-    historyControls.removeFromRight (14);
+    historyControls.removeFromRight (touchLayout ? 6 : 14);
+    if (touchLayout)
+    {
+        // the touch layout: Overdub beside Play (on the Drums, Bass and Tracks pages)
+        auto& overdub = transport.overdubButton();
+        if (drumMode() || bassMode() || tracksMode())
+        {
+            overdub.setButtonText ("Overdub");
+            overdub.setBounds (historyControls.removeFromRight (96));
+            historyControls.removeFromRight (14);
+        }
+        else overdub.setBounds ({});
+    }
     toolbarQuantize.setBounds (historyControls.removeFromRight (tw (124, 140)));
     historyControls.removeFromRight (8);
     // on the Edit page the status gives a little room to Library, which sits here so the header has room for Tempo

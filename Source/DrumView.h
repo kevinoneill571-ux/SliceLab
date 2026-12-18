@@ -35,6 +35,11 @@ public:
         it's recording (the editor knows which kind of take is running). */
     std::function<void()> onOverdub;
     bool overdubLit = false;
+    /** The touch layout (SliceBox): the Overdub button sits in `row` (the toolbar, beside Rec, Stop and
+        Play), which places it; nullptr puts it back in this strip. It shows only while this strip does. */
+    void moveOverdubTo (juce::Component* row);
+    juce::Button& overdubButton() noexcept { return overdub; }
+    void visibilityChanged() override { layout(); }
     std::function<void (const juce::String&, bool)> onStatus;
     /** The pattern bar's menu items (also for tests): Quantize the pattern on screen's recorded hits
         for good, Delete it (asking first when the Grid uses it), Duplicate it (Seq page). */

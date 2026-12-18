@@ -2508,7 +2508,28 @@ void testProcessor()
                 for (auto* c : ed->getChildren())
                     if (auto* sw = dynamic_cast<SegmentedControl*> (c); sw != nullptr && sw->onChange && sw->getWidth() >= 500)
                     {
-                        for (int b = 0; b < 9; ++b) { sw->onChange (b); snap ("_touch_page" + juce::String (b)); }
+                        int overdubPages = 0;
+                        for (int b = 0; b < 9; ++b)
+                        {
+                            sw->onChange (b);
+                            snap ("_touch_page" + juce::String (b));
+                            // Overdub sits in the toolbar, just left of Play (Rec, Stop, Play), where it shows at all
+                            juce::Component *overdub = nullptr, *play = nullptr;
+                            for (auto* k : ed->getChildren())
+                                if (auto* tb = dynamic_cast<juce::TextButton*> (k); tb != nullptr && tb->isVisible())
+                                {
+                                    if (tb->getButtonText() == "Overdub") overdub = tb;
+                                    if (tb->getButtonText() == "Play" && tb->getY() < 160) play = tb;
+                                }
+                            if (overdub != nullptr)
+                            {
+                                ++overdubPages;
+                                CHECK (play != nullptr && overdub->getRight() <= play->getX() && play->getX() - overdub->getRight() <= 8
+                                           && overdub->getY() == play->getY() && overdub->getHeight() == play->getHeight(),
+                                       "touch layout: Overdub sits beside the toolbar's Play");
+                            }
+                        }
+                        CHECK (overdubPages >= 2, "touch layout: Overdub is in the toolbar on the Drums and Bass pages");
                        #if SLICELAB_WITH_DIG
                         sw->onChange (1);   // back to Edit
                        #else

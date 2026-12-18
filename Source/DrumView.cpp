@@ -634,6 +634,14 @@ void SeqTransport::setShowPatternPlay (bool show)
     play.setVisible (show);
 }
 
+void SeqTransport::moveOverdubTo (juce::Component* row)
+{
+    if (row == nullptr) row = this;
+    if (overdub.getParentComponent() == row) return;
+    row->addChildComponent (overdub);
+    layout();
+}
+
 void SeqTransport::resized()
 {
     layout();
@@ -651,8 +659,9 @@ void SeqTransport::layout()
         play.setBounds (r.removeFromRight (compact ? 40 : 64).reduced (0, 6));
         r.removeFromRight (4);
     }
-    overdub.setVisible (laidOutBound);
-    if (laidOutBound)
+    const bool overdubHere = overdub.getParentComponent() == this;
+    overdub.setVisible (laidOutBound && (overdubHere || isVisible()));
+    if (laidOutBound && overdubHere)
     {
         overdub.setButtonText (compact ? "Dub" : "Overdub");
         overdub.setBounds (r.removeFromRight (compact ? 40 : 72).reduced (0, 6));
