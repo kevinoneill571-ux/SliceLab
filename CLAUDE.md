@@ -30,8 +30,12 @@
 - The three pages' working patterns share one set of operations (`Work`, `emptyWork`, `loadWorkFrom`,
   `captureWork` in `ProcessorPatterns.cpp`): fix them there once, not per page.
 - Tests are by area: `Tests/TestsEngine`, `TestsProcessor`, `TestsSampling`, `TestsBass`, `TestsDrums`,
-  `TestsStems`, `TestsEditor` (`.cpp`), sharing `Tests/TestCommon.h` (`CHECK`, test-sound helpers);
-  `CoreTests.cpp` runs them in order. Add a test to its area's file.
+  `TestsStems`, `TestsEditor`, `TestsTransport` (`.cpp`), sharing `Tests/TestCommon.h` (`CHECK`,
+  test-sound helpers); `CoreTests.cpp` runs them in order. Add a test to its area's file.
+  The test binary also runs named areas alone (`SliceLabTests transport`), for a quick look.
+- `TestsTransport` characterizes Play, Stop and Rec (Phase 2). A check whose text starts `today:`
+  pins a known defect: flip or remove it in the change that fixes the defect, never before.
+  `SLICELAB_TRANSPORT_SOAK=<seconds>` lengthens its paced recording measurement (default 2 s a run).
 - `SLICELAB_SNAPSHOT=/path/prefix Tools/run-tests.sh` also writes the editor snapshots (PNG) and test
   sounds (WAV) some tests make, for a visual or listening check.
 

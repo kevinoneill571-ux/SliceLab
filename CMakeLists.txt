@@ -208,7 +208,7 @@ if(SLICELAB_BUILD_TESTS)
     juce_add_console_app(SliceLabTests PRODUCT_NAME "SliceLabTests")
     target_sources(SliceLabTests PRIVATE Source/Calibration.cpp Tests/CoreTests.cpp
         Tests/TestsEngine.cpp Tests/TestsProcessor.cpp Tests/TestsSampling.cpp Tests/TestsBass.cpp
-        Tests/TestsDrums.cpp Tests/TestsStems.cpp Tests/TestsEditor.cpp)
+        Tests/TestsDrums.cpp Tests/TestsStems.cpp Tests/TestsEditor.cpp Tests/TestsTransport.cpp)
     target_compile_definitions(SliceLabTests PRIVATE JucePlugin_Name="SliceLab")
     target_link_libraries(SliceLabTests
         PRIVATE SliceLabUI ${SLICELAB_JUCE_MODULES}

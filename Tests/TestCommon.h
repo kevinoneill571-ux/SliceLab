@@ -142,3 +142,4 @@ void testStems();
 void testHybridDrums();
 void testCalibrationKit();
 void testEditorParts();
+void testTransport();
