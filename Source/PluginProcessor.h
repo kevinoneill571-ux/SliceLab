@@ -66,6 +66,11 @@ public:
     void changeProgramName (int, const juce::String&) override {}
 
     void getStateInformation (juce::MemoryBlock& destData) override;
+    /** Takes out of a saved state (as getStateInformation writes it) what only says what was on
+        screen: the page, the selected chop, pad bank, track and pattern, and whether the Grid page
+        was last showing. Two states the same after this hold the same work (a host uses it so that
+        looking around isn't mistaken for work). */
+    static void removeViewState (juce::ValueTree& stateRoot);
     void setStateInformation (const void* data, int sizeInBytes) override;
 
     //==============================================================================

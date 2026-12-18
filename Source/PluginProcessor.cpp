@@ -2010,6 +2010,16 @@ void SliceLabProcessor::getStateInformation (juce::MemoryBlock& destData)
     makeStateTree (false).writeToStream (mos);
 }
 
+void SliceLabProcessor::removeViewState (juce::ValueTree& root)
+{
+    // (keep in step with makeStateTree and Sequencer::toTree)
+    for (const auto* name : { "viewMode", "selected", "padBank", "currentTrack", "selectedTrackPad" })
+        root.removeProperty (name, nullptr);
+    auto sequencerTree = root.getChildWithName ("SEQUENCER");
+    sequencerTree.removeProperty ("current", nullptr);
+    sequencerTree.getChildWithName ("SONG").removeProperty ("songMode", nullptr);
+}
+
 juce::ValueTree SliceLabProcessor::makeStateTree (bool history)
 {
     juce::ValueTree root ("SLICELAB");
