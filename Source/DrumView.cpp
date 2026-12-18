@@ -1776,6 +1776,8 @@ void DrumView::movePadBar (int delta) { setPadBar (padBar + delta); }
 void DrumView::stepPad (int pad)
 {
     if (pad < 0 || pad >= 16) return;
+    // a bank change not seen by tick() yet: bank A-H is bar 1-8, as there
+    if (const int bank = proc.padBank.load(); bank != lastBank && lastBank >= 0) { lastBank = bank; setPadBar (bank); }
     const int step = padBar * 16 + pad;   // any of the 256 steps (16 bars)
     const SliceLabProcessor::HistoryEdit history (proc);
     if (padBar / barsPerView != stepView) showStepView (padBar / barsPerView);   // the pad bar on show
@@ -2157,6 +2159,8 @@ void SequencerView::movePadBar (int delta)
 void SequencerView::stepPad (int pad)
 {
     if (pad < 0 || pad >= 16) return;
+    // a bank change not seen by tick() yet: bank A-H is bar 1-8, as there
+    if (const int bank = proc.padBank.load(); bank != lastBank && lastBank >= 0) { lastBank = bank; movePadBar (bank - padBar); }
     const int bank = padBar;   // any of the 256 steps (16 bars)
     const int step = bank * 16 + pad;
     const auto& pat = proc.getSequencer().pattern();
