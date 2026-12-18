@@ -10,6 +10,7 @@
 #include "DrumSynth.h"
 #include "Sequencer.h"
 #include <array>
+#include <mutex>
 #include <atomic>
 #include <deque>
 #include <functional>
@@ -97,17 +98,19 @@ public:
     void setSliceParams (int index, const std::function<void (slicelab::Slice&)>& fn);
 
     // A transaction may contain several edits. Nested operations belong to the outer action.
-    void beginHistoryEdit();
+    // A drag owns only the parameter it names. Scoped commands may change a whole preset.
+    void beginHistoryEdit (std::optional<juce::String> parameter = juce::String{});
     void endHistoryEdit();
     void finishHistoryEdit();
     struct HistoryEdit
     {
-        explicit HistoryEdit (SliceLabProcessor& p) : processor (p) { processor.beginHistoryEdit(); }
+        explicit HistoryEdit (SliceLabProcessor& p) : processor (p), lock (p.recordingQueues) { processor.beginHistoryEdit (std::nullopt); }
         ~HistoryEdit() { processor.endHistoryEdit(); }
         HistoryEdit (const HistoryEdit&) = delete;
         HistoryEdit& operator= (const HistoryEdit&) = delete;
     private:
         SliceLabProcessor& processor;
+        const std::lock_guard<std::recursive_mutex> lock;
     };
 
     /** Updates a live drag inside its history transaction. */
@@ -130,6 +133,28 @@ public:
         written), drum hits being recorded (one undo step) and an erase pass. Not the audio input's
         take, which needs Keep or Discard. A host calls it before it saves or swaps the set. */
     void finishRecording();
+
+    /** Recorded input (pattern hits, Drums overdub hits, Erase) waits in queues the audio thread
+        fills. The processor services them itself, on the message thread, every 20 ms (its own
+        timer, with or without an editor), and before anything that reads or changes recorded work.
+        Every reader of those queues holds one lock the audio thread never takes, so there is one
+        consumer at a time. Message thread: takes in everything waiting (applied to the patterns
+        and their undo steps), and gives back an empty Overdub's room (see startRecordingTake).
+
+        A save samples all three queue lengths at one audio block boundary. The message thread
+        drains that prefix. Other threads apply a copy to a private sequencer. Both write ordinary
+        patterns, including the bound slots, without requiring an editor or replay on load. */
+    void serviceRecording();
+    /** Non-audio preference edits which must not overlap a project snapshot. */
+    [[nodiscard]] std::unique_lock<std::recursive_mutex> lockSettings() { return std::unique_lock (recordingQueues); }
+    /** A host about to note a save point (SliceBox's Save): an edit still being dragged closes its
+        undo step here and carries on, so the edit mark says exactly what the save holds. (Not done
+        in getStateInformation itself: a host that asks for the state often would cut a drag into
+        many steps.) Message thread. */
+    void closeOpenEdit();
+    /** Recorded events the audio thread had to drop because a queue was full (the message thread
+        didn't take them in for a long while). Counts up from 0. */
+    uint32_t getDroppedRecordedInput() const noexcept { return droppedRecordedInput.load (std::memory_order_relaxed); }
 
     void chop (const slicelab::ChopSettings& settings);
 
@@ -433,6 +458,17 @@ public:
     /** Starts recording straight away (armed or not). */
     void startRecording();
     void stopRecording();
+    /** Message thread: an armed take that hasn't started is disarmed, synchronised with the audio
+        thread (which starts a take under the same lock). True if it was disarmed, or nothing was
+        armed; false if the input crossed the threshold first (the take is recording: keep or
+        discard it). */
+    bool disarmIfNotStarted();
+    /** Message thread: a take still recording ends now, synchronised with the audio thread (no
+        waiting for the next audio block, so it works with the audio device stopped). Afterwards
+        the take is waiting for Keep or Discard (or there was none). */
+    void endTakeNow();
+    /** Changes each time the audio input is armed: which take a question about it was about. */
+    uint32_t getTakeSerial() const noexcept { return takeSerial.load(); }
     void addRecordingMark() noexcept { if (recState.load() == (int) RecState::recording) ++markRequests; }
     void discardRecording();
     /** Keeps the take as a new program (with its slice marks). Returns the program index or -1. */
@@ -528,8 +564,9 @@ public:
     void recordNewDrumPattern();
     void stopDrumRecording();
     bool isDrumRecording() const noexcept { return sequencer.isDrumOverdub(); }
-    /** Message thread: writes the hits recorded so far into the working pattern (the editor calls it). */
-    void drainDrumRecording();
+    /** Message thread: writes the hits recorded so far into the working pattern (serviceRecording
+        does this every 20 ms). */
+    void drainDrumRecording() { drainDrumRecording (-1); }
     uint32_t getDrumHitCount (int voice) const noexcept { return drums.getHitCount (voice); }
     bool isDrumAlt (int voice) const noexcept { return drums.isAlt (voice); }
     /** The drum voice's name for the machine (Analog / Hybrid) and switch in use. */
@@ -556,7 +593,7 @@ public:
     void setToolbarPlayback (int target, bool play);
     int getSequencerVersion() const noexcept { return seqVersion.load(); }
     /** Writes what Rec caught into the pattern (the processor's timer does this every 20 ms). */
-    void drainRecordedHits();
+    void drainRecordedHits() { drainRecordedHits (-1); }
 
     /** Erase (as on an MPC): while it is held and the sequencer plays a pattern, each pad or key you
         hold clears its own steps from that pattern as the playhead passes them (a pad clicked on
@@ -565,7 +602,7 @@ public:
     void setErase (bool held);
     bool isErasing() const noexcept { return eraseHeld.load (std::memory_order_relaxed); }
     /** Clears what Erase asked for (the timer does this too). */
-    void drainErased();
+    void drainErased() { drainErased (-1); }
     /** Track index for a uid, -1 = gone. */
     int trackIndexForUid (int uid) const noexcept;
 
@@ -777,6 +814,7 @@ private:
         first makes what a Drums or Erase pass has recorded so far a step of its own, and the passes
         (and a take waiting for its first hit) then start again from after the edit. */
     void pushUndo (HistoryEntry);
+    bool canApplyCapture (const HistoryEntry&) const;
     /** After Undo or Redo: recording passes still going on start again from where the set is now. */
     void restartRecordingSteps();
     uint64_t editMark = 1, lastEditMark = 1;
@@ -784,6 +822,8 @@ private:
     int takeHistoryId = 0;
     mutable juce::var capturedTakeAudio;
     int historyDepth = 0;
+    std::optional<juce::String> gestureParameter;
+    void excludeAutomation (const juce::ValueTree& after);
     bool restoringHistory = false;
     juce::ValueTree makeStateTree (bool history);
     void restoreStateTree (const juce::ValueTree&, bool history);
@@ -821,8 +861,60 @@ private:
     std::atomic<uint32_t> drumUiHits { 0 };
     std::atomic<uint32_t> drumStepPads { 0 };
     std::atomic<uint32_t> seqStepPads { 0 };
-    struct OverdubHit { int voice = 0, step = 0; bool accent = false; };
+    struct OverdubHit { int voice = 0, step = 0; bool accent = false; int machine = 0; };
     juce::AbstractFifo overdubFifo { 256 };
+    /** Serializes project mutations, queue consumers and snapshot construction. If both
+        locks are needed, take this before dataLock. Never acquired by processBlock. */
+    std::recursive_mutex recordingQueues;
+    std::mutex loadLock;
+    juce::ValueTree loadingState;
+    std::atomic<uint32_t> droppedRecordedInput { 0 };
+    std::atomic<uint32_t> takeSerial { 0 };
+    void drainRecordedHits (int limit);
+    void drainErased (int limit);
+    void drainDrumRecording (int limit);
+    struct RecordingBatch
+    {
+        std::vector<seq::RecordedHit> hits;
+        std::vector<seq::EraseRequest> erases;
+        std::vector<OverdubHit> drums;
+        seq::Sequencer::HeldNote held;
+        double endBeat = 0;
+    };
+    // Projects the queue prefix onto a private sequencer. Also reads the short-lived 1.1M format.
+    void projectRecording (juce::ValueTree&, const RecordingBatch&);
+    void applyPendingRecording (juce::ValueTree&);
+    static void mirrorRecordedWork (seq::Sequencer&, int index);
+    static void applyHits (seq::Sequencer&, const std::vector<seq::RecordedHit>&);
+    static bool applyErases (seq::Sequencer&, const std::vector<seq::EraseRequest>&);
+    static bool applyOverdubHits (seq::Sequencer&, const std::vector<OverdubHit>&);
+    /** An edit being dragged (beginHistoryEdit .. endHistoryEdit) when recorded input lands: the
+        notes are moved under the drag (its "before" takes them in), so the drag's undo step holds
+        only the drag and Undo never takes a recorded note back with it. A drag that changed the
+        patterns itself is closed as its own step first. */
+    void splitOpenHistoryEdit();
+    void rebaseOpenHistoryEdit();
+    /** A recorded step's "before": `after` with `start`'s patterns. Recording changes only the
+        patterns, so Undo of recorded notes leaves everything else as it is now (a knob turned, or
+        automated, while they were recorded). */
+    static juce::ValueTree recordedBefore (const juce::ValueTree& start, const juce::ValueTree& after);
+    /** A take or Drums overdub whose length grew to the Rec menu's take length at its start: the
+        pattern as it was, and the edit marks before and after, so a pass that records nothing gives
+        the pattern back as it was (and isn't a change). */
+    struct WorkFit
+    {
+        bool active = false;
+        int workIndex = -1;          // drumWorkIndex(), bassWorkIndex() or trackWorkIndex()
+        int trackUid = 0;            // Tracks: whose working pattern
+        seq::Pattern original;
+        uint64_t markBefore = 0, mark = 0;
+    } workFit;
+    /** Grows the working pattern at `workIndex` for a take (fitWorkToTake), noting a WorkFit. */
+    void fitWorkForTake (int workIndex);
+    /** The take or overdub ended: a WorkFit nothing was recorded into goes back as it was. */
+    void settleWorkFit();
+    void stopPatternInput();
+
     std::array<OverdubHit, 256> overdubHits;
     juce::ValueTree overdubHistoryStart;
     /** A recording pass that changed the set before its undo step: the edit mark it started at
@@ -883,6 +975,11 @@ private:
     void releaseErasePad (int channel, int note);
     bool queueErase (ErasePad&);
     void endEraseHistory();
+    // Audio thread only. A missed block can still carry the only release for a live note.
+    std::array<std::array<bool, 128>, 16> deferredOffs {};
+    bool hasDeferredOffs = false, deferredPanic = false;
+    std::atomic<unsigned> inputGeneration { 0 };
+    unsigned deferredGeneration = 0;
     int midiOffset = 0;                                    // sample of the MIDI event being handled
     std::atomic<float>* clickLevelParam = nullptr;         // the click's level in dB (0 dB: as it always was)
     int clickLeft = 0;                                     // Rec's metronome click (audio thread)

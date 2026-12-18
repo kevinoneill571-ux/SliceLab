@@ -46,7 +46,7 @@ void SliceLabProcessor::recordHit (seq::LaneKind kind, int index, int uid, int n
         note = bassRecordedAs[(size_t) note];
     }
     const juce::AbstractFifo::ScopedWrite w (recFifo, 1);
-    if (w.blockSize1 < 1) return;
+    if (w.blockSize1 < 1) { droppedRecordedInput.fetch_add (1, std::memory_order_relaxed); return; }
     auto& h = recHits[(size_t) w.startIndex1];
     h.kind = kind;
     h.index = index;
@@ -75,6 +75,7 @@ int SliceLabProcessor::deleteLastTake()
 
 int SliceLabProcessor::startRecordingTake (juce::String& error, std::optional<seq::RecordingSource> source)
 {
+    const std::lock_guard<std::recursive_mutex> stateLock (recordingQueues);
     if (! source) { error = "Pick a track to record."; return -1; }   // chops are recorded on a track of their own
     if (source->kind == seq::LaneKind::trackPad && trackIndexForUid (source->trackUid) < 0)
     {
@@ -82,28 +83,27 @@ int SliceLabProcessor::startRecordingTake (juce::String& error, std::optional<se
         return -1;
     }
     drainRecordedHits();
+    settleWorkFit();
     auto before = makeStateTree (true);
     int target = -1;
-    editSequencer ([&] (seq::Sequencer& s)
+    if (source->kind == seq::LaneKind::trackPad && sequencer.trackWorkMode.load() && source->trackUid == sequencer.trackWorkUid.load())
     {
-        if (source->kind == seq::LaneKind::trackPad && s.trackWorkMode.load() && source->trackUid == s.trackWorkUid.load())
-        {
-            // the Tracks page: the track's pads overdub its working pattern as it loops, keeping what's
-            // there, until Rec again (as on the Drums page; Shift+Rec saves it as a new pattern)
-            target = s.trackWorkIndex();
-            fitWorkToTake (s, s.trackWork);
-            s.startTake (target, source);
-            return;
-        }
-        if (source->kind == seq::LaneKind::bass && s.bassWorkMode.load())
-        {
-            // the Bass page: what you play overdubs its working pattern as it loops, keeping what's
-            // there, until Rec again (as on the Drums page; Shift+Rec saves it as a new pattern)
-            target = s.bassWorkIndex();
-            fitWorkToTake (s, s.bassWork);
-            s.startTake (target, source);
-            return;
-        }
+        // the Tracks page: the track's pads overdub its working pattern as it loops, keeping what's
+        // there, until Rec again (as on the Drums page; Shift+Rec saves it as a new pattern)
+        target = sequencer.trackWorkIndex();
+        fitWorkForTake (target);
+        editSequencer ([&] (seq::Sequencer& s) { s.startTake (target, source); }, false);
+    }
+    else if (source->kind == seq::LaneKind::bass && sequencer.bassWorkMode.load())
+    {
+        // the Bass page: what you play overdubs its working pattern as it loops, keeping what's
+        // there, until Rec again (as on the Drums page; Shift+Rec saves it as a new pattern)
+        target = sequencer.bassWorkIndex();
+        fitWorkForTake (target);
+        editSequencer ([&] (seq::Sequencer& s) { s.startTake (target, source); }, false);
+    }
+    else editSequencer ([&] (seq::Sequencer& s)
+    {
         // the pattern on screen if it's empty, else the first empty one: each take gets its own pattern
         target = s.emptyPatternSlot (s.current.load());
         if (target < 0) return;
@@ -126,6 +126,7 @@ int SliceLabProcessor::startRecordingTake (juce::String& error, std::optional<se
 
 void SliceLabProcessor::startDrumRecording()
 {
+    const std::lock_guard<std::recursive_mutex> stateLock (recordingQueues);
     if (viewMode.load() != kDrumPage || sequencer.isDrumOverdub()) return;
     drainDrumRecording();
     overdubHistoryStart = makeStateTree (true);
@@ -136,44 +137,232 @@ void SliceLabProcessor::startDrumRecording()
 void SliceLabProcessor::fitDrumWorkToTake()
 {
     // as Rec on Tracks and Bass: an empty pattern takes the Rec menu's take length, a shorter one grows to it
+    fitWorkForTake (sequencer.drumWorkIndex());
+}
+
+void SliceLabProcessor::fitWorkForTake (int workIndex)
+{
+    const std::lock_guard<std::recursive_mutex> stateLock (recordingQueues);
+    settleWorkFit();
+    workFit = {};
+    WorkFit fit;
+    bool grew = false;
     {
         const juce::SpinLock::ScopedLockType lock (dataLock);
-        fitWorkToTake (sequencer, sequencer.drumWork);
+        if (workIndex == sequencer.drumWorkIndex()) syncDrumWorkLocked();
+        else syncTrackWorkLocked();
+        auto& work = workIndex == sequencer.drumWorkIndex() ? sequencer.drumWork
+                   : workIndex == sequencer.bassWorkIndex() ? sequencer.bassWork : sequencer.trackWork;
+        fit.original = work;
+        fitWorkToTake (sequencer, work);
+        grew = work.length != fit.original.length;
         mirrorWorkLocked();
     }
     ++seqVersion;
+    if (! grew) return;
+    // The pattern changed before anything was played into it: a change (a save now holds the longer
+    // pattern), and one that is given back if the pass ends with nothing recorded (settleWorkFit).
+    fit.active = true;
+    fit.workIndex = workIndex;
+    fit.trackUid = sequencer.trackWorkUid.load();
+    fit.markBefore = editMark;
+    editMark = fit.mark = ++lastEditMark;
+    workFit = std::move (fit);
+}
+
+void SliceLabProcessor::settleWorkFit()
+{
+    if (! workFit.active) return;
+    const bool drumsPass = workFit.workIndex == sequencer.drumWorkIndex();
+    if (drumsPass ? sequencer.isDrumOverdub() : sequencer.getTakeState() != seq::TakeState::idle) return;   // still going
+    auto fit = std::move (workFit);
+    workFit = {};
+    // anything recorded or edited since: the longer pattern stays (it is part of that change)
+    if (editMark != fit.mark) return;
+    bool restored = false;
+    editSequencer ([&] (seq::Sequencer& s)
+    {
+        auto& work = drumsPass ? s.drumWork : fit.workIndex == s.bassWorkIndex() ? s.bassWork : s.trackWork;
+        if (fit.workIndex == s.trackWorkIndex() && s.trackWorkUid.load() != fit.trackUid) return;   // another track's now
+        if (drumsPass && work.drumMachine != fit.original.drumMachine) return;                      // the other machine's
+        if (work.length == fit.original.length) return;
+        work = fit.original;
+        restored = true;
+    }, false);
+    if (restored) editMark = fit.markBefore;   // as it was: nothing was recorded, so nothing changed
 }
 
 void SliceLabProcessor::recordNewDrumPattern()
 {
+    const std::lock_guard<std::recursive_mutex> stateLock (recordingQueues);
     if (viewMode.load() != kDrumPage || sequencer.isDrumOverdub()) return;
     drainDrumRecording();
     auto before = makeStateTree (true);   // Undo goes back to the pattern you were on
-    if (! seq::partsOf (sequencer.drumWork).empty()) startNewWorkPattern (false);
+    const bool newPattern = ! seq::partsOf (sequencer.drumWork).empty();
+    if (newPattern) startNewWorkPattern (false);
     fitDrumWorkToTake();
+    if (newPattern) workFit = {};   // a new pattern was made for the take: it stays (Phase 2 decides Rec's lifecycle)
     sequencer.startDrumOverdub();
     overdubHistoryStart = std::move (before);
 }
 
 void SliceLabProcessor::stopDrumRecording()
 {
-    sequencer.stopDrumOverdub();
+    const std::lock_guard<std::recursive_mutex> queues (recordingQueues);
+    {
+        const juce::SpinLock::ScopedLockType lock (dataLock);
+        sequencer.stopDrumOverdub();
+    }
     drainDrumRecording();
+}
+
+void SliceLabProcessor::stopPatternInput()
+{
+    // Wait on the consumer side for processBlock to publish its last admitted writes.
+    // Once stopped, subsequent callbacks cannot append while the queues are drained.
+    const juce::SpinLock::ScopedLockType lock (dataLock);
+    sequencer.stopTake();
+    sequencer.stopDrumOverdub();
+    eraseHeld = false;
+    numErasePads = 0;
 }
 
 void SliceLabProcessor::finishRecording()
 {
+    const std::lock_guard<std::recursive_mutex> queues (recordingQueues);
+    stopPatternInput();
     drainRecordedHits();
-    if (sequencer.getTakeState() != seq::TakeState::idle) sequencer.stopTake();
-    drainRecordedHits();
-    if (sequencer.isDrumOverdub()) stopDrumRecording();
-    else drainDrumRecording();
-    setErase (false);
+    drainErased();
+    endEraseHistory();
+    drainDrumRecording();
+    settleWorkFit();
 }
 
-void SliceLabProcessor::drainDrumRecording()
+void SliceLabProcessor::serviceRecording()
 {
-    if (const int n = overdubFifo.getNumReady(); n > 0)
+    // the timer: skipped while a save on another thread is reading the queues (next time)
+    std::unique_lock<std::recursive_mutex> queues (recordingQueues, std::try_to_lock);
+    if (! queues.owns_lock()) return;
+    drainRecordedHits();
+    drainErased();
+    drainDrumRecording();
+    settleWorkFit();
+}
+
+// A take can end, a track selection can change or a machine can switch before a drain.
+// Apply to the producer's work, mirror it once per group, then restore the foreground.
+void SliceLabProcessor::applyHits (seq::Sequencer& s, const std::vector<seq::RecordedHit>& got)
+{
+    const int shown = s.trackWorkUid.load();
+    bool track = false, bassChanged = false;
+    for (const auto& h : got)
+    {
+        if (s.patternAt (h.pattern) == nullptr || h.pattern == s.drumWorkIndex()) continue;
+        if (h.kind == seq::LaneKind::trackPad && h.trackUid <= 0) continue;
+        if (h.pattern == s.trackWorkIndex())
+        {
+            if (h.kind != seq::LaneKind::trackPad) continue;
+            if (h.trackUid != s.trackWorkUid.load())
+            {
+                if (track) mirrorRecordedWork (s, h.pattern);
+                s.selectTrackWork (h.trackUid);
+            }
+            track = true;
+        }
+        if (h.pattern == s.bassWorkIndex())
+        {
+            if (h.kind != seq::LaneKind::bass) continue;
+            bassChanged = true;
+        }
+        s.applyRecordedHit (h);
+    }
+    if (track) mirrorRecordedWork (s, s.trackWorkIndex());
+    if (bassChanged) mirrorRecordedWork (s, s.bassWorkIndex());
+    s.selectTrackWork (shown);
+}
+
+bool SliceLabProcessor::applyErases (seq::Sequencer& s, const std::vector<seq::EraseRequest>& got)
+{
+    const int shown = s.trackWorkUid.load(), machine = s.drumWorkMachine.load();
+    bool changed = false, track = false, drumsChanged = false, bassChanged = false;
+    for (const auto& e : got)
+    {
+        if (e.pattern == s.trackWorkIndex())
+        {
+            if (e.kind != seq::LaneKind::trackPad || e.trackUid <= 0) continue;
+            if (e.trackUid != s.trackWorkUid.load())
+            {
+                if (track) mirrorRecordedWork (s, e.pattern);
+                track = false;
+                s.selectTrackWork (e.trackUid);
+            }
+        }
+        if (e.pattern == s.drumWorkIndex() && e.machine != s.drumWorkMachine.load())
+        {
+            if (drumsChanged) mirrorRecordedWork (s, e.pattern);
+            drumsChanged = false;
+            s.selectDrumWork (e.machine);
+        }
+        if (! s.eraseStep (e)) continue;
+        changed = true;
+        track |= e.pattern == s.trackWorkIndex();
+        drumsChanged |= e.pattern == s.drumWorkIndex();
+        bassChanged |= e.pattern == s.bassWorkIndex();
+    }
+    if (track) mirrorRecordedWork (s, s.trackWorkIndex());
+    if (drumsChanged) mirrorRecordedWork (s, s.drumWorkIndex());
+    if (bassChanged) mirrorRecordedWork (s, s.bassWorkIndex());
+    s.selectTrackWork (shown);
+    s.selectDrumWork (machine);
+    return changed;
+}
+
+bool SliceLabProcessor::applyOverdubHits (seq::Sequencer& s, const std::vector<OverdubHit>& got)
+{
+    const int shown = s.drumWorkMachine.load();
+    auto& pat = s.drumWork;
+    bool changed = false;
+    auto laneFor = [&pat] (seq::LaneKind kind, int index) -> seq::Lane*
+    {
+        for (auto& l : pat.lanes)
+            if (l.kind == kind && (kind == seq::LaneKind::accent || l.index == index)) return &l;
+        if (pat.lanes.size() >= (size_t) seq::kMaxLanes) return nullptr;
+        seq::Lane l;
+        l.kind = kind;
+        l.index = kind == seq::LaneKind::accent ? 0 : index;
+        if (kind == seq::LaneKind::accent) { pat.lanes.insert (pat.lanes.begin(), l); return &pat.lanes.front(); }
+        pat.lanes.push_back (l);
+        return &pat.lanes.back();
+    };
+    auto set = [&changed] (seq::Lane* lane, int step)
+    {
+        if (lane == nullptr || lane->steps[(size_t) step].on) return;
+        lane->steps[(size_t) step].on = true;
+        changed = true;
+    };
+    bool any = false;
+    for (const auto& h : got)
+    {
+        if (h.step < 0 || h.step >= seq::kMaxSteps) continue;
+        if (h.machine != s.drumWorkMachine.load())
+        {
+            if (changed) mirrorRecordedWork (s, s.drumWorkIndex());
+            any |= changed;
+            changed = false;
+            s.selectDrumWork (h.machine);
+        }
+        set (laneFor (seq::LaneKind::drum, h.voice), h.step);
+        if (h.accent) set (laneFor (seq::LaneKind::accent, 0), h.step);
+    }
+    if (changed) mirrorRecordedWork (s, s.drumWorkIndex());
+    s.selectDrumWork (shown);
+    return any || changed;
+}
+
+void SliceLabProcessor::drainDrumRecording (int limit)
+{
+    const std::lock_guard<std::recursive_mutex> queues (recordingQueues);
+    if (const int n = limit < 0 ? overdubFifo.getNumReady() : limit; n > 0)
     {
         std::vector<OverdubHit> got;
         {
@@ -181,39 +370,27 @@ void SliceLabProcessor::drainDrumRecording()
             for (int i = 0; i < r.blockSize1; ++i) got.push_back (overdubHits[(size_t) (r.startIndex1 + i)]);
             for (int i = 0; i < r.blockSize2; ++i) got.push_back (overdubHits[(size_t) (r.startIndex2 + i)]);
         }
+        splitOpenHistoryEdit();   // an edit being dragged: what it changed so far is its own step
         bool changed = false;
-        editSequencer ([&got, &changed] (seq::Sequencer& s)
-        {
-            auto& pat = s.drumWork;
-            auto laneFor = [&pat] (seq::LaneKind kind, int index) -> seq::Lane*
-            {
-                for (auto& l : pat.lanes)
-                    if (l.kind == kind && (kind == seq::LaneKind::accent || l.index == index)) return &l;
-                if (pat.lanes.size() >= (size_t) seq::kMaxLanes) return nullptr;
-                seq::Lane l;
-                l.kind = kind;
-                l.index = kind == seq::LaneKind::accent ? 0 : index;
-                if (kind == seq::LaneKind::accent) { pat.lanes.insert (pat.lanes.begin(), l); return &pat.lanes.front(); }
-                pat.lanes.push_back (l);
-                return &pat.lanes.back();
-            };
-            auto set = [&changed] (seq::Lane* lane, int step)
-            {
-                if (lane == nullptr || lane->steps[(size_t) step].on) return;
-                lane->steps[(size_t) step].on = true;
-                changed = true;
-            };
-            for (const auto& h : got)
-            {
-                if (h.step < 0 || h.step >= seq::kMaxSteps) continue;
-                set (laneFor (seq::LaneKind::drum, h.voice), h.step);
-                if (h.accent) set (laneFor (seq::LaneKind::accent, 0), h.step);
-            }
-        }, false);
+        editSequencer ([&got, &changed] (seq::Sequencer& s) { changed = applyOverdubHits (s, got); }, false);
         // the set has changed now, not when the pass ends (unsaved work, a recovery copy)
-        if (changed) markPassChanged (overdubStartMark);
+        if (changed)
+        {
+            // the pass's undo step goes back to before its pattern grew for it
+            if (workFit.active && workFit.workIndex == sequencer.drumWorkIndex())
+            {
+                if (overdubStartMark == 0) overdubStartMark = workFit.markBefore;
+                workFit = {};
+            }
+            markPassChanged (overdubStartMark);
+        }
+        rebaseOpenHistoryEdit();
     }
-    if (! sequencer.isDrumOverdub()) endDrumRecordingHistory();   // the pass ended (Rec, Stop or another page)
+    if (! sequencer.isDrumOverdub())   // the pass ended (Rec, Stop or another page)
+    {
+        settleWorkFit();
+        endDrumRecordingHistory();
+    }
 }
 
 void SliceLabProcessor::endDrumRecordingHistory()
@@ -225,7 +402,7 @@ void SliceLabProcessor::endDrumRecordingHistory()
         // a pass whose hits moved the mark keeps it: the set is as it was at its last hit (a save
         // since then still holds all of it)
         const auto mark = overdubStartMark != 0 ? editMark : 0;
-        pushUndo ({ std::move (overdubHistoryStart), std::move (after), -1, overdubStartMark, mark });
+        pushUndo ({ recordedBefore (overdubHistoryStart, after), std::move (after), -1, overdubStartMark, mark });
         trimHistory();
     }
     overdubHistoryStart = juce::ValueTree{};
@@ -416,6 +593,7 @@ void SliceLabProcessor::clearDrumWork()
 
 void SliceLabProcessor::setDrumWorkMode (bool on)
 {
+    const std::lock_guard<std::recursive_mutex> stateLock (recordingQueues);
     if (sequencer.drumWorkMode.load() == on) return;
     const juce::SpinLock::ScopedLockType lock (dataLock);
     // the working pattern only plays on the Drums page: leaving it (or coming to it) stops pattern playback
@@ -450,6 +628,7 @@ int SliceLabProcessor::captureBassPattern (juce::String& error)
 
 bool SliceLabProcessor::loadBassWork (int index)
 {
+    const std::lock_guard<std::recursive_mutex> stateLock (recordingQueues);
     if (index < 0 || index >= sequencer.patternCount()) return false;
     std::optional<BassSynth::Sound> sound;
     editSequencer ([index, &sound] (seq::Sequencer& s)
@@ -473,6 +652,7 @@ void SliceLabProcessor::clearBassWork()
 
 void SliceLabProcessor::setBassWorkMode (bool on)
 {
+    const std::lock_guard<std::recursive_mutex> stateLock (recordingQueues);
     if (sequencer.bassWorkMode.load() == on) return;
     if (! on) drainRecordedHits();   // the last notes recorded go into its pattern slot before the page closes
     const juce::SpinLock::ScopedLockType lock (dataLock);
@@ -496,12 +676,19 @@ bool SliceLabProcessor::syncTrackWorkLocked()
     return true;
 }
 
+void SliceLabProcessor::mirrorRecordedWork (seq::Sequencer& s, int index)
+{
+    if (index == s.drumWorkIndex()) mirrorWork (s, s.drumWork, s.drumWorkFrom, drumsUid (s.drumWorkMachine.load()));
+    if (index == s.trackWorkIndex() && s.trackWorkUid.load() > 0) mirrorWork (s, s.trackWork, s.trackWorkFrom, s.trackWorkUid.load());
+    if (index == s.bassWorkIndex()) mirrorWork (s, s.bassWork, s.bassWorkFrom, 0);
+}
+
 void SliceLabProcessor::mirrorWorkLocked()
 {
     auto& s = sequencer;
-    if (s.drumWorkMode.load()) mirrorWork (s, s.drumWork, s.drumWorkFrom, drumsUid (s.drumWorkMachine.load()));
-    if (s.trackWorkMode.load() && s.trackWorkUid.load() > 0) mirrorWork (s, s.trackWork, s.trackWorkFrom, s.trackWorkUid.load());
-    if (s.bassWorkMode.load()) mirrorWork (s, s.bassWork, s.bassWorkFrom, 0);
+    if (s.drumWorkMode.load()) mirrorRecordedWork (s, s.drumWorkIndex());
+    if (s.trackWorkMode.load()) mirrorRecordedWork (s, s.trackWorkIndex());
+    if (s.bassWorkMode.load()) mirrorRecordedWork (s, s.bassWorkIndex());
 }
 
 void SliceLabProcessor::reloadTrackWorkLocked()
@@ -524,6 +711,7 @@ void SliceLabProcessor::reloadBassWorkLocked()
 
 int SliceLabProcessor::recordNewPattern (juce::String& error, seq::RecordingSource source)
 {
+    const std::lock_guard<std::recursive_mutex> stateLock (recordingQueues);
     if (source.kind == seq::LaneKind::trackPad && trackIndexForUid (source.trackUid) < 0)
     {
         error = "Select a track before recording a pattern.";
@@ -532,10 +720,12 @@ int SliceLabProcessor::recordNewPattern (juce::String& error, seq::RecordingSour
     drainRecordedHits();
     syncTrackWork();
     auto before = makeStateTree (true);   // Undo goes back to the pattern you were on
-    if (const auto* work = sequencer.workPattern(); work != nullptr && ! seq::partsOf (*work).empty())
-        startNewWorkPattern (false);
+    const auto* work = sequencer.workPattern();
+    const bool newPattern = work != nullptr && ! seq::partsOf (*work).empty();
+    if (newPattern) startNewWorkPattern (false);
     const int target = startRecordingTake (error, source);
     if (target >= 0) takeHistoryStart = std::move (before);
+    if (newPattern) workFit = {};   // a new pattern was made for the take: it stays (Phase 2 decides Rec's lifecycle)
     return target;
 }
 
@@ -594,6 +784,7 @@ bool SliceLabProcessor::deletePagePattern()
 
 void SliceLabProcessor::syncTrackWork()
 {
+    const std::lock_guard<std::recursive_mutex> stateLock (recordingQueues);
     const int index = currentTrack.load();
     const int uid = index >= 0 && index < (int) tracks.size() ? tracks[(size_t) index]->uid : 0;
     if (uid == sequencer.trackWorkUid.load()) return;
@@ -636,6 +827,7 @@ void SliceLabProcessor::clearTrackWork()
 
 void SliceLabProcessor::setTrackWorkMode (bool on)
 {
+    const std::lock_guard<std::recursive_mutex> stateLock (recordingQueues);
     if (sequencer.trackWorkMode.load() == on) return;
     if (! on) drainRecordedHits();   // the last hits recorded go into its pattern slot before the page closes
     const juce::SpinLock::ScopedLockType lock (dataLock);
@@ -659,6 +851,7 @@ bool SliceLabProcessor::syncDrumWorkLocked()
 
 void SliceLabProcessor::syncDrumWorkMachine()
 {
+    const std::lock_guard<std::recursive_mutex> stateLock (recordingQueues);
     if ((drums.isHybrid() ? 1 : 0) == sequencer.drumWorkMachine.load()) return;
     {
         const juce::SpinLock::ScopedLockType lock (dataLock);
@@ -698,15 +891,16 @@ bool SliceLabProcessor::queueErase (ErasePad& pad)
     const int step = sequencer.getStep();
     if (step < 0 || step == pad.lastStep) return false;   // once a step
     const juce::AbstractFifo::ScopedWrite w (eraseFifo, 1);
-    if (w.blockSize1 < 1) return false;
+    if (w.blockSize1 < 1) { droppedRecordedInput.fetch_add (1, std::memory_order_relaxed); return false; }
     pad.lastStep = step;
     eraseRequests[(size_t) w.startIndex1] = { pad.kind, pad.index, pad.trackUid,
-                                              work ? workIndex : sequencer.current.load(), step };
+                                              work ? workIndex : sequencer.current.load(), step, sequencer.drumWorkMachine.load() };
     return true;
 }
 
 void SliceLabProcessor::setErase (bool held)
 {
+    const std::lock_guard<std::recursive_mutex> stateLock (recordingQueues);
     if (held == eraseHeld.load()) return;
     if (held)
     {
@@ -718,15 +912,20 @@ void SliceLabProcessor::setErase (bool held)
     }
     else
     {
-        eraseHeld.store (false);
+        {
+            const juce::SpinLock::ScopedLockType lock (dataLock);
+            eraseHeld = false;
+            numErasePads = 0;
+        }
         drainErased();
         endEraseHistory();
     }
 }
 
-void SliceLabProcessor::drainErased()
+void SliceLabProcessor::drainErased (int limit)
 {
-    const int n = eraseFifo.getNumReady();
+    const std::lock_guard<std::recursive_mutex> queues (recordingQueues);
+    const int n = limit < 0 ? eraseFifo.getNumReady() : limit;
     if (n <= 0) return;
     std::vector<seq::EraseRequest> got;
     {
@@ -734,8 +933,12 @@ void SliceLabProcessor::drainErased()
         for (int i = 0; i < r.blockSize1; ++i) got.push_back (eraseRequests[(size_t) (r.startIndex1 + i)]);
         for (int i = 0; i < r.blockSize2; ++i) got.push_back (eraseRequests[(size_t) (r.startIndex2 + i)]);
     }
-    editSequencer ([&got] (seq::Sequencer& s) { for (const auto& e : got) s.eraseStep (e); }, false);
-    if (eraseHistoryStart.isValid()) markPassChanged (eraseStartMark);   // changed now (see drainDrumRecording)
+    splitOpenHistoryEdit();
+    std::erase_if (got, [this] (const auto& e) { return e.kind == seq::LaneKind::trackPad && trackIndexForUid (e.trackUid) < 0; });
+    bool changed = false;
+    editSequencer ([&] (seq::Sequencer& s) { changed = applyErases (s, got); }, false);
+    if (changed && eraseHistoryStart.isValid()) markPassChanged (eraseStartMark);   // changed now (see drainDrumRecording)
+    rebaseOpenHistoryEdit();
 }
 
 void SliceLabProcessor::endEraseHistory()
@@ -745,7 +948,7 @@ void SliceLabProcessor::endEraseHistory()
     if (! eraseHistoryStart.getChildWithName ("SEQUENCER").isEquivalentTo (after.getChildWithName ("SEQUENCER")))
     {
         const auto mark = eraseStartMark != 0 ? editMark : 0;   // (as a Drums pass: see endDrumRecordingHistory)
-        pushUndo ({ std::move (eraseHistoryStart), std::move (after), -1, eraseStartMark, mark });
+        pushUndo ({ recordedBefore (eraseHistoryStart, after), std::move (after), -1, eraseStartMark, mark });
         trimHistory();
         ++dataVersion;
     }
@@ -754,9 +957,10 @@ void SliceLabProcessor::endEraseHistory()
     eraseStartMark = 0;
 }
 
-void SliceLabProcessor::drainRecordedHits()
+void SliceLabProcessor::drainRecordedHits (int limit)
 {
-    const int n = recFifo.getNumReady();
+    const std::lock_guard<std::recursive_mutex> queues (recordingQueues);
+    const int n = limit < 0 ? recFifo.getNumReady() : limit;
     if (n <= 0) return;
     std::vector<seq::RecordedHit> got;
     {
@@ -764,6 +968,7 @@ void SliceLabProcessor::drainRecordedHits()
         for (int i = 0; i < r.blockSize1; ++i) got.push_back (recHits[(size_t) (r.startIndex1 + i)]);
         for (int i = 0; i < r.blockSize2; ++i) got.push_back (recHits[(size_t) (r.startIndex2 + i)]);
     }
+    splitOpenHistoryEdit();   // an edit being dragged (the tempo, a knob): what it changed so far is its own step
     // A take's hits go into the newest undo step, so the edit mark (unsaved work, recovery copies)
     // moves with each of them and Undo takes the latest back first. While the take's step is the
     // newest they join it; once another edit (a setting, the root note, Undo) came after it, the
@@ -771,13 +976,21 @@ void SliceLabProcessor::drainRecordedHits()
     const bool joinStep = takeHistoryId > 0 && ! takeHistoryStart.isValid()
                        && ! undoHistory.empty() && undoHistory.back().takeId == takeHistoryId;
     if (! joinStep && ! takeHistoryStart.isValid()) takeHistoryStart = makeStateTree (true);
-    editSequencer ([&got] (seq::Sequencer& s) { for (const auto& h : got) s.applyRecordedHit (h); }, false);
+    std::erase_if (got, [this] (const auto& h) { return h.kind == seq::LaneKind::trackPad && trackIndexForUid (h.trackUid) < 0; });
+    editSequencer ([&got] (seq::Sequencer& s) { applyHits (s, got); }, false);
     if (takeHistoryStart.isValid())
     {
         auto after = makeStateTree (true);
         if (! takeHistoryStart.getChildWithName ("SEQUENCER").isEquivalentTo (after.getChildWithName ("SEQUENCER")))
         {
-            pushUndo ({ std::move (takeHistoryStart), std::move (after), juce::jmax (1, takeHistoryId) });
+            HistoryEntry entry { recordedBefore (takeHistoryStart, after), after, juce::jmax (1, takeHistoryId) };
+            // the take's first step goes back to before its pattern grew for it (that mark had it)
+            if (workFit.active && workFit.workIndex != sequencer.drumWorkIndex())
+            {
+                entry.beforeMark = workFit.markBefore;
+                workFit = {};
+            }
+            pushUndo (std::move (entry));
             takeHistoryStart = juce::ValueTree{};
             trimHistory();
             ++dataVersion;
@@ -794,6 +1007,7 @@ void SliceLabProcessor::drainRecordedHits()
         editMark = step.afterMark = ++lastEditMark;   // the take goes on: changed again
         redoHistory.clear();
     }
+    rebaseOpenHistoryEdit();
 }
 
 int SliceLabProcessor::bassDialShift() const noexcept
@@ -881,17 +1095,24 @@ int SliceLabProcessor::trackIndexForUid (int uid) const noexcept
 
 void SliceLabProcessor::setToolbarPlayback (int target, bool play)
 {
-    const juce::SpinLock::ScopedLockType lock (dataLock);
-    if (play && (target == seq::Sequencer::toolbarGrid ? sequencer.song.empty() : trackIndexForUid (target) < 0))
-        return;
+    const std::lock_guard<std::recursive_mutex> stateLock (recordingQueues);
+    {
+        const juce::SpinLock::ScopedLockType lock (dataLock);
+        if (play && (target == seq::Sequencer::toolbarGrid ? sequencer.song.empty() : trackIndexForUid (target) < 0))
+            return;
 
-    releaseToolbarNotes = true;
-    if (play) sequencer.playFromToolbar (target);
-    else      sequencer.stopFromToolbar (target);
+        releaseToolbarNotes = true;
+        if (play) sequencer.playFromToolbar (target);
+        else      sequencer.stopFromToolbar (target);
+    }
+    // both end a take: one that recorded nothing gives its pattern back as it was
+    drainRecordedHits();
+    settleWorkFit();
 }
 
 void SliceLabProcessor::openPattern (int index, bool recallDrumKit)
 {
+    const std::lock_guard<std::recursive_mutex> stateLock (recordingQueues);
     const HistoryEdit history (*this);
     juce::ignoreUnused (recallDrumKit);   // drum patterns play the knobs as they are
     {
@@ -903,6 +1124,7 @@ void SliceLabProcessor::openPattern (int index, bool recallDrumKit)
 
 void SliceLabProcessor::auditionPattern (int index)
 {
+    const std::lock_guard<std::recursive_mutex> stateLock (recordingQueues);
     const int previous = sequencer.current.load();
     const HistoryEdit history (*this);
     {
@@ -914,6 +1136,7 @@ void SliceLabProcessor::auditionPattern (int index)
 
 void SliceLabProcessor::editSequencer (const std::function<void (seq::Sequencer&)>& fn, bool recordHistory)
 {
+    const std::lock_guard<std::recursive_mutex> stateLock (recordingQueues);
     std::optional<HistoryEdit> history;
     if (recordHistory) history.emplace (*this);
     {

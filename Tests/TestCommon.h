@@ -134,6 +134,7 @@ inline double medianFreq (const juce::AudioBuffer<float>& b, int from, int to)
 // The test groups, run in this order by main() (CoreTests.cpp)
 void testEngine();
 void testProcessor();
+void testRecordingSafety();
 void testSampling();
 void testBass();
 void testDrums();

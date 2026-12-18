@@ -840,6 +840,10 @@ void testProcessor()
                 for (const auto& l : sq.trackWork.lanes)
                     if (l.trackUid == uid) repeated = l.steps[0].on && l.steps[16].on;
                 CHECK (sq.trackWork.length == 32 && repeated, "a shorter pattern grows to the take length, repeating its steps");
+                // (Phase 1.1O) that take recorded nothing: the pattern goes back as it was
+                p.serviceRecording();
+                CHECK (sq.trackWork.length == 16, "a take that recorded nothing gives the pattern back at its own length");
+                p.editSequencer ([] (seq::Sequencer& edited) { edited.trackWork.length = 32; });
                 sq.takeBars = 1;
                 p.startRecordingTake (error, seq::RecordingSource { seq::LaneKind::trackPad, uid });
                 sq.stopTake();
@@ -2953,5 +2957,668 @@ void testProcessor()
             CHECK (p.getEditMark() == saved && p.canUndo(), "Erase: letting go right after a save, with nothing more erased, isn't a change");
             sq.stop();
         }
+    }
+}
+
+//==============================================================================
+// Phase 1.1M-P (the third review): recorded input is serviced by the processor and saved exactly
+// once, drags never take recorded notes with them, an empty Overdub gives its pattern back, and the
+// audio input's take starts and ends in step with the audio thread.
+namespace
+{
+    struct Rig
+    {
+        SliceLabProcessor p;
+        juce::AudioBuffer<float> io { 2, 512 };
+        int mode = 0;   // the page: 1 Tracks, 3 Bass, 4 Drums
+        Rig()
+        {
+            p.setPlayConfigDetails (2, 2, 48000, 512);
+            p.prepareToPlay (48000, 512);
+            p.setOwnTempo (120);
+        }
+        void block (int channel = 0, int key = 0, bool off = false)
+        {
+            juce::MidiBuffer m;
+            for (int i = 0; i < 512; ++i)
+                for (int ch = 0; ch < 2; ++ch) io.setSample (ch, i, 0.0f);
+            if (channel > 0) m.addEvent (off ? juce::MidiMessage::noteOff (channel, key) : juce::MidiMessage::noteOn (channel, key, (juce::uint8) 100), 0);
+            p.processBlock (io, m);
+        }
+        void blocks (int n) { while (n-- > 0) block(); }
+        /** A take or Drums pass on `page`, running past its count-in. */
+        bool begin (int page)
+        {
+            mode = page;
+            p.viewMode = page;
+            juce::String why;
+            if (page == 1)
+            {
+                SampleData d;
+                d.audio.setSize (2, 4096);
+                d.audio.clear();
+                d.audio.setSample (0, 0, .25f);
+                d.sampleRate = 48000;
+                Slice sl;
+                sl.start = 0;
+                sl.end = 4096;
+                d.slices.push_back (sl);
+                p.addProgramFromAudio (d, "test");
+                if (p.sliceToNewTrack (why) < 0) return false;
+                p.currentTrack = 0;
+                p.setTrackWorkMode (true);
+                if (p.recordNewPattern (why, { seq::LaneKind::trackPad, p.getTrack (0).uid }) < 0) return false;
+            }
+            if (page == 3)
+            {
+                p.setBassWorkMode (true);
+                if (p.recordNewPattern (why, { seq::LaneKind::bass, 0 }) < 0) return false;
+            }
+            if (page == 4)
+            {
+                p.setDrumWorkMode (true);
+                p.recordNewDrumPattern();
+            }
+            blocks (210);
+            return true;
+        }
+        /** One note into the take (queued by the audio thread, not taken in yet). */
+        void play (int n = 0)
+        {
+            if (mode == 3) block (16, 43 + n);
+            else block (1, p.getRootNote() + n);
+        }
+        void service() { p.serviceRecording(); }
+        /** What the processor's own 20 ms timer runs (this test binary runs no message loop;
+            SliceBox's tests run the real one, with no editor). */
+        void tick() { p.serviceRecording(); }
+        int hitsOnPage() const
+        {
+            const auto& s = p.getSequencer();
+            const auto& pat = mode == 4 ? s.drumWork : mode == 3 ? s.bassWork : s.trackWork;
+            int n = 0;
+            for (const auto& lane : pat.lanes)
+                if (lane.kind != seq::LaneKind::accent)
+                    for (int i = 0; i < seq::kMaxSteps; ++i) n += lane.steps[(size_t) i].on ? 1 : 0;
+            return n;
+        }
+        juce::MemoryBlock save() { juce::MemoryBlock m; p.getStateInformation (m); return m; }
+        juce::MemoryBlock saveOffThread()
+        {
+            juce::MemoryBlock m;
+            std::thread writer ([&] { p.getStateInformation (m); });
+            writer.join();
+            return m;
+        }
+    };
+
+    int hitsIn (const juce::MemoryBlock& state, int page)
+    {
+        SliceLabProcessor q;
+        q.setStateInformation (state.getData(), (int) state.getSize());
+        const auto& s = q.getSequencer();
+        const auto& pat = page == 4 ? s.drumWork : page == 3 ? s.bassWork : s.trackWork;
+        int n = 0;
+        for (const auto& lane : pat.lanes)
+            if (lane.kind != seq::LaneKind::accent)
+                for (int i = 0; i < seq::kMaxSteps; ++i) n += lane.steps[(size_t) i].on ? 1 : 0;
+        return n;
+    }
+
+    const char* pageName (int page) { return page == 1 ? "Tracks" : page == 3 ? "Bass" : "Drums"; }
+}
+
+void testRecordingSafety()
+{
+    std::cout << "\nRecorded input is taken in by the processor and saved exactly once (Phase 1.1M)\n";
+    juce::PluginHostType::jucePlugInClientCurrentWrapperType = juce::AudioProcessor::wrapperType_VST3;
+    for (const int page : { 1, 3, 4 })
+    {
+        const juce::String name (pageName (page));
+        // no editor at all: the processor's own timer takes the notes in
+        {
+            Rig r;
+            CHECK (r.begin (page), name + ": a take starts with no editor");
+            r.play();
+            CHECK (r.hitsOnPage() == 0, name + ": the note is queued, not yet in the pattern");
+            r.tick();   // the processor's own 20 ms timer (no editor)
+            CHECK (r.hitsOnPage() == 1, name + ": with no editor, the processor's timer takes it in");
+            CHECK (hitsIn (r.save(), page) == 1, name + ": and a save holds it");
+        }
+        // a save the moment after the note, before any timer: the save takes it in, once
+        {
+            Rig r;
+            r.begin (page);
+            r.play();
+            const auto saved = r.save();
+            CHECK (hitsIn (saved, page) == 1, name + ": a save right after a note holds it");
+            const auto mark = r.p.getEditMark();
+            r.service();
+            CHECK (r.hitsOnPage() == 1 && r.p.getEditMark() == mark, name + ": and it isn't taken in twice afterwards");
+            r.play (1);
+            r.service();
+            CHECK (r.p.getEditMark() != mark && hitsIn (r.save(), page) == 2, name + ": a note after the save is a change, in the next save");
+        }
+        // The second queued hit belongs both to the work on screen and its bound slot.
+        {
+            Rig r;
+            r.begin (page);
+            r.play();
+            r.service();
+            r.blocks (60);
+            r.play (1);
+            const auto saved = r.saveOffThread();
+            Rig loaded;
+            loaded.mode = page;
+            if (page == 1) loaded.begin (page);   // force different runtime track IDs
+            loaded.p.setStateInformation (saved.getData(), (int) saved.getSize());
+            const auto& sq = loaded.p.getSequencer();
+            const int slot = page == 1 ? sq.trackWorkFrom.load() : page == 3 ? sq.bassWorkFrom.load() : sq.drumWorkFrom.load();
+            CHECK (juce::isPositiveAndBelow (slot, sq.patternCount()) && loaded.hitsOnPage() == 2,
+                   name + ": worker save restores both notes and a valid binding");
+            { SliceLabEditor editor (loaded.p); }
+            loaded.service();
+            CHECK (loaded.hitsOnPage() == 2 && hitsIn (loaded.save(), page) == 2,
+                   name + ": opening the editor and saving again keeps both bound notes");
+            if (page == 1)
+            {
+                const auto uid = loaded.p.getTrack (0).uid;
+                bool mapped = uid != r.p.getTrack (0).uid;
+                for (const auto& lane : sq.trackWork.lanes)
+                    if (lane.kind == seq::LaneKind::trackPad) mapped &= lane.trackUid == uid;
+                CHECK (mapped, "Tracks: recorded lanes belong to the restored track");
+            }
+        }
+        // a host saving from its own thread while the message thread is stalled
+        {
+            Rig r;
+            r.begin (page);
+            r.play();
+            juce::Thread::sleep (60);   // no timer can run: this thread is the message thread
+            const auto saved = r.saveOffThread();
+            CHECK (r.hitsOnPage() == 0, name + ": a save off the message thread leaves the patterns and history alone");
+            CHECK (hitsIn (saved, page) == 1, name + ": but its state holds the queued note");
+            r.service();
+            CHECK (r.hitsOnPage() == 1 && hitsIn (r.save(), page) == 1, name + ": taken in later, once, and saved once");
+            CHECK (hitsIn (r.saveOffThread(), page) == 1, name + ": a second save off the thread, with nothing queued, holds it once");
+        }
+    }
+    {
+        // A queued drum strike was played on Analog, even if Hybrid is selected before intake.
+        Rig r;
+        r.begin (4);
+        r.play();
+        r.p.apvts.getParameter ("drum_hybrid")->setValueNotifyingHost (1.0f);
+        r.p.syncDrumWorkMachine();
+        const auto saved = r.saveOffThread();
+        r.service();
+        Rig loaded;
+        loaded.mode = 4;
+        loaded.p.setStateInformation (saved.getData(), (int) saved.getSize());
+        for (auto* rig : { &r, &loaded })
+        {
+            CHECK (rig->p.getSequencer().drumWorkMachine.load() == 1 && rig->hitsOnPage() == 0,
+                   "the new drum machine does not inherit an older queued hit");
+            rig->p.apvts.getParameter ("drum_hybrid")->setValueNotifyingHost (0.0f);
+            rig->p.syncDrumWorkMachine();
+            CHECK (rig->hitsOnPage() == 1, "the original drum machine keeps its hit");
+        }
+    }
+    {
+        Rig r;
+        r.begin (3);
+        r.play();
+        r.service();
+        r.blocks (60);
+        r.play (1);
+        const auto saved = r.saveOffThread();
+        struct SnapshotHook : SliceLabProcessor::ChannelHook
+        {
+            bool isActive() noexcept override { return false; }
+            bool process (const Channel&, float*, float*, int) noexcept override { return false; }
+            void writeState (juce::ValueTree&) override { if (writing) writing(); }
+            void readState (const juce::ValueTree&) override { if (reading) reading(); }
+            std::function<void()> writing, reading;
+        } hook;
+        Rig loaded;
+        loaded.mode = 3;
+        juce::MemoryBlock during;
+        hook.reading = [&] { during = loaded.saveOffThread(); };
+        loaded.p.setChannelHook (&hook, 512);
+        loaded.p.setStateInformation (saved.getData(), (int) saved.getSize());
+        loaded.p.setChannelHook (nullptr, 0);
+        CHECK (hitsIn (during, 3) == 2 && loaded.hitsOnPage() == 2, "a concurrent snapshot during channel restore sees complete incoming work");
+        r.blocks (60);
+        hook.writing = [&] { r.play (2); };
+        r.p.setChannelHook (&hook, 512);
+        const auto cut = r.saveOffThread();
+        r.p.setChannelHook (nullptr, 0);
+        r.service();
+        CHECK (hitsIn (cut, 3) == 2 && r.hitsOnPage() == 3, "a hit after the snapshot boundary waits for the next save");
+    }
+    {
+        // a bass note-off still queued when a save is made off the thread: the note keeps its length
+        Rig r;
+        r.begin (3);
+        r.block (16, 43);
+        r.service();
+        r.blocks (60);
+        const auto whileDown = r.saveOffThread();
+        CHECK (r.p.getSequencer().heldNote().note == 43, "saving the gate leaves the live key down");
+        r.block (16, 43, true);
+        const auto saved = r.saveOffThread();
+        r.service();
+        auto heldOf = [] (const seq::Pattern& pat)
+        {
+            for (const auto& l : pat.lanes)
+                if (l.kind == seq::LaneKind::bass)
+                    for (int i = 0; i < seq::kMaxSteps; ++i)
+                        if (l.steps[(size_t) i].on) return std::pair<int, double> { l.steps[(size_t) i].ties, l.hitsAt (i).empty() ? 0.0 : l.hitsAt (i)[0].holdBeats };
+            return std::pair<int, double> { -1, -1.0 };
+        };
+        SliceLabProcessor q;
+        q.setStateInformation (saved.getData(), (int) saved.getSize());
+        const auto live = heldOf (r.p.getSequencer().bassWork), loaded = heldOf (q.getSequencer().bassWork);
+        CHECK (live.second > 0.0 && std::abs (live.second - loaded.second) < 1.0e-9 && live.first == loaded.first,
+               "Bass: a note-off still queued at an off-thread save gives the saved note its length");
+        q.setStateInformation (whileDown.getData(), (int) whileDown.getSize());
+        const auto elapsed = heldOf (q.getSequencer().bassWork);
+        CHECK (elapsed.second > 1.0 && std::abs (live.second - elapsed.second) < 1.0e-8,
+               "a key still down at save has its exact elapsed gate up to the block boundary");
+    }
+    {
+        Rig r;
+        r.begin (3);
+        r.play();
+        r.service();
+        juce::MidiBuffer off;
+        off.addEvent (juce::MidiMessage::noteOff (16, 43), 0);
+        r.p.editSequencer ([&] (seq::Sequencer&)
+        {
+            std::thread audio ([&] { r.p.processBlock (r.io, off); });
+            audio.join();
+        }, false);
+        r.blocks (1);
+        r.service();
+        CHECK (r.p.getSequencer().heldNote().note == -1 && r.hitsOnPage() == 1,
+               "a release in a skipped audio block reaches the original key exactly once");
+    }
+    {
+        Rig r;
+        r.begin (3);
+        r.p.beginHistoryEdit();
+        r.p.chooseOwnTempo (140);
+        auto* master = r.p.getParameters()[0];
+        master->setValueNotifyingHost (0.3f);
+        r.play();
+        r.service();
+        r.p.endHistoryEdit();
+        r.p.finishRecording();
+        r.p.undo();
+        CHECK (std::abs (master->getValue() - 0.3f) < 1.0e-5 && r.hitsOnPage() == 1
+               && std::abs (r.p.getOwnTempo() - 120.0) < 1.0e-6, "Undo of tempo preserves automation and the recorded note");
+    }
+    {
+        Rig r;
+        r.begin (3);
+        r.play();
+        r.p.finishRecording();
+        r.p.setToolbarPlayback (0, false);
+        r.block();
+        auto& sq = r.p.getSequencerUnlocked();
+        const int length = sq.bassWork.length;
+        const auto prior = r.p.getEditMark();
+        sq.takeBars = 8;
+        juce::String error;
+        r.p.startRecordingTake (error, seq::RecordingSource { seq::LaneKind::bass, 0 });
+        r.p.beginHistoryEdit();
+        r.p.chooseOwnTempo (145);
+        r.p.endHistoryEdit();
+        r.p.setToolbarPlayback (0, false);
+        r.service();
+        CHECK (sq.bassWork.length == length && r.p.getEditMark() != prior,
+               "an empty overdub gives its extra bars back after a tempo change");
+        r.p.undo();
+        CHECK (sq.bassWork.length == length && r.p.getEditMark() == prior, "Undo of tempo returns to the original mark and length");
+    }
+    {
+        // Erase still queued at an off-thread save
+        Rig r;
+        r.p.viewMode = SliceLabProcessor::kDrumPage;
+        r.p.editSequencer ([] (seq::Sequencer& q)
+        {
+            q.current = 0;
+            auto& pat = q.patterns[0];
+            pat = seq::Pattern{};
+            pat.lanes = seq::Sequencer::defaultLanes();
+            for (int i = 0; i < 16; ++i) pat.lanes[1].steps[(size_t) i].on = true;
+        }, false);
+        r.p.getSequencerUnlocked().setInternalPlay (true);
+        r.blocks (2);
+        r.p.setErase (true);
+        r.block (2, r.p.getRootNote());
+        r.blocks (20);
+        auto onIn = [] (const seq::Sequencer& s) { int n = 0; for (int i = 0; i < 16; ++i) n += s.patterns[0].lanes[1].steps[(size_t) i].on ? 1 : 0; return n; };
+        const auto saved = r.saveOffThread();
+        SliceLabProcessor q;
+        q.setStateInformation (saved.getData(), (int) saved.getSize());
+        r.p.drainErased();
+        const int liveOn = onIn (r.p.getSequencer());
+        CHECK (liveOn < 16 && onIn (q.getSequencer()) == liveOn, "Erase: steps cleared but still queued at an off-thread save are cleared in the save");
+        r.p.setErase (false);
+    }
+    {
+        // several saves at once from other threads, while the message thread takes notes in
+        Rig r;
+        r.begin (3);
+        for (int i = 0; i < 4; ++i) { r.play (i); r.blocks (40); }
+        std::vector<juce::MemoryBlock> states (3);
+        std::vector<std::thread> writers;
+        for (auto& st : states) writers.emplace_back ([&r, &st] { r.p.getStateInformation (st); });
+        r.p.drainRecordedHits();   // (the timer's service skips while a save holds the queues: this waits)
+        for (auto& w : writers) w.join();
+        bool all = true;
+        for (const auto& st : states) all = all && hitsIn (st, 3) == 4;
+        CHECK (all && r.hitsOnPage() == 4, "saves from three threads at once, during the message thread's intake, each hold every note once");
+    }
+    {
+        // a queue that fills while the message thread is stalled: what doesn't fit is counted, not guessed
+        Rig r;
+        r.mode = 4;
+        r.p.viewMode = SliceLabProcessor::kDrumPage;
+        r.p.setDrumWorkMode (true);
+        r.p.startDrumRecording();
+        r.blocks (210);
+        juce::MidiBuffer m;
+        for (int i = 0; i < 300; ++i) m.addEvent (juce::MidiMessage::noteOn (1, r.p.getRootNote() + (i % 4), (juce::uint8) 100), i);
+        const auto before = r.p.getDroppedRecordedInput();
+        r.p.processBlock (r.io, m);
+        CHECK (r.p.getDroppedRecordedInput() - before == 300 - 255, "a full Drums queue (255 hits) counts the 45 it had no room for");
+        const auto saved = r.saveOffThread();
+        juce::ValueTree t = juce::ValueTree::readFromData (saved.getData(), saved.getSize());
+        CHECK (! t.getChildWithName ("PENDING_RECORDING").isValid() && hitsIn (saved, 4) == 4,
+               "all four voices in a full queue are saved as ordinary steps");
+        r.p.processBlock (r.io, m);
+        CHECK (r.p.getDroppedRecordedInput() - before == 345, "an off-thread save leaves all 255 queued hits for the live consumer");
+        r.service();
+        CHECK (hitsIn (r.save(), 4) == r.hitsOnPage() && r.hitsOnPage() == 4, "taken in once: four voices on one step");
+    }
+    {
+        // the editor closed and opened again: the processor carries on taking notes in
+        Rig r;
+        r.p.viewMode = SliceLabProcessor::kDrumPage;
+        {
+            SliceLabEditor editor (r.p);
+            editor.recordPagePattern (false);
+            r.blocks (210);
+            r.play();
+            r.tick();
+        }
+        r.mode = 4;
+        CHECK (r.hitsOnPage() == 1, "Drums: a note while the editor was open is in");
+        r.play (1);
+        r.tick();
+        CHECK (r.hitsOnPage() == 2, "Drums: with the editor closed, the next note goes in too");
+        {
+            SliceLabEditor again (r.p);
+            r.play (2);
+            r.tick();
+            CHECK (r.hitsOnPage() == 3 && hitsIn (r.save(), 4) == 3, "Drums: with a new editor, once each");
+        }
+    }
+    {
+        // a new set loaded while notes are queued: they stay with the old set
+        Rig a, b;
+        a.begin (3);
+        a.play();
+        const auto withPending = a.saveOffThread();
+        b.begin (3);
+        b.play (1);
+        b.p.setStateInformation (withPending.getData(), (int) withPending.getSize());
+        b.service();
+        CHECK (b.hitsOnPage() == 1 && b.p.getSequencer().getTakeState() == seq::TakeState::idle,
+               "loading a set: its own queued note comes in once, the old set's queued note doesn't");
+    }
+    juce::PluginHostType::jucePlugInClientCurrentWrapperType = juce::AudioProcessor::wrapperType_Undefined;
+
+    std::cout << "\nA drag during recording never takes a recorded note with it (Phase 1.1O)\n";
+    for (const int page : { 1, 3, 4 })
+    {
+        const juce::String name (pageName (page));
+        {
+            // the review's case: a note, a tempo drag, a note during it, a save during it, the end
+            Rig r;
+            r.begin (page);
+            r.play();
+            r.service();
+            r.blocks (60);
+            r.p.beginHistoryEdit();
+            r.p.chooseOwnTempo (140);
+            r.play (1);
+            r.service();
+            r.p.closeOpenEdit();   // as a host noting a save point does (SliceBox's Save)
+            const auto saved = r.save();
+            const auto savedMark = r.p.getEditMark();
+            r.p.chooseOwnTempo (150);   // the drag goes on after the save
+            r.p.endHistoryEdit();
+            r.p.finishRecording();
+            CHECK (hitsIn (saved, page) == 2, name + ": the save during the drag holds both notes");
+            r.p.undo();
+            CHECK (r.hitsOnPage() == 2 && std::abs (r.p.getOwnTempo() - 140.0) < 1.0e-6 && r.p.getEditMark() == savedMark,
+                   name + ": Undo takes back the rest of the drag (150 to 140), at the saved mark, with the notes");
+            r.p.undo();
+            CHECK (r.hitsOnPage() == 2 && std::abs (r.p.getOwnTempo() - 120.0) < 1.0e-6 && r.p.getEditMark() != savedMark,
+                   name + ": the next Undo takes back the drag up to the save (120), keeping both notes: not the saved state");
+            r.p.undo();
+            CHECK (r.hitsOnPage() == 0 && std::abs (r.p.getOwnTempo() - 120.0) < 1.0e-6 && r.p.getEditMark() != savedMark,
+                   name + ": the next takes back the take's notes, and only them");
+            r.p.redo();
+            CHECK (r.hitsOnPage() == 2 && std::abs (r.p.getOwnTempo() - 120.0) < 1.0e-6, name + ": Redo: the notes, at 120");
+            r.p.redo();
+            CHECK (r.hitsOnPage() == 2 && std::abs (r.p.getOwnTempo() - 140.0) < 1.0e-6 && r.p.getEditMark() == savedMark,
+                   name + ": Redo: both notes at 140, the saved state again");
+            r.p.redo();
+            CHECK (std::abs (r.p.getOwnTempo() - 150.0) < 1.0e-6 && r.p.getEditMark() != savedMark, name + ": and the rest of the drag");
+        }
+        {
+            // no save: a knob dragged while notes land; then a note after Undo
+            Rig r;
+            r.begin (page);
+            auto* master = r.p.getParameters()[0];
+            const float start = master->getValue();
+            r.p.beginHistoryEdit ("master");
+            master->setValueNotifyingHost (juce::jlimit (0.0f, 1.0f, start - 0.2f));
+            r.play();
+            r.service();
+            master->setValueNotifyingHost (juce::jlimit (0.0f, 1.0f, start - 0.3f));
+            r.p.endHistoryEdit();
+            r.p.finishRecording();
+            r.p.undo();
+            CHECK (r.hitsOnPage() == 1 && std::abs (master->getValue() - start) < 1.0e-4,
+                   name + ": Undo takes back the whole knob drag (one step), not the note recorded during it");
+            r.p.undo();
+            CHECK (r.hitsOnPage() == 0 && std::abs (master->getValue() - start) < 1.0e-4, name + ": then the note alone");
+            r.p.redo();
+            r.p.redo();
+            CHECK (r.hitsOnPage() == 1 && std::abs (master->getValue() - juce::jlimit (0.0f, 1.0f, start - 0.3f)) < 1.0e-4,
+                   name + ": Redo twice: the note and the knob where the drag ended");
+        }
+    }
+    {
+        // a drag that changes the pattern itself (its swing) while a note lands: what it did so far
+        // closes as its own step first, so the note is still a step of its own
+        Rig r;
+        r.begin (3);
+        r.p.beginHistoryEdit();
+        r.p.editSequencer ([] (seq::Sequencer& q) { q.bassWork.swing = 60; }, false);
+        r.play();
+        r.service();
+        r.p.editSequencer ([] (seq::Sequencer& q) { q.bassWork.swing = 65; }, false);
+        r.p.endHistoryEdit();
+        r.p.finishRecording();
+        r.p.undo();
+        CHECK (r.hitsOnPage() == 1 && r.p.getSequencer().bassWork.swing == 60, "a pattern drag with a note in it: Undo takes back the drag after the note");
+        r.p.undo();
+        CHECK (r.hitsOnPage() == 0 && r.p.getSequencer().bassWork.swing == 60, "then the note alone");
+        r.p.undo();
+        CHECK (r.hitsOnPage() == 0 && r.p.getSequencer().bassWork.swing == 50, "then the drag before it");
+    }
+    {
+        // a knob turned (outside any undo step, as automation) while a take records: undoing the
+        // notes leaves the knob where it is
+        Rig r;
+        r.begin (3);
+        auto* master = r.p.getParameters()[0];
+        master->setValueNotifyingHost (0.3f);
+        r.play();
+        r.service();
+        r.p.finishRecording();
+        r.p.undo();
+        CHECK (r.hitsOnPage() == 0 && std::abs (master->getValue() - 0.3f) < 1.0e-4, "Undo of recorded notes leaves an automated knob alone");
+    }
+    {
+        // a save in the middle of a drag with nothing recorded: the edit mark follows what was saved
+        Rig r;
+        r.p.beginHistoryEdit();
+        r.p.chooseOwnTempo (133);
+        r.p.closeOpenEdit();
+        const auto saved = r.save();
+        const auto savedMark = r.p.getEditMark();
+        r.p.endHistoryEdit();
+        CHECK (r.p.getEditMark() == savedMark, "a drag that stopped where it was saved is the saved state");
+        r.p.undo();
+        CHECK (std::abs (r.p.getOwnTempo() - 120.0) < 1.0e-6 && r.p.getEditMark() != savedMark, "Undo goes back past the save: a change");
+        r.p.redo();
+        CHECK (std::abs (r.p.getOwnTempo() - 133.0) < 1.0e-6 && r.p.getEditMark() == savedMark, "Redo: the saved state again");
+    }
+    {
+        // Erase held, and a sequencer edit, during a drag
+        Rig r;
+        r.p.viewMode = SliceLabProcessor::kDrumPage;
+        r.p.editSequencer ([] (seq::Sequencer& q)
+        {
+            q.current = 0;
+            auto& pat = q.patterns[0];
+            pat = seq::Pattern{};
+            pat.lanes = seq::Sequencer::defaultLanes();
+            for (int i = 0; i < 16; ++i) pat.lanes[1].steps[(size_t) i].on = true;
+        }, false);
+        auto onIn = [&r] { int n = 0; for (int i = 0; i < 16; ++i) n += r.p.getSequencer().patterns[0].lanes[1].steps[(size_t) i].on ? 1 : 0; return n; };
+        r.p.getSequencerUnlocked().setInternalPlay (true);
+        r.blocks (2);
+        r.p.setErase (true);
+        r.p.beginHistoryEdit();
+        r.p.chooseOwnTempo (90);
+        r.block (2, r.p.getRootNote());
+        r.blocks (20);
+        r.p.drainErased();
+        const int erased = 16 - onIn();
+        r.p.editSequencer ([] (seq::Sequencer& q) { q.patterns[0].swing = 60; });   // nested in the drag
+        r.p.endHistoryEdit();
+        r.block (2, r.p.getRootNote(), true);
+        r.p.setErase (false);
+        r.p.getSequencerUnlocked().stop();
+        CHECK (erased > 0, "Erase cleared steps during the drag");
+        r.p.undo();
+        CHECK (onIn() == 16 - erased && r.p.getSequencer().patterns[0].swing == 50 && std::abs (r.p.getOwnTempo() - 120.0) < 1.0e-6,
+               "Undo takes back the drag (the tempo and the swing edit inside it), keeping what Erase cleared during it");
+        r.p.undo();
+        CHECK (onIn() == 16 && std::abs (r.p.getOwnTempo() - 120.0) < 1.0e-6, "then the erase pass alone");
+    }
+
+    std::cout << "\nAn Overdub that records nothing gives the pattern back as it was (Phase 1.1O)\n";
+    for (const int page : { 1, 3, 4 })
+    {
+        const juce::String name (pageName (page));
+        auto lengthOf = [page] (const SliceLabProcessor& p)
+        {
+            const auto& s = p.getSequencer();
+            return (page == 4 ? s.drumWork : page == 3 ? s.bassWork : s.trackWork).length;
+        };
+        auto overdub = [page] (Rig& r)
+        {
+            juce::String why;
+            if (page == 4) { r.p.startDrumRecording(); return r.p.isDrumRecording(); }
+            const seq::RecordingSource src { page == 3 ? seq::LaneKind::bass : seq::LaneKind::trackPad,
+                                             page == 3 ? 0 : r.p.getTrack (0).uid };
+            return r.p.startRecordingTake (why, src) >= 0;
+        };
+        auto stop = [page] (Rig& r)
+        {
+            if (page == 4) r.p.stopDrumRecording();
+            else r.p.setToolbarPlayback (0, false);
+            r.block();
+        };
+        Rig r;
+        r.begin (page);
+        r.play();
+        r.p.finishRecording();
+        r.p.setToolbarPlayback (0, false);
+        r.block();
+        r.p.getSequencerUnlocked().takeBars = 8;
+        const int before = lengthOf (r.p);
+        const auto savedMark = r.p.getEditMark();
+        CHECK (overdub (r) && lengthOf (r.p) == 2 * before && r.p.getEditMark() != savedMark,
+               name + ": Overdub at twice the length grows the pattern, a change at once");
+        r.blocks (4);
+        stop (r);
+        r.service();
+        CHECK (lengthOf (r.p) == before && r.p.getEditMark() == savedMark, name + ": stopped with nothing recorded: back as it was, unchanged");
+
+        overdub (r);
+        const bool oldClick = r.p.getSequencer().clickWhileRecording.load();
+        r.p.editSequencer ([] (seq::Sequencer& sq) { sq.clickWhileRecording = ! sq.clickWhileRecording.load(); });
+        stop (r);
+        r.service();
+        CHECK (lengthOf (r.p) == before && r.p.getSequencer().clickWhileRecording.load() != oldClick,
+               name + ": changing Click during an empty pass keeps the setting and restores the length");
+        r.p.undo();
+        CHECK (lengthOf (r.p) == before && r.p.getEditMark() == savedMark && r.p.getSequencer().clickWhileRecording.load() == oldClick,
+               name + ": undoing Click after an empty pass leaves no extra steps");
+
+        // saved while the empty Overdub ran: the save holds the longer pattern, so going back is a change
+        overdub (r);
+        const auto during = r.save();
+        const auto duringMark = r.p.getEditMark();
+        stop (r);
+        r.service();
+        CHECK (lengthOf (r.p) == before && r.p.getEditMark() != duringMark, name + ": saved during it: back as it was, and not the saved state");
+
+        // a note recorded: the longer pattern stays; Undo goes back to the pattern and the mark before
+        const auto preMark = r.p.getEditMark();
+        overdub (r);
+        r.blocks (210);
+        r.play (1);
+        r.service();
+        stop (r);
+        r.service();
+        CHECK (lengthOf (r.p) == 2 * before, name + ": a note recorded: the pattern keeps its new length");
+        r.p.undo();
+        CHECK (lengthOf (r.p) == before && r.p.getEditMark() == preMark, name + ": Undo: the length and the mark from before the Overdub");
+    }
+
+    std::cout << "\nThe audio input's take starts and ends in step with the audio thread (Phase 1.1P)\n";
+    {
+        juce::PluginHostType::jucePlugInClientCurrentWrapperType = juce::AudioProcessor::wrapperType_Standalone;   // the interface's inputs record
+        Rig r;
+        r.p.sampler.thresholdDb = -20.0f;
+        const auto serial = r.p.getTakeSerial();
+        r.p.armRecording();
+        CHECK (r.p.getTakeSerial() != serial, "arming starts a new take serial");
+        CHECK (r.p.disarmIfNotStarted() && r.p.getRecState() == SliceLabProcessor::RecState::idle, "an armed take that hasn't started disarms");
+        CHECK (r.p.disarmIfNotStarted(), "nothing armed: nothing to stop");
+        r.p.armRecording();
+        juce::MidiBuffer none;
+        for (int i = 0; i < 512; ++i) { r.io.setSample (0, i, 0.5f); r.io.setSample (1, i, 0.5f); }
+        r.p.processBlock (r.io, none);
+        const int captured = r.p.getRecLength();
+        CHECK (captured > 0 && ! r.p.disarmIfNotStarted() && r.p.getRecState() == SliceLabProcessor::RecState::recording,
+               "once the threshold is crossed, disarming refuses: the take is recording");
+        r.p.endTakeNow();   // no audio block afterwards: works with the device stopped
+        CHECK (r.p.getRecState() == SliceLabProcessor::RecState::done && r.p.getRecLength() == captured,
+               "ending the take now: waiting for Keep or Discard, with every sample recorded, no audio block needed");
+        r.p.processBlock (r.io, none);
+        CHECK (r.p.getRecLength() == captured, "the audio thread adds nothing after it ended");
+        juce::PluginHostType::jucePlugInClientCurrentWrapperType = juce::AudioProcessor::wrapperType_Undefined;
     }
 }

@@ -171,9 +171,30 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     if (killAllVoices.exchange (false))
         for (auto& v : voices) v.active = false;
 
+    const auto generation = inputGeneration.load();
+    if (generation != deferredGeneration)
+    {
+        deferredOffs = {};
+        hasDeferredOffs = deferredPanic = false;
+        deferredGeneration = generation;
+    }
     const juce::SpinLock::ScopedTryLockType lock (dataLock);
     if (! lock.isLocked())
-        return; // the editor is swapping in an edit right now; skip this block
+    {
+        // Keep releases only. Do not allocate, wait or replay late note-ons.
+        for (const auto event : midi)
+        {
+            if (event.numBytes != 3) continue;
+            const auto m = event.getMessage();
+            if (m.isNoteOff() && juce::isPositiveAndBelow (m.getNoteNumber(), 128))
+            {
+                deferredOffs[(size_t) (m.getChannel() - 1)][(size_t) m.getNoteNumber()] = true;
+                hasDeferredOffs = true;
+            }
+            else if (m.isAllNotesOff() || m.isAllSoundOff()) deferredPanic = true;
+        }
+        return;
+    }
 
     if (releaseToolbarNotes.exchange (false))
     {
@@ -332,6 +353,15 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
 
     // pads, drum names and bass notes played from the window (after the sequencer, so Rec knows the beat)
     midiOffset = 0;
+    if (hasDeferredOffs)
+    {
+        for (size_t ch = 0; ch < deferredOffs.size(); ++ch)
+            for (size_t key = 0; key < deferredOffs[ch].size(); ++key)
+                if (std::exchange (deferredOffs[ch][key], false))
+                    handleMidi (juce::MidiMessage::noteOff ((int) ch + 1, (int) key));
+        hasDeferredOffs = false;
+    }
+    if (std::exchange (deferredPanic, false)) handleMidi (juce::MidiMessage::allNotesOff (1));
     eraseChannel = 0;
     eraseNote = -1;
     handleUiEvents();
@@ -573,8 +603,11 @@ void SliceLabProcessor::handleMidi (const juce::MidiMessage& m)
                     recordHit (seq::LaneKind::drum, v, 0, 0, false, m.getFloatVelocity());
                     // the Drums page's Rec: into the working pattern, on the nearest step
                     if (const int step = sequencer.drumOverdubStepAt (midiOffset); step >= 0)
+                    {
                         if (const juce::AbstractFifo::ScopedWrite w (overdubFifo, 1); w.blockSize1 > 0)
-                            overdubHits[(size_t) w.startIndex1] = { v, step, m.getVelocity() >= 110 };
+                            overdubHits[(size_t) w.startIndex1] = { v, step, m.getVelocity() >= 110, sequencer.drumWorkMachine.load() };
+                        else droppedRecordedInput.fetch_add (1, std::memory_order_relaxed);
+                    }
                 }
             }
             return;   // drums ignore note-offs
@@ -1233,20 +1266,41 @@ void SliceLabProcessor::addLearnedRootToHistory()
     ++dataVersion;
 }
 
-void SliceLabProcessor::beginHistoryEdit()
+void SliceLabProcessor::beginHistoryEdit (std::optional<juce::String> parameter)
 {
+    const std::lock_guard<std::recursive_mutex> stateLock (recordingQueues);
     if (historyDepth == 0 && ! restoringHistory)
     {
         addLearnedRootToHistory();
+        gestureParameter = std::move (parameter);
         historyStart = makeStateTree (true);
     }
     ++historyDepth;
 }
 
+void SliceLabProcessor::excludeAutomation (const juce::ValueTree& after)
+{
+    if (! gestureParameter) return;
+    const auto type = apvts.state.getType();
+    const auto before = historyStart.getChildWithName (type);
+    auto baseline = after.getChildWithName (type).createCopy();
+    if (gestureParameter->isNotEmpty())
+    {
+        auto owned = baseline.getChildWithProperty ("id", *gestureParameter);
+        const auto old = before.getChildWithProperty ("id", *gestureParameter);
+        if (owned.isValid() && old.isValid()) owned.setProperty ("value", old.getProperty ("value"), nullptr);
+    }
+    const int at = historyStart.indexOf (before);
+    historyStart.removeChild (at, nullptr);
+    historyStart.addChild (baseline, at, nullptr);
+}
+
 void SliceLabProcessor::endHistoryEdit()
 {
+    const std::lock_guard<std::recursive_mutex> stateLock (recordingQueues);
     if (historyDepth <= 0 || --historyDepth != 0 || restoringHistory || ! historyStart.isValid()) return;
     auto after = makeStateTree (true);
+    excludeAutomation (after);
     if (! comparableHistory (historyStart).isEquivalentTo (comparableHistory (after)))
     {
         pushUndo ({ historyStart, std::move (after) });
@@ -1254,6 +1308,53 @@ void SliceLabProcessor::endHistoryEdit()
         ++dataVersion;
     }
     historyStart = juce::ValueTree{};
+}
+
+void SliceLabProcessor::closeOpenEdit()
+{
+    const std::lock_guard<std::recursive_mutex> stateLock (recordingQueues);
+    if (historyDepth == 0 || restoringHistory || ! historyStart.isValid()) return;
+    auto now = makeStateTree (true);
+    excludeAutomation (now);
+    if (! comparableHistory (historyStart).isEquivalentTo (comparableHistory (now)))
+    {
+        pushUndo ({ historyStart, now });
+        trimHistory();
+        ++dataVersion;
+    }
+    // ValueTree copies share their children. Rebasing the next part of the drag must never
+    // mutate the committed step or an open recording pass based on that step.
+    historyStart = now.createCopy();
+}
+
+juce::ValueTree SliceLabProcessor::recordedBefore (const juce::ValueTree& start, const juce::ValueTree& after)
+{
+    auto before = after.createCopy();
+    const auto patterns = before.getChildWithName ("SEQUENCER");
+    const int at = before.indexOf (patterns);
+    before.removeChild (patterns, nullptr);
+    before.addChild (start.getChildWithName ("SEQUENCER").createCopy(), at, nullptr);
+    return before;
+}
+
+void SliceLabProcessor::splitOpenHistoryEdit()
+{
+    if (historyDepth == 0 || restoringHistory || ! historyStart.isValid()) return;
+    // A drag that hasn't touched the patterns (the tempo, a knob) stays one undo step: the recorded
+    // notes are only moved under it (rebaseOpenHistoryEdit). One that has (a pattern's swing) can't
+    // be pulled apart from them, so what it did so far closes as its own step first.
+    const auto now = sequencer.toTree ([this] (int uid) { return trackIndexForUid (uid); });
+    if (! historyStart.getChildWithName ("SEQUENCER").isEquivalentTo (now)) closeOpenEdit();
+}
+
+void SliceLabProcessor::rebaseOpenHistoryEdit()
+{
+    // what was just recorded isn't part of the edit being dragged: the drag's "before" takes it in
+    if (historyDepth == 0 || restoringHistory || ! historyStart.isValid()) return;
+    const auto old = historyStart.getChildWithName ("SEQUENCER");
+    const int at = historyStart.indexOf (old);
+    historyStart.removeChild (old, nullptr);
+    historyStart.addChild (sequencer.toTree ([this] (int uid) { return trackIndexForUid (uid); }), at, nullptr);
 }
 
 void SliceLabProcessor::finishHistoryEdit()
@@ -1354,6 +1455,7 @@ void SliceLabProcessor::applyHistoryState (const juce::ValueTree& target, const 
         const auto audio = captured.getProperty ("audio");
         const juce::SpinLock::ScopedLockType lock (recBufferLock);
         recState.store ((int) RecState::idle);
+        ++takeSerial;   // invalidate any pending Keep/Discard prompt
         capturedTakeAudio = audio;
         startRequested = false;
         stopRequested = false;
@@ -1376,11 +1478,25 @@ void SliceLabProcessor::applyHistoryState (const juce::ValueTree& target, const 
             numMarks = 0;
         }
     }
+    result.getChildWithName ("SEQUENCER").getChildWithName ("SONG")
+          .setProperty ("songMode", sequencer.songMode.load(), nullptr);
     restoreStateTree (result, true);
+}
+
+bool SliceLabProcessor::canApplyCapture (const HistoryEntry& entry) const
+{
+    const auto before = entry.before.getChildWithName ("CAPTURED_TAKE");
+    const auto after = entry.after.getChildWithName ("CAPTURED_TAKE");
+    if (before.isEquivalentTo (after)) return true;
+    // Never replace an input buffer that has been armed or filled since this step.
+    return getRecState() == RecState::idle
+        || (getRecState() == RecState::done && ! capturedTakeAudio.isVoid()
+            && (before.getProperty ("audio") == capturedTakeAudio || after.getProperty ("audio") == capturedTakeAudio));
 }
 
 void SliceLabProcessor::undo()
 {
+    const std::lock_guard<std::recursive_mutex> queues (recordingQueues);
     if (historyDepth != 0) return;
     drainRecordedHits();
     drainErased();
@@ -1394,7 +1510,8 @@ void SliceLabProcessor::undo()
     // a take with no hits yet: its first step starts from after the Undo
     const struct RestartTake { SliceLabProcessor& p; ~RestartTake() { if (p.takeHistoryStart.isValid()) p.takeHistoryStart = p.makeStateTree (true); } } restartTake { *this };
     addLearnedRootToHistory();
-    if (undoHistory.empty()) return;
+    if (undoHistory.empty() || ! canApplyCapture (undoHistory.back())) return;
+    workFit = {};   // the set goes back to a step of its history: that has its own pattern lengths
     auto entry = std::move (undoHistory.back());
     undoHistory.pop_back();
     const auto current = makeStateTree (true);
@@ -1409,13 +1526,36 @@ void SliceLabProcessor::pushUndo (HistoryEntry entry)
     const bool overdubOpen = overdubHistoryStart.isValid(), eraseOpen = eraseHistoryStart.isValid();
     if (edit)
     {
+        // The pass temporarily grew a pattern. A control edit (including Click) must
+        // undo to the original length if no notes follow it, even after other edits.
+        if (workFit.active)
+        {
+            const auto& original = workFit.workIndex == sequencer.drumWorkIndex() ? overdubHistoryStart : takeHistoryStart;
+            auto previous = entry.before.getChildWithName ("SEQUENCER").createCopy();
+            const auto next = entry.after.getChildWithName ("SEQUENCER");
+            previous.copyPropertiesFrom (next, nullptr);
+            if (editMark != workFit.mark || ! original.isValid() || ! previous.isEquivalentTo (next))
+                workFit = {};   // the pattern itself was edited
+            else
+            {
+                auto withoutGrowth = [&original] (const juce::ValueTree& state)
+                {
+                    auto result = recordedBefore (original, state);
+                    result.getChildWithName ("SEQUENCER").copyPropertiesFrom (state.getChildWithName ("SEQUENCER"), nullptr);
+                    return result;
+                };
+                entry.before = withoutGrowth (entry.before);
+                entry.after = withoutGrowth (entry.after);
+                entry.beforeMark = workFit.markBefore;
+            }
+        }
         // what Drums or Erase passes going on have recorded so far: a step of its own, up to where
         // this edit started (so Undo takes back the edit without the hits, and the hits after it
         // without the edit)
         auto closePass = [this, &entry] (juce::ValueTree& start, uint64_t& startMark)
         {
             if (! start.isValid() || startMark == 0) return;
-            undoHistory.push_back ({ std::move (start), entry.before, -1, startMark, editMark });
+            undoHistory.push_back ({ recordedBefore (start, entry.before), entry.before, -1, startMark, editMark });
             startMark = 0;
         };
         closePass (overdubHistoryStart, overdubStartMark);
@@ -1429,6 +1569,13 @@ void SliceLabProcessor::pushUndo (HistoryEntry entry)
     {
         // passes going on (and a take with no hits yet) start again from after the edit
         const auto& after = undoHistory.back().after;
+        if (workFit.active)
+        {
+            // Preserve the pre-growth patterns for the first recorded hit. The longer
+            // version needs its own mark if it is saved before the empty pass ends.
+            workFit.markBefore = editMark;
+            editMark = workFit.mark = ++lastEditMark;
+        }
         if (overdubOpen) overdubHistoryStart = after;
         if (eraseOpen) eraseHistoryStart = after;
         if (takeHistoryStart.isValid()) takeHistoryStart = after;
@@ -1446,15 +1593,17 @@ void SliceLabProcessor::restartRecordingSteps()
 
 void SliceLabProcessor::redo()
 {
+    const std::lock_guard<std::recursive_mutex> queues (recordingQueues);
     if (historyDepth != 0) return;
     // hits still on their way go in first: anything recorded since the Undo means there's nothing
     // to redo (it would go over them)
     drainRecordedHits();
-    drainDrumRecording();
     drainErased();
+    drainDrumRecording();
     endEraseHistory();
     const struct RestartErase { SliceLabProcessor& p; ~RestartErase() { if (p.isErasing()) p.eraseHistoryStart = p.makeStateTree (true); } } restart { *this };
-    if (redoHistory.empty()) return;
+    if (redoHistory.empty() || ! canApplyCapture (redoHistory.back())) return;
+    workFit = {};
     auto entry = std::move (redoHistory.back());
     redoHistory.pop_back();
     auto current = makeStateTree (true);
@@ -1467,6 +1616,7 @@ void SliceLabProcessor::redo()
 
 void SliceLabProcessor::setSlicesLive (const std::vector<Slice>& slices)
 {
+    const std::lock_guard<std::recursive_mutex> stateLock (recordingQueues);
     {
         const juce::SpinLock::ScopedLockType lock (dataLock);
         data.slices = slices;
@@ -1499,6 +1649,7 @@ void SliceLabProcessor::setSliceParams (int index, const std::function<void (Sli
 
 void SliceLabProcessor::setSelectedSlice (int i)
 {
+    const std::lock_guard<std::recursive_mutex> stateLock (recordingQueues);
     selectedSlice = juce::jlimit (0, juce::jmax (0, (int) data.slices.size() - 1), i);
     ++dataVersion;
 }
@@ -1723,6 +1874,7 @@ void SliceLabProcessor::armRecording()
     if (st == (int) RecState::armed || st == (int) RecState::recording) return;
     const HistoryEdit history (*this);
     capturedTakeAudio = juce::var{};
+    ++takeSerial;
     const juce::SpinLock::ScopedLockType lock (recBufferLock);
     recState.store ((int) RecState::idle);   // the audio thread leaves the buffer alone while idle
     recRate = hostRate;
@@ -1744,18 +1896,60 @@ void SliceLabProcessor::startRecording()
 
 void SliceLabProcessor::stopRecording()
 {
+    if (! disarmIfNotStarted() && getRecState() == RecState::recording) stopRequested.store (true);
+}
+
+bool SliceLabProcessor::disarmIfNotStarted()
+{
+    // recordBlock starts a take under this lock (a try-lock: the audio thread never waits for it)
+    const juce::SpinLock::ScopedLockType lock (recBufferLock);
     const int st = recState.load();
-    if (st == (int) RecState::recording) stopRequested.store (true);
-    else if (st == (int) RecState::armed) recState.store ((int) RecState::idle);   // nothing recorded yet
+    if (st == (int) RecState::armed)
+    {
+        recState.store ((int) RecState::idle);
+        startRequested.store (false);
+        return true;
+    }
+    return st == (int) RecState::idle;
+}
+
+void SliceLabProcessor::endTakeNow()
+{
+    // recordBlock writes the take under this lock, so with it held nothing is half written: the take
+    // ends here, at what has been recorded (the audio thread skips at most the block it would have
+    // written while this is held)
+    const juce::SpinLock::ScopedLockType lock (recBufferLock);
+    if (recState.load() == (int) RecState::recording)
+    {
+        stopRequested.store (false);
+        recState.store ((int) RecState::done, std::memory_order_release);
+    }
+    else if (recState.load() == (int) RecState::armed)
+    {
+        recState.store ((int) RecState::idle);
+        startRequested.store (false);
+    }
 }
 
 void SliceLabProcessor::abandonRecording()
 {
+    const std::lock_guard<std::recursive_mutex> queues (recordingQueues);
+    workFit = {};
     // Pattern recording: stopped, and the hits on their way dropped (they were played into the set
     // that is going). The audio thread only adds to these FIFOs; reading them all empties them.
-    sequencer.stopDrumOverdub();
-    if (sequencer.getTakeState() != seq::TakeState::idle) sequencer.stopTake();
-    eraseHeld.store (false);
+    stopPatternInput();
+    {
+        const juce::SpinLock::ScopedLockType inputLock (dataLock);
+        ++inputGeneration;
+        const juce::AbstractFifo::ScopedRead discard (uiFifo, uiFifo.getNumReady());
+        bassUiEvent = 0;
+        drumUiHits = drumStepPads = seqStepPads = 0;
+        for (auto& channel : bassMap) channel.fill (0);
+        bassKeysDown.fill (0);
+        bass.allNotesOff();
+        bass2.allNotesOff();
+        for (auto& off : pendingOffs) off.used = false;
+    }
     auto empty = [] (juce::AbstractFifo& fifo) { const juce::AbstractFifo::ScopedRead r (fifo, fifo.getNumReady()); };
     empty (overdubFifo);
     empty (recFifo);
@@ -2069,10 +2263,139 @@ bool SliceLabProcessor::waitForRender (int timeoutMs) const
 }
 
 //==============================================================================
+namespace
+{
+    // The consumer lock prevents reuse of these slots. The producer can append beyond the prefix.
+    template <typename T, size_t N>
+    void peekQueue (const juce::AbstractFifo& fifo, const std::array<T, N>& items, int count, std::vector<T>& out)
+    {
+        int start1, size1, start2, size2;
+        fifo.prepareToRead (count, start1, size1, start2, size2);
+        out.reserve ((size_t) count);
+        out.insert (out.end(), items.data() + start1, items.data() + start1 + size1);
+        out.insert (out.end(), items.data() + start2, items.data() + start2 + size2);
+    }
+}
+
 void SliceLabProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
+    juce::ValueTree tree;
+    RecordingBatch batch;
+    {
+        const std::lock_guard<std::recursive_mutex> queues (recordingQueues);
+        if (loadingState.isValid())
+        {
+            juce::MemoryOutputStream out (destData, false);
+            loadingState.writeToStream (out);
+            return;
+        }
+        int hits, erases, drumHits;
+        {
+            // processBlock owns dataLock until all writes for the block have published.
+            // Never hold it for allocations, serialisation, history or a channel callback.
+            const juce::SpinLock::ScopedLockType lock (dataLock);
+            hits = recFifo.getNumReady();
+            erases = eraseFifo.getNumReady();
+            drumHits = overdubFifo.getNumReady();
+            batch.endBeat = sequencer.recordedThrough();
+        }
+        if (juce::MessageManager::existsAndIsCurrentThread())
+        {
+            drainRecordedHits (hits);
+            drainErased (erases);
+            drainDrumRecording (drumHits);
+            settleWorkFit();
+        }
+        else
+        {
+            peekQueue (recFifo, recHits, hits, batch.hits);
+            peekQueue (eraseFifo, eraseRequests, erases, batch.erases);
+            peekQueue (overdubFifo, overdubHits, drumHits, batch.drums);
+            // The private copy uses index + 1 as its temporary UID. No runtime UID goes to disk.
+            for (auto& h : batch.hits)   if (h.kind == seq::LaneKind::trackPad) h.trackUid = trackIndexForUid (h.trackUid) + 1;
+            for (auto& e : batch.erases) if (e.kind == seq::LaneKind::trackPad) e.trackUid = trackIndexForUid (e.trackUid) + 1;
+        }
+        batch.held = sequencer.heldNote();
+        tree = makeStateTree (false);
+    }
+    projectRecording (tree, batch);
     juce::MemoryOutputStream mos (destData, false);
-    makeStateTree (false).writeToStream (mos);
+    tree.writeToStream (mos);
+}
+
+void SliceLabProcessor::projectRecording (juce::ValueTree& tree, const RecordingBatch& batch)
+{
+    if (batch.hits.empty() && batch.erases.empty() && batch.drums.empty() && batch.held.note < 0) return;
+    const auto original = tree.getChildWithName ("SEQUENCER");
+    if (! original.isValid()) return;
+
+    seq::Sequencer copy;
+    const int count = tree.getChildWithName ("TRACKS").getNumChildren();
+    const auto uid = [count] (int i) { return juce::isPositiveAndBelow (i, count) ? i + 1 : 0; };
+    copy.fromTree (original, uid);
+    const int selected = uid (tree.getProperty ("currentTrack", 0));
+    copy.selectTrackWork (selected);
+    // toTree stores the foreground machine first.
+    copy.selectDrumWork (juce::jlimit (0, 1, (int) original.getChildWithName ("DRUM_WORK").getProperty ("machine", 0)));
+    copy.setHeldNote (batch.held);
+
+    applyHits (copy, batch.hits);
+    // A still-down key gets its gate up to this block, without releasing the key in the live take.
+    if (const auto held = copy.heldNote(); held.note >= 0 && batch.endBeat > held.beat
+        && (held.pattern == copy.bassWorkIndex() || juce::isPositiveAndBelow (held.pattern, copy.patternCount())))
+    {
+        copy.applyRecordedHit ({ seq::LaneKind::bass, 0, 0, held.note, true, batch.endBeat, held.pattern });
+        if (held.pattern == copy.bassWorkIndex()) mirrorRecordedWork (copy, held.pattern);
+    }
+    applyErases (copy, batch.erases);
+    applyOverdubHits (copy, batch.drums);
+    const int at = tree.indexOf (original);
+    tree.removeChild (at, nullptr);
+    tree.addChild (copy.toTree ([] (int id) { return id - 1; }), at, nullptr);
+}
+
+void SliceLabProcessor::applyPendingRecording (juce::ValueTree& root)
+{
+    // Compatibility with 1.1M states only. Working track UIDs were session-local in those files.
+    const auto pending = root.getChildWithName ("PENDING_RECORDING");
+    if (! pending.isValid()) return;
+    RecordingBatch batch;
+    const int selected = (int) root.getProperty ("currentTrack", 0);
+    const int count = root.getChildWithName ("TRACKS").getNumChildren();
+    const auto seqState = root.getChildWithName ("SEQUENCER");
+    const int machine = juce::jlimit (0, 1, (int) seqState.getChildWithName ("DRUM_WORK").getProperty ("machine", 0));
+    for (const auto& t : pending)
+    {
+        const int step = t.getProperty ("step", 0), pattern = t.getProperty ("pattern", 0);
+        const int note = t.getProperty ("note", 0), index = t.getProperty ("index", 0);
+        const int k = t.getProperty ("kind", 1);
+        const double beat = t.getProperty ("beat", 0.0);
+        const float velocity = (float) (double) t.getProperty ("velocity", 1.0);
+        if (! juce::isPositiveAndBelow (step, seq::kMaxSteps) || ! juce::isPositiveAndBelow (note, 128)
+            || ! juce::isPositiveAndBelow (k, seq::kNumLaneKinds) || ! juce::isPositiveAndBelow (index, kMaxSlices)
+            || ! std::isfinite (beat) || std::abs (beat) > 1.0e8 || ! std::isfinite (velocity)) continue;
+        const auto kind = (seq::LaneKind) k;
+        int track = 0;
+        if (kind == seq::LaneKind::trackPad)
+        {
+            if (! juce::isPositiveAndBelow (selected, count)) continue;
+            track = selected + 1;
+        }
+        if (t.hasType ("HELD"))
+            batch.held = { note, pattern, step, (size_t) (int) t.getProperty ("hit", 0), beat };
+        else if (t.hasType ("HIT") && batch.hits.size() < 511)
+            batch.hits.push_back ({ kind, index, track, note, t.getProperty ("off", false), beat, pattern, juce::jlimit (0.0f, 1.0f, velocity) });
+        else if (t.hasType ("ERASE") && batch.erases.size() < 511)
+            batch.erases.push_back ({ kind, index, track, pattern, step, machine });
+        else if (t.hasType ("DRUM") && batch.drums.size() < 255)
+        {
+            const int voice = t.getProperty ("voice", -1);
+            if (juce::isPositiveAndBelow (voice, DrumSynth::numVoices))
+                batch.drums.push_back ({ voice, step, t.getProperty ("accent", false), machine });
+        }
+    }
+    root.removeChild (pending, nullptr);
+    projectRecording (root, batch);
 }
 
 void SliceLabProcessor::removeViewState (juce::ValueTree& root)
@@ -2210,9 +2533,13 @@ juce::ValueTree SliceLabProcessor::makeStateTree (bool history)
 
 void SliceLabProcessor::setStateInformation (const void* bytes, int sizeInBytes)
 {
-    const auto root = juce::ValueTree::readFromData (bytes, (size_t) sizeInBytes);
+    auto root = juce::ValueTree::readFromData (bytes, (size_t) sizeInBytes);
     if (! root.hasType ("SLICELAB")) return;
+    applyPendingRecording (root);
+    const std::lock_guard<std::mutex> loading (loadLock);
+    std::unique_lock<std::recursive_mutex> queues (recordingQueues);
     abandonRecording();   // a new set: what was being recorded belongs to the one before
+    historyDepth = 0;
     historyStart = juce::ValueTree{};
     takeHistoryStart = juce::ValueTree{};
     learnedPreviousRoot = -1;
@@ -2220,6 +2547,16 @@ void SliceLabProcessor::setStateInformation (const void* bytes, int sizeInBytes)
     redoHistory.clear();
     editMark = ++lastEditMark;   // a new set: nothing to compare with what was there
     restoreStateTree (root, false);
+    // A hook may ask another thread for a snapshot while replacing its own channel data.
+    // That save sees the complete incoming tree and never walks half-restored effects.
+    if (auto* hook = channelHook.load(); hook != nullptr)
+    {
+        loadingState = root;
+        queues.unlock();
+        hook->readState (root);
+        queues.lock();
+        loadingState = {};
+    }
 }
 
 void SliceLabProcessor::restoreStateTree (const juce::ValueTree& root, bool history)
@@ -2374,6 +2711,8 @@ void SliceLabProcessor::restoreStateTree (const juce::ValueTree& root, bool hist
     if (history) requestRender (true);
     if (! history) chopsToTrack();
     // (on an undo or redo too: the hook leaves settings that didn't change as they are)
-    if (auto* hook = channelHook.load(); hook != nullptr)
-        hook->readState (root);
+    if (history)
+    {
+        if (auto* hook = channelHook.load(); hook != nullptr) hook->readState (root);
+    }
 }

@@ -8,6 +8,7 @@ int main()
 
     testEngine();
     testProcessor();
+    testRecordingSafety();
     testSampling();
     testBass();
     testDrums();

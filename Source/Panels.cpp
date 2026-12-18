@@ -147,6 +147,7 @@ ChopSettings ChopPanel::readSettings() const
 
 void ChopPanel::storeSettings()
 {
+    const auto settingsLock = proc.lockSettings();
     proc.chopSettings = readSettings();
 }
 

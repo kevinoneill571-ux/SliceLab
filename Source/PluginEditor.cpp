@@ -95,7 +95,7 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p, SliceLabHostOptions hostOp
     master.knob.setTooltip ("Master: the output level, from Off to 0 dB. Double-click for -12 dB.");
     masterAttachment = std::make_unique<juce::ParameterAttachment> (*proc.apvts.getParameter ("master"),
                                                                     [this] (float v) { master.knob.setValue (v); master.repaint(); });
-    master.knob.onGestureStart = [this] { proc.beginHistoryEdit(); masterAttachment->beginGesture(); };
+    master.knob.onGestureStart = [this] { proc.beginHistoryEdit ("master"); masterAttachment->beginGesture(); };
     master.knob.onGestureEnd   = [this] { masterAttachment->endGesture(); proc.endHistoryEdit(); };
     master.knob.onChange = [this]
     {
@@ -1358,7 +1358,7 @@ namespace
             slider.setColour (juce::Slider::thumbColourId, theme::bright);
             slider.setTooltip ("Click level: how loud the metronome is, on top of Master. 0 dB is the usual level; "
                                "double-click to go back there.");
-            slider.onDragStart = [this] { proc.beginHistoryEdit(); };
+            slider.onDragStart = [this] { proc.beginHistoryEdit ("click_level"); };
             slider.onDragEnd   = [this] { proc.endHistoryEdit(); };
             attachment = std::make_unique<juce::SliderParameterAttachment> (*proc.apvts.getParameter ("click_level"), slider);
             // after the attachment, which sets the parameter's own text
@@ -1591,7 +1591,7 @@ void SliceLabEditor::timerCallback()
         lastProjectCheck = now;
         showProjectChanged (host.projectHasChanges());
     }
-    proc.drainDrumRecording();   // the Drums page's Rec: pads played go into the working pattern
+    // (the Drums page's Rec, Tracks and Bass takes and Erase: the processor takes them in itself)
     {
         // the Grid kept playing on another page: when it stops, that page plays its own pattern again
         auto& sq = proc.getSequencerUnlocked();

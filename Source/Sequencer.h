@@ -226,6 +226,7 @@ namespace seq
         int index = 0, trackUid = 0;  // as a RecordedHit names its lane (bass: the bass lane)
         int pattern = 0;              // a pattern slot, or drumWorkIndex() / bassWorkIndex() for a working pattern
         int step = 0;                 // getStep() when it was asked for: wrapped by the lane's length
+        int machine = 0;              // for the Drums working pattern
     };
 
     /** A metronome click in the block being played. */
@@ -303,6 +304,8 @@ namespace seq
         /** The take records into the Bass or Tracks working pattern, overdubbing it until it's stopped. */
         bool takeIsOverdub() const noexcept { return takeLoops.load(); }
         double takeOrigin() const noexcept { return takeStart.load() - takeShift.load(); }   // in Live's beats
+        // End of the last processed take block. Read under the processor's data lock.
+        double recordedThrough() const noexcept { return takeThrough; }
         int takePattern() const noexcept { return takePat.load (std::memory_order_relaxed); }
         /** Audio thread, after process(): the clicks in this block. */
         int getClicks (const Click*& out) const noexcept { out = clicks.data(); return numClicks; }
@@ -368,6 +371,11 @@ namespace seq
         bool eraseStep (const EraseRequest&);
         /** Writes a recorded hit into its take pattern at its played position. */
         void applyRecordedHit (const RecordedHit&);
+        /** A bass note-on a take recorded whose note-off hasn't come yet (note -1: none). A save
+            made while that note-off is still queued keeps it, so the note's length survives. */
+        struct HeldNote { int note = -1; int pattern = -1; int step = 0; size_t hit = 0; double beat = 0.0; };
+        HeldNote heldNote() const noexcept { return held; }
+        void setHeldNote (const HeldNote& h) noexcept { held = h; }
 
         /** The pattern on screen: the Drums page's working pattern while that page is open, else the current one. */
         Pattern& pattern() noexcept { if (auto* w = workPattern()) return *w; return patterns[(size_t) patternIndex (current.load())]; }
@@ -516,8 +524,7 @@ namespace seq
         double lastEnd = 0.0;                  // where the last block ended, to notice Live jumping
         std::array<Click, 32> clicks {};
         int numClicks = 0;
-        double blockStart = 0.0, blockBeatsPerSample = 0.0;
-        struct HeldNote { int note = -1; int pattern = -1; int step = 0; size_t hit = 0; double beat = 0.0; };
+        double blockStart = 0.0, blockBeatsPerSample = 0.0, takeThrough = 0.0;
         HeldNote held;
         std::atomic<int> toolbarRoute { 0 };
         std::atomic<bool> internalPlay { false }, restartRequested { false }, paused { false };

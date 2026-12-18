@@ -70,6 +70,7 @@ void Sequencer::startTake (int index, std::optional<RecordingSource> source)
     takeSourceUid = source ? source->trackUid : 0;
     takeSourceKind = source ? (int) source->kind : -1;
     held = {};
+    takeThrough = 0.0;
     takeLoops.store (index == bassWorkIndex() || index == trackWorkIndex());
     if (takeLoops.load())
     {
@@ -164,6 +165,8 @@ void Sequencer::runTake (double hostStart, double hostEnd, double bps, int numSa
         return;
     }
     takeState.store ((int) st);
+
+    takeThrough = juce::jmax (0.0, juce::jmin (end, takeEnd.load()) - takeStart.load());
 
     // the click: every beat of the count-in, and of the take if Click is on
     const double cs = countStart.load(), ts = takeStart.load(), te = takeEnd.load();
@@ -1077,11 +1080,8 @@ bool Sequencer::moveStep (int index, int from, int to)
 
 bool Sequencer::eraseStep (const EraseRequest& e)
 {
-    Pattern* pat = nullptr;
-    if (e.pattern == drumWorkIndex()) { if (drumWorkMode.load()) pat = &drumWork; }
-    else if (e.pattern == bassWorkIndex()) { if (bassWorkMode.load()) pat = &bassWork; }
-    else if (e.pattern == trackWorkIndex()) { if (trackWorkMode.load()) pat = &trackWork; }
-    else if (e.pattern >= 0 && e.pattern < patternCount()) pat = &patterns[(size_t) e.pattern];
+    // The producer chose the destination. A state copy has no page open.
+    auto* pat = patternAt (e.pattern);
     if (pat == nullptr || e.step < 0) return false;
 
     const int len = juce::jlimit (1, kMaxSteps, pat->length);
@@ -1107,7 +1107,7 @@ void Sequencer::applyRecordedHit (const RecordedHit& h)
 
     if (h.kind == LaneKind::bass && h.off)
     {
-        if (held.note != h.note || held.pattern != h.pattern) return;
+        if (held.note != h.note || held.pattern != h.pattern || ! juce::isPositiveAndBelow (held.step, kMaxSteps)) return;
         const int ties = juce::jlimit (1, kMaxTies, (int) std::lround ((h.beat - held.beat) / sb));
         for (auto& l : pat.lanes)
             if (l.kind == LaneKind::bass)

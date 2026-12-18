@@ -155,7 +155,7 @@ void ParamKnob::mouseDown (const juce::MouseEvent& e)
     }
     dragStartNorm = norm;
     dragging = true;
-    proc.beginHistoryEdit();
+    proc.beginHistoryEdit (param.getParameterID());
     attachment.beginGesture();
 }
 
@@ -283,7 +283,7 @@ void MorphBar::mouseDown (const juce::MouseEvent& e)
         if (onContextMenu) onContextMenu();
         return;
     }
-    proc.beginHistoryEdit();
+    proc.beginHistoryEdit (param.getParameterID());
     attachment.beginGesture();
     attachment.setValueAsPartOfGesture (valueAt (e.x));
 }
@@ -498,6 +498,7 @@ void BassPresetBar::savePreset()
         if (name.isEmpty()) { safe->status ("Give the preset a name", true); return; }
         const auto file = bass_presets::saveUser (safe->proc.apvts, name);
         if (file == juce::File()) { safe->status ("Couldn't save the preset", true); return; }
+        const auto settingsLock = safe->proc.lockSettings();
         safe->proc.bassPresetName = file.getFileNameWithoutExtension();
         safe->refresh();
         safe->status ("Saved bass preset " + safe->proc.bassPresetName);

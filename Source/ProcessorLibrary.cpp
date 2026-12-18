@@ -583,12 +583,13 @@ SliceLabProcessor::ProgramInfo SliceLabProcessor::getProgramInfo (int index) con
 
 void SliceLabProcessor::timerCallback()
 {
+    std::unique_lock<std::recursive_mutex> stateLock (recordingQueues, std::try_to_lock);
+    if (! stateLock.owns_lock()) return;
     addLearnedRootToHistory();
     applyPendingProgramChange();
     syncDrumWorkMachine();
     syncTrackWork();
-    drainRecordedHits();
-    drainErased();
+    serviceRecording();   // the queues of recorded input, editor or not (see serviceRecording)
     if (stemRecording != nullptr && stemRecording->getState() == StemCapture::finished)
     {
         stemRecordingResult = std::make_unique<stems::Result> (stemRecording->finish());
@@ -605,6 +606,7 @@ void SliceLabProcessor::applyPendingProgramChange()
 
 void SliceLabProcessor::selectProgram (int index)
 {
+    const std::lock_guard<std::recursive_mutex> stateLock (recordingQueues);
     if (index < 0 || index >= (int) library.size() || index == currentProgram) return;
     switchProgram (index);
 }
@@ -742,6 +744,7 @@ int SliceLabProcessor::duplicateProgram (int index)
 
 void SliceLabProcessor::clearCurrentProgram()
 {
+    const std::lock_guard<std::recursive_mutex> stateLock (recordingQueues);
     library[(size_t) currentProgram]->name = "Program " + juce::String (currentProgram + 1);
     tune = {};
     selectedSlice = 0;
@@ -888,6 +891,7 @@ std::unique_ptr<SliceLabProcessor::ProgramSlot> SliceLabProcessor::programFromTr
 
 bool SliceLabProcessor::saveLibraryToFile (const juce::File& file, juce::String& error)
 {
+    const std::lock_guard<std::recursive_mutex> stateLock (recordingQueues);
     juce::ValueTree root ("SLICELAB_LIBRARY");
     root.setProperty ("version", 1, nullptr);
     for (int i = 0; i < (int) library.size(); ++i)

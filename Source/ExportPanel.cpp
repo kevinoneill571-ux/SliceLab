@@ -445,6 +445,7 @@ void ExportPanel::chooseFolder()
         host.chooseExportFolder ([safe = juce::Component::SafePointer<ExportPanel> (this)] (const juce::File& folder)
         {
             if (safe == nullptr || folder == juce::File()) return;
+            const auto settingsLock = safe->proc.lockSettings();
             safe->proc.exportPrefs.setProperty ("folder", folder.getFullPathName(), nullptr);
             safe->showFolder();
         });
@@ -457,6 +458,7 @@ void ExportPanel::chooseFolder()
                           [safe = juce::Component::SafePointer<ExportPanel> (this)] (const juce::FileChooser& fc)
     {
         if (safe == nullptr || fc.getResult() == juce::File()) return;
+        const auto settingsLock = safe->proc.lockSettings();
         safe->proc.exportPrefs.setProperty ("folder", fc.getResult().getFullPathName(), nullptr);
         safe->showFolder();
     });
@@ -472,6 +474,7 @@ void ExportPanel::setDefaultBars()
 
 void ExportPanel::savePrefs()
 {
+    const auto settingsLock = proc.lockSettings();
     auto& pr = proc.exportPrefs;
     pr.setProperty ("ends", juce::roundToInt (ends.getValue()), nullptr);
     pr.setProperty ("gridEnds", juce::roundToInt (gridEnds.getValue()), nullptr);
