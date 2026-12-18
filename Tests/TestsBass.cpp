@@ -343,6 +343,59 @@ void testBass()
             }
         }
 
+        // the Rec menu's take length, through the editor's Rec as you'd press it: a 4-bar take, then a 1-bar one
+        {
+            SliceLabProcessor p;
+            fresh (p);
+            p.viewMode = SliceLabProcessor::kBassPage;
+            std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+            ed->setSize (1343, 839);
+            auto* sle = dynamic_cast<SliceLabEditor*> (ed.get());
+            if (sle != nullptr) sle->setTouchLayout (true);
+            juce::Button* rec = nullptr;
+            for (auto* c : ed->getChildren())
+                if (auto* b = dynamic_cast<juce::Button*> (c); b != nullptr && b->getButtonText() == "Rec") rec = b;
+            BassView* bv = nullptr;
+            for (auto* c : ed->getChildren()) if ((bv = dynamic_cast<BassView*> (c)) != nullptr) break;
+            CHECK (rec != nullptr && bv != nullptr, "the Bass page's Rec");
+            if (rec != nullptr && bv != nullptr)
+            {
+                auto& sq = p.getSequencerUnlocked();
+                juce::AudioBuffer<float> io (2, 512);
+                const auto take = [&] (int note)
+                {
+                    rec->onClick();
+                    const int atStart = sq.bassWork.length;
+                    juce::MidiBuffer none;
+                    for (int b = 0; b < 2000 && sq.getTakeState() != seq::TakeState::recording; ++b) { io.clear(); p.processBlock (io, none); bv->tick(); }
+                    juce::MidiBuffer d, u;
+                    d.addEvent (juce::MidiMessage::noteOn (16, note, 1.0f), 0);
+                    u.addEvent (juce::MidiMessage::noteOff (16, note), 0);
+                    io.clear(); p.processBlock (io, d);
+                    for (int b = 0; b < 20; ++b) { io.clear(); p.processBlock (io, none); bv->tick(); }
+                    io.clear(); p.processBlock (io, u);
+                    p.drainRecordedHits();
+                    bv->tick();
+                    rec->onClick();   // Rec again: stop
+                    p.drainRecordedHits();
+                    bv->tick();
+                    return atStart;
+                };
+                sq.takeBars = 4;
+                const int first = take (40);
+                CHECK (first == 64 && sq.bassWork.length == 64, "a 4-bar take: a 4-bar pattern (" + std::to_string (sq.bassWork.length) + ")");
+                {
+                    const SliceLabProcessor::HistoryEdit edit (p);   // as the Rec menu sets it
+                    sq.takeBars = 1;
+                }
+                const int second = take (45);
+                const int slot = sq.bassWorkFrom.load();
+                CHECK (second == 16 && sq.bassWork.length == 16 && slot >= 0 && sq.patterns[(size_t) slot].length == 16,
+                       "then a 1-bar take: a new 1-bar pattern (at Rec " + std::to_string (second) + ", after "
+                       + std::to_string (sq.bassWork.length) + ", saved " + std::to_string (slot >= 0 ? sq.patterns[(size_t) slot].length : -1) + ")");
+            }
+        }
+
         // SliceBox's touch layout: the Bass page's step row shows one bar at a time, picked with the bar pager
         // as on the Drums page; one bar past the end is offered, and a note there lengthens the pattern
         {
