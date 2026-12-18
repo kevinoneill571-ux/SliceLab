@@ -1399,7 +1399,25 @@ int Sequencer::process (int numSamples, double sr, double bpm, bool hostPlaying,
         const int step = (int) std::floor ((start - workOrigin) / stepLen + 1.0e-9);
         shownStep.store (step < 0 ? -1 : step % len, std::memory_order_relaxed);
     }
-    else shownStep.store (-1, std::memory_order_relaxed);
+    else
+    {
+        // the pattern on screen (Seq page): its step, wherever a block of it plays now
+        const int cur = patternIndex (current.load (std::memory_order_relaxed));
+        int step = -1;
+        for (const auto& r : song.rows)
+        {
+            for (const auto& bk : r.blocks)
+            {
+                const double bs = bk.start * kBeatsPerBar, be = bk.end() * kBeatsPerBar;
+                if (patternIndex (bk.pattern) != cur || start < bs || start >= be) continue;
+                const auto& p = patterns[(size_t) cur];
+                step = (int) std::floor ((start - bs) / stepBeats (p.stepSize) + 1.0e-9) % juce::jlimit (1, kMaxSteps, p.length);
+                break;
+            }
+            if (step >= 0) break;
+        }
+        shownStep.store (step, std::memory_order_relaxed);
+    }
 
     auto playWindow = [&] (double a, double b, int sampleBase)
     {

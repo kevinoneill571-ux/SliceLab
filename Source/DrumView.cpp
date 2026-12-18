@@ -2220,6 +2220,11 @@ void SequencerView::tick()
         refresh();
     }
     for (auto& r : rows) r->cells.tick();
+    if (const double beat = proc.getSequencer().getSongBeat(); std::abs (beat - lastSongBeat) > 1.0e-6)
+    {
+        lastSongBeat = beat;
+        repaint (songStrip);
+    }
     if (slots != nullptr)
     {
         slots->tick();
@@ -2268,6 +2273,8 @@ void SequencerView::resized()
         slots->setBounds (slotArea);
         r.removeFromTop (8);
     }
+    songStrip = r.removeFromTop (18);
+    r.removeFromTop (6);
     gridHeader = r.removeFromTop (22);
     auto addRow = r.removeFromBottom (36);
     r.removeFromBottom (4);
@@ -2276,10 +2283,73 @@ void SequencerView::resized()
     layoutRows();
 }
 
+void SequencerView::paintSongStrip (juce::Graphics& g)
+{
+    const auto& sq = proc.getSequencer();
+    const auto& song = sq.song;
+    const double beat = sq.getSongBeat();
+    auto r = songStrip.toFloat();
+
+    // the position, as bar.beat, where the lane names are
+    auto label = r.removeFromLeft ((float) nameWidth).withTrimmedRight (8.0f);
+    g.setFont (theme::font (12.0f, true));
+    g.setColour (beat >= 0.0 ? theme::text : theme::textDim);
+    const juce::String where = beat >= 0.0
+        ? "BAR " + juce::String ((int) (beat / seq::kBeatsPerBar) + 1) + "." + juce::String ((int) std::fmod (beat, seq::kBeatsPerBar) + 1)
+        : juce::String ("SONG");
+    g.drawText (where, label, juce::Justification::centredLeft);
+
+    r.removeFromRight ((float) (lengthWidth + viewport.getScrollBarThickness()));
+    if (! rows.empty())
+    {
+        // lined up with the step cells
+        const auto& cells = rows.front()->cells;
+        const float x = (float) getLocalPoint (&cells, juce::Point<int> (0, 0)).x;
+        r = r.withLeft (x).withWidth ((float) cells.getWidth());
+    }
+    g.setColour (theme::bar);
+    g.fillRoundedRectangle (r, theme::corner (3.0f));
+    const int bars = juce::jmax (4, song.lengthBars(), song.loop ? song.loopEnd + 1 : 0,
+                                 beat >= 0.0 ? (int) (beat / seq::kBeatsPerBar) + 1 : 0);
+    const float bw = r.getWidth() / (float) bars;
+    const auto xOf = [&] (double bar) { return r.getX() + (float) bar * bw; };
+
+    if (song.loop)
+    {
+        g.setColour (theme::pale.withAlpha (0.12f));
+        g.fillRect (juce::Rectangle<float>::leftTopRightBottom (xOf (song.loopStart), r.getY(), xOf (song.loopEnd + 1), r.getBottom()));
+    }
+    // blocks: the pattern on screen bright, the rest faint
+    const int cur = sq.patternIndex (sq.current.load());
+    const bool work = sq.workPattern() != nullptr;
+    for (const auto& row : song.rows)
+        for (const auto& bk : row.blocks)
+        {
+            const bool mine = ! work && sq.patternIndex (bk.pattern) == cur;
+            g.setColour (mine ? theme::orange.withAlpha (0.8f) : theme::control.brighter (0.15f));
+            g.fillRoundedRectangle (juce::Rectangle<float>::leftTopRightBottom (xOf (bk.start) + 1.0f, r.getY() + 4.0f,
+                                                                                xOf (bk.end()) - 1.0f, r.getBottom() - 4.0f),
+                                    theme::corner (2.0f));
+        }
+    // bar lines, every 4 bars brighter when there's room
+    for (int b = 1; b < bars; ++b)
+    {
+        if (bw < 6.0f && b % 4 != 0) continue;
+        g.setColour (theme::outline.withAlpha (b % 4 == 0 ? 0.9f : 0.4f));
+        g.fillRect (xOf (b) - 0.5f, r.getY() + 2.0f, 1.0f, r.getHeight() - 4.0f);
+    }
+    if (beat >= 0.0)
+    {
+        g.setColour (theme::red);
+        g.fillRect (xOf (beat / seq::kBeatsPerBar) - 1.0f, r.getY(), 2.0f, r.getHeight());
+    }
+}
+
 void SequencerView::paint (juce::Graphics& g)
 {
     g.setColour (theme::bar);
     g.fillRoundedRectangle (bottomArea.toFloat(), theme::corner (5.0f));
+    paintSongStrip (g);
 
     // step numbers above the grid, lined up with the cells
     if (! rows.empty())

@@ -1002,6 +1002,10 @@ void testDrums()
             ed.reset (sp.createEditor());
             ed->setSize (1100, 880);
             snap ("_grid");
+            sp.viewMode = SliceLabProcessor::kSeqPage;
+            ed.reset (sp.createEditor());
+            ed->setSize (1100, 880);
+            snap ("_seq_song");   // the song strip over the steps, the on-screen pattern's blocks lit
             sp.editSequencer ([] (seq::Sequencer& s) { s.patterns[1].swing = 62; });
             sp.viewMode = SliceLabProcessor::kPatternsPage;
             ed.reset (sp.createEditor());
@@ -1084,6 +1088,17 @@ void testDrums()
             run (p, barLen / 512, nullptr, &head);
             CHECK (hitsOf (p, DrumSynth::kick) == 1 && hitsOf (p, DrumSynth::snare) == 1, "bar 3: pattern 2's snare");
             CHECK (p.getSequencer().getSongBeat() > 8.0, "the playhead follows Live");
+            {
+                // the Seq page's step light: the pattern on screen shows its step where a block of it plays
+                p.editSequencer ([] (seq::Sequencer& s) { s.current = 1; });
+                run (p, 1, nullptr, &head);
+                const int inBlock = p.getSequencer().getStep();
+                p.editSequencer ([] (seq::Sequencer& s) { s.current = 0; });
+                run (p, 1, nullptr, &head);
+                CHECK (inBlock >= 0 && inBlock < 16 && p.getSequencer().getStep() == -1,
+                       "song playing: the pattern on screen lights its step in its block, and none where it isn't placed ("
+                       + std::to_string (inBlock) + ")");
+            }
 
             // the bass row plays the bass notes, for their length
             p.editSequencer ([] (seq::Sequencer& s) { s.song.rows[1].blocks = { { 0, 0, 1 } }; s.song.rows[0].mute = true; });

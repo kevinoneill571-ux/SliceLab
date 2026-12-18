@@ -345,7 +345,12 @@ private:
     GrooveControls groove;
     std::vector<int> shownPages { 0 };
     juce::Rectangle<int> gridHeader, bottomArea;
+    /** Where the song is: the arrangement in a strip, the blocks of the pattern on screen lit,
+        and a playhead while the song plays. */
+    juce::Rectangle<int> songStrip;
+    void paintSongStrip (juce::Graphics&);
     int lastVersion = -1, lastProgramSwitch = -1;
+    double lastSongBeat = -2.0;
 
     static constexpr int rowHeight = 34, subRowHeight = 30, nameWidth = 190, msWidth = 64, lengthWidth = 76;
     friend struct Row;
