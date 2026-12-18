@@ -531,6 +531,9 @@ The plugin switches to the **TRACKS** view (use the EDIT / TRACKS switch at the 
 Double-click **`Tools/build-and-install.command`** in Finder. It gets the latest changes for the
 branch you have checked out, builds SliceLab, runs the tests and installs the VST3, AU and app.
 Restart Ableton Live (or rescan plugins) afterwards. The first run takes several minutes.
+It skips the tests when the same test program already passed (see `Tools/run-tests.sh`).
+
+While working on SliceLab, **`Tools/run-tests.sh`** builds and runs only the tests: the quick loop.
 
 To try a branch with work in progress (for example, Claude's branch):
 

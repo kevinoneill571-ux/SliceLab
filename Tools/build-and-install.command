@@ -40,16 +40,22 @@ export PATH="$ROOT/.tools/venv/bin:$PATH"
 
 say "Building (the first build takes a while)"
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release >/dev/null
-cmake --build build
+# just the plugin, the app and the tests (not the calibration tool, which installing doesn't need)
+cmake --build build --target SliceLab_All SliceLabTests
 
 say "Running the tests"
 trap - ERR
-if ! build/SliceLabTests_artefacts/Release/SliceLabTests > build/test-results.txt 2>&1; then
+# Tools/run-tests.sh stamps the test program after a pass; the same program passed already: no second run
+TESTS=build/SliceLabTests_artefacts/Release/SliceLabTests
+if [ -f build/tests-passed.sha ] && [ "$(shasum -a 256 "$TESTS" | cut -d' ' -f1)" = "$(cat build/tests-passed.sha)" ]; then
+  printf 'These tests already passed on this build (skipped).\n'
+elif ! "$TESTS" > build/test-results.txt 2>&1; then
   grep "FAIL" build/test-results.txt || true
   printf '\nSome tests failed (full list in build/test-results.txt).\n'
   read -r -p "Install anyway? Type y and press Return, or just Return to stop: " answer
   [ "$answer" = "y" ] || { read -r -p "Nothing was installed. Press Return to close." _; exit 1; }
 else
+  shasum -a 256 "$TESTS" | cut -d' ' -f1 > build/tests-passed.sha
   printf 'All tests passed.\n'
 fi
 trap 'fail "Something went wrong (see above)."' ERR
@@ -66,4 +72,4 @@ ditto "$A/Standalone/SliceLab.app" /Applications/SliceLab.app
 
 say "Done: SliceLab $(git rev-parse --short HEAD) is installed."
 printf 'Restart Ableton Live (or rescan plugins) to load the new version.\n'
-read -r -p "Press Return to close." _
+read -r -p "Press Return to close." _ || true   # (run without a terminal: nothing to wait for)
