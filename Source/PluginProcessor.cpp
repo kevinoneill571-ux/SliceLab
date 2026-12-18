@@ -195,7 +195,9 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
 
     double hostBpm = 120.0, hostPpq = 0.0, barStartPpq = -1.0, beatsPerBar = 4.0;
     bool hostPlaying = false, gotBpm = false;
-    if (auto* ph = getPlayHead(); ph != nullptr && ! standaloneApp)
+    // a host's play head (a DAW, or an offline render's clock), not the standalone app's own:
+    // the app plays by its own clock unless told otherwise (usePlayHeadAsClock)
+    if (auto* ph = getPlayHead(); ph != nullptr && (! standaloneApp || playHeadIsClock))
         if (const auto info = ph->getPosition())
         {
             if (const auto bpm = info->getBpm())
@@ -809,6 +811,7 @@ std::unique_ptr<SliceLabProcessor> SliceLabProcessor::createRenderCopy()
     waitForRender (10000);   // the tempo / pitch render must not swap in while it's copied
     auto c = std::make_unique<SliceLabProcessor>();
     c->stopTimer();
+    c->usePlayHeadAsClock (true);   // the render drives it, in the standalone app as in a DAW
     c->apvts.replaceState (apvts.copyState());
     c->data = data;
     c->tune = tune;

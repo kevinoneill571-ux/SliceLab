@@ -421,4 +421,94 @@ void testStems()
         }
         tmp.deleteRecursively();
     }
+
+    std::cout << "Export renders the same in the standalone app as in the plug-in\n";
+    {
+        const auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("SliceLabStemStandalone");
+        tmp.deleteRecursively();
+        auto readWav = [] (const juce::File& f)
+        {
+            juce::WavAudioFormat wav;
+            juce::AudioBuffer<float> b;
+            if (auto r = std::unique_ptr<juce::AudioFormatReader> (wav.createReaderFor (f.createInputStream().release(), true)))
+            {
+                b.setSize ((int) r->numChannels, (int) r->lengthInSamples);
+                r->read (&b, 0, (int) r->lengthInSamples, 0, true, true);
+            }
+            return b;
+        };
+        struct Outcome { int files = 0, silent = 0, samples = 0; juce::String error; };
+        // a kick and a snare in pattern 1, on the Grid's Drums row for 2 bars; rendered as the app
+        // or the plug-in would make the processor
+        auto exportAs = [&] (bool standalone, bool song, bool perVoice)
+        {
+            juce::PluginHostType::jucePlugInClientCurrentWrapperType = standalone ? juce::AudioProcessor::wrapperType_Standalone
+                                                                                  : juce::AudioProcessor::wrapperType_Undefined;
+            Outcome o;
+            {
+                SliceLabProcessor p;
+                p.setPlayConfigDetails (0, 2, 48000.0, 512);
+                p.prepareToPlay (48000.0, 512);
+                p.editSequencer ([] (seq::Sequencer& s)
+                {
+                    auto& lanes = s.patterns[0].lanes;
+                    for (auto& l : lanes) l.clear();
+                    for (int i : { 0, 8 }) lanes[1].steps[(size_t) i].on = true;   // kick
+                    for (int i : { 4, 12 }) lanes[2].steps[(size_t) i].on = true;  // snare
+                }, false);
+                p.editSequencer ([] (seq::Sequencer& s)   // (the Grid's Drums row is there once a pattern has drums)
+                {
+                    for (auto& r : s.song.rows)
+                        if (r.kind == seq::RowKind::drums) r.blocks = { { 0, 0, 2 } };
+                }, false);
+                std::array<juce::String, stems::mixIndex + 1> names;
+                for (int k = 0; k <= stems::mixIndex; ++k) names[(size_t) k] = p.getStemName (k);
+                if (song)
+                {
+                    juce::StringArray rows;
+                    for (const auto& r : p.getSequencer().song.rows) rows.add (juce::String ((int) r.kind) + ":" + juce::String ((int) r.blocks.size()));
+                    CHECK (p.getSequencer().song.lengthBars() == 2, "the Grid: 2 bars of drums (rows " + rows.joinIntoString (" ").toStdString() + ")");
+                }
+                stems::Settings st;
+                st.bars = 1;
+                st.bpm = 120.0;
+                st.sampleRate = 48000.0;
+                st.song = song;
+                st.songEnds = stems::Settings::endsCut;
+                st.drumsPerVoice = perVoice;
+                st.folder = tmp.getChildFile (juce::String (standalone ? "app" : "plugin") + (song ? "-song" : "-pattern") + (perVoice ? "-voices" : "-drums"));
+                const auto before = p.getSequencer().isRunning();
+                auto copy = p.createRenderCopy();
+                const auto r = stems::renderPattern (*copy, st, names);
+                CHECK (p.getSequencer().isRunning() == before && ! p.getSequencer().isInternalPlay(), "rendering leaves the set as it was");
+                o.error = r.error;
+                o.files = r.files.size();
+                for (const auto& f : r.files)
+                {
+                    const auto b = readWav (f);
+                    o.samples = b.getNumSamples();
+                    if (b.getMagnitude (0, 0, b.getNumSamples()) < 1.0e-3f) ++o.silent;
+                }
+            }
+            juce::PluginHostType::jucePlugInClientCurrentWrapperType = juce::AudioProcessor::wrapperType_Undefined;
+            return o;
+        };
+        auto said = [] (const Outcome& o)
+        {
+            return std::to_string (o.files) + " files, " + std::to_string (o.silent) + " silent, "
+                 + std::to_string (o.samples) + " samples " + o.error.toStdString();
+        };
+        for (const bool song : { false, true })
+            for (const bool perVoice : { true, false })
+            {
+                const auto app = exportAs (true, song, perVoice), plugin = exportAs (false, song, perVoice);
+                const int expected = perVoice ? 2 : 1;
+                const int length = song ? 2 * 96000 : 96000;
+                const auto what = std::string (song ? "the Grid song" : "a pattern") + (perVoice ? ", a file per drum voice" : ", one Drums file");
+                CHECK (plugin.files == expected && plugin.silent == 0 && plugin.samples == length, "plug-in: " + what + ": " + said (plugin));
+                CHECK (app.files == plugin.files && app.silent == 0 && app.samples == plugin.samples,
+                       "standalone app: " + what + ", the same: " + said (app));
+            }
+        tmp.deleteRecursively();
+    }
 }

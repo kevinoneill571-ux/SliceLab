@@ -646,6 +646,10 @@ public:
     /** A second SliceLab with the same sounds (program on screen, tracks, bass, drums, sequencer)
         to render stems offline with, away from the one playing in Live. Message thread. */
     std::unique_ptr<SliceLabProcessor> createRenderCopy();
+    /** The play head given to this processor is its clock, even in the standalone app (which
+        otherwise plays by its own clock and ignores one): set on a render copy, so an offline
+        render's position and tempo drive it wherever it runs. */
+    void usePlayHeadAsClock (bool on) noexcept { playHeadIsClock = on; }
 
     /** Record from Live, owned here so it keeps going with the window closed. When Live stops,
         the processor's timer closes the files and leaves the result for the Export panel. */
@@ -841,6 +845,7 @@ private:
         channels as the audio interface opens. */
     static BusesProperties makeBuses();
     const bool standaloneApp;
+    bool playHeadIsClock = false;   // usePlayHeadAsClock
     std::atomic<int> numAudioInputs { 0 };
     std::atomic<double> ownTempo { 120.0 }, playingBpm { 120.0 };
     std::atomic<bool> ownTempoChosen { false }, livePlaying { false };
