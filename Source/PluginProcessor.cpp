@@ -689,7 +689,7 @@ int SliceLabProcessor::deleteLastTake()
 
 int SliceLabProcessor::startRecordingTake (juce::String& error, std::optional<seq::RecordingSource> source)
 {
-    if (! source) source = seq::RecordingSource { seq::LaneKind::chop, 0 };
+    if (! source) { error = "Pick a track to record."; return -1; }   // chops are recorded on a track of their own
     if (source->kind == seq::LaneKind::trackPad && trackIndexForUid (source->trackUid) < 0)
     {
         error = "Select a track before recording a pattern.";
@@ -3400,6 +3400,44 @@ int SliceLabProcessor::pullPart (const SliceLabProcessor& source, const Pullable
     return slot;
 }
 
+int SliceLabProcessor::trackOfSampleOnScreen (juce::String& error)
+{
+    auto sound = trackOfProgramOnScreen (error);
+    if (sound == nullptr) return -1;
+    for (int t = 0; t < (int) tracks.size(); ++t)
+        if (sameSound (*tracks[(size_t) t], *sound)) return t;
+    const HistoryEdit history (*this);
+    if ((int) tracks.size() >= kMaxTracks) { error = "You can have up to 16 tracks, one per MIDI channel"; return -1; }
+    sound->midiChannel = nextFreeChannel();
+    addTrack (std::move (sound));
+    return currentTrack;
+}
+
+void SliceLabProcessor::chopsToTrack()
+{
+    bool any = false;
+    for (const auto& p : sequencer.patterns)
+        for (const auto& l : p.lanes) any = any || l.kind == seq::LaneKind::chop;
+    if (! any || (int) tracks.size() >= kMaxTracks) return;
+    juce::String error;
+    auto sound = trackOfProgramOnScreen (error);
+    if (sound == nullptr) return;
+    sound->midiChannel = nextFreeChannel();
+    const int shown = currentTrack.load(), pad = selectedTrackPad;
+    addTrack (std::move (sound));
+    const int uid = tracks.back()->uid;
+    if (tracks.size() > 1) { currentTrack = shown; selectedTrackPad = pad; }   // the Tracks page stays as it was
+    editSequencer ([uid] (seq::Sequencer& s)
+    {
+        for (auto& p : s.patterns)
+            for (auto& l : p.lanes)
+                if (l.kind == seq::LaneKind::chop) { l.kind = seq::LaneKind::trackPad; l.trackUid = uid; }   // chop n is pad n
+        for (auto& row : s.song.rows)
+            if (row.kind == seq::RowKind::chops) { row.kind = seq::RowKind::track; row.trackUid = uid; }   // same place, same blocks
+    }, false);
+    syncTrackWork();
+}
+
 //==============================================================================
 // Sample library
 //==============================================================================
@@ -4054,6 +4092,7 @@ void SliceLabProcessor::restoreStateTree (const juce::ValueTree& root, bool hist
 
     publish (std::move (d), true);
     if (history) requestRender (true);
+    if (! history) chopsToTrack();
     if (auto* hook = channelHook.load(); hook != nullptr && ! history)
         hook->readState (root);
 }

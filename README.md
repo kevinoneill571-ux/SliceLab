@@ -298,7 +298,7 @@ keep ringing between hits, as the circuit does, so fast repeats don't restart fr
   writes a fresh kit.
 
 ## Sequencer
-A step sequencer runs across the whole plugin: it plays the drums, and also **chops** and **track pads**.
+A step sequencer runs across the whole plugin: it plays the drums, the bass and **track pads** (a chopped sample plays in patterns once it's a track).
 
 - **16 patterns** to start, and a new one is added whenever you record or save with all of them in use (up to 999), with up to **256 steps** per pattern (16 bars of 16ths).
   Each pattern belongs to one instrument: Drums Analog, Drums Hybrid, Bass, the Edit page's chops, or one sample
@@ -327,8 +327,8 @@ A step sequencer runs across the whole plugin: it plays the drums, and also **ch
 - **Groove**: **Swing** pushes every second step later (Off = straight, 66% feels like triplets), **Prob** is the
   chance for Prob steps, **Flam** is the grace hit's spacing, **Step size** (1/8, 1/8T, 1/16, 1/16T, 1/32) and
   **Length** (1-256 steps) belong to the pattern.
-- **SEQUENCER page**: every lane of the pattern on one grid. **+ ADD LANE** adds a drum voice, a **chop** of the
-  program on screen (the Edit page's sample) or a **pad of one of your tracks** (up to 24 lanes). Choosing a lane
+- **SEQUENCER page**: every lane of the pattern on one grid. **+ ADD LANE** adds a drum voice, the bass or a **pad of one
+  of your tracks** (up to 24 lanes). Choosing a lane
   for a different instrument opens a separate pattern. Click a lane's
   name to change its sound, clear it or remove it. **M** mutes a lane, **S** solos it (solo wins over mute), and **Length** gives a lane
   its own length (Pat = the pattern's), so lanes of 3 or 5 steps loop against 16 for polyrhythms.
@@ -394,7 +394,7 @@ Grid's blocks. A set saved on the old Patterns page opens on the Sequencer page.
 
 ## Grid (the song)
 The **GRID** page builds a song from your patterns, one row per instrument: the **drums** (a **Drums Analog**
-and a **Drums Hybrid** row, one per drum machine), the **chops** of the program on screen, the **bass**, and each
+and a **Drums Hybrid** row, one per drum machine), the **bass**, and each
 **track**, in the order you made them (track 1 at the top). A row shows up as soon as a pattern has steps for
 that instrument. A drum pattern goes on the row of the machine it was made on, and that row's drop-down only
 lists those patterns; both Drums rows can play at once. Sets saved before there were two rows move their Hybrid
@@ -469,6 +469,13 @@ Once a sample is chopped, press the red **SLICE TO NEW TRACK** button. SliceLab 
 and its chops into a new track and puts them on pads in order: chop 1 on pad 1, chop 2 on pad 2, and so on.
 The plugin switches to the **TRACKS** view (use the EDIT / TRACKS switch at the top left to go back).
 
+- **Rec on the Edit page** does it for you: the chopped sample becomes a track (or, if a track already plays it
+  exactly as it is, that track), and Rec records a new pattern of its pads on the Tracks page. The Edit page is
+  where you prepare a sample; its pads play on screen, and a track is what goes into patterns and on the Grid.
+- **Sets from before** chops were tracks: patterns that played the Edit page's chops open as a new track of the
+  sample that was on screen (the sound they played), chop 1 on pad 1 and so on, and the Grid's Chops row becomes
+  that track's row, with the same blocks.
+
 - **Your pads play what's on screen.** Pads and clips on SliceLab's own track arrive on MIDI channel 1,
   which always plays the page you're looking at: the program on the Edit page, the track shown on the
   Tracks page (page to another track and the pads play that one), or the bass or drums on their pages.
@@ -498,8 +505,8 @@ The plugin switches to the **TRACKS** view (use the EDIT / TRACKS switch at the 
   in the bar's menu gives an empty one without recording. The menu also opens another of the track's
   patterns, **Duplicates** this one as a new pattern (for a variation) and **Clears** this pattern's steps.
   Deleting a pattern (the bar's menu, here or on the Seq page) empties it. Each track remembers the pattern it's on.
-  While the Grid plays, it plays in place of that track's Grid row. (On the other pages, Rec still records the
-  selected track into a new pattern.)
+  While the Grid plays, it plays in place of that track's Grid row. (On the Seq and Grid pages, Rec records the
+  selected track into a new pattern; on the Edit page, see above.)
 - Each track keeps its own copy of the audio. Editing the sample afterwards doesn't change your tracks.
 - **SAVE FILE** writes the track (audio, chops and pads) to a `.slicetrack` file. **LOAD FILE**
   (or dragging a `.slicetrack` onto the plugin) adds it as a new track on the next free channel.

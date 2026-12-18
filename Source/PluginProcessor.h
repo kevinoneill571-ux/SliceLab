@@ -178,6 +178,9 @@ public:
     /** Copies the current sample and its chops into a new track on the next free MIDI channel.
         Returns the new track's index, or -1 (with `error` set). */
     int sliceToNewTrack (juce::String& error);
+    /** The track that plays the sample on screen as it is: one with the same sound, or a new one (with Undo).
+        Its index, or -1 with error set. */
+    int trackOfSampleOnScreen (juce::String& error);
 
     //==============================================================================
     // Pull from project: one instrument's part of a pattern from another set, with what it needs
@@ -282,6 +285,10 @@ public:
     int  nextFreeChannel() const;
     /** A new track of the program on screen, as Slice to New Track makes it (nullptr with `error`). */
     std::unique_ptr<slicelab::Track> trackOfProgramOnScreen (juce::String& error) const;
+    /** A set from before chops were tracks: its chop lanes (which played whatever sample was on the
+        Edit page) become a new track of the sample on screen, the sound they played, with the Grid's
+        Chops row as its row. Left as they were if there's no chopped sample or no room for a track. */
+    void chopsToTrack();
     const seq::Pattern* pullSource (int pattern, juce::String* name = nullptr, int* machine = nullptr) const;
 
     bool saveTrackToFile (int index, const juce::File& file, juce::String& error);

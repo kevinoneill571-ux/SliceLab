@@ -2020,11 +2020,6 @@ void SequencerView::addSoundItems (juce::PopupMenu& m)
     m.addSubMenu ("Drums", drums);
     m.addItem (50, "Bass (notes for the bass synth)");
 
-    juce::PopupMenu chops;
-    const int numChops = juce::jmin ((int) proc.getData().slices.size(), SliceLabProcessor::kMaxSlices);
-    for (int i = 0; i < numChops; ++i) chops.addItem (1000 + i, "Chop " + juce::String (i + 1) + "  (pad " + seq_ui::padName (i) + ")");
-    const auto progName = proc.getProgramInfo (proc.getCurrentProgramIndex()).name;
-    m.addSubMenu ("Chops of " + (progName.isNotEmpty() ? progName : juce::String ("the program on screen")), chops, numChops > 0);
 
     for (int t = 0; t < proc.getNumTracks(); ++t)
     {
@@ -2048,7 +2043,6 @@ void SequencerView::applySound (int lane, int id)
         proto.trackUid = proc.getTrack (t).uid;
         proto.index = (id - 10000) % 200;
     }
-    else if (id >= 1000) { proto.kind = seq::LaneKind::chop; proto.index = id - 1000; }
     else if (id >= 100)  { proto.kind = seq::LaneKind::drum; proto.index = id - 100; }
     else if (id == 50)   { proto.kind = seq::LaneKind::bass; proto.index = 0; }
     else return;

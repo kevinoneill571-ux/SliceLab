@@ -1024,6 +1024,7 @@ void SliceLabEditor::refreshToolbarPlayback()
     else if (drumRecording) recLine = "Recording Drums" + separator + "Rec again to stop";
     else if (drumMode())  recLine = "Rec: a new drum pattern (Shift: overdub)";
     else if (bassMode())  recLine = "Rec: a new bass pattern (Shift: overdub)";
+    else if (editPage() && ! proc.getData().slices.empty()) recLine = "Rec: this sample's pads, on a track";
     else if (track != nullptr) recLine = "Rec: a new pattern for Track " + juce::String (index + 1) + " (Shift: overdub)";
     else recLine = "Rec: select a track to record";
     toolbarTarget.setText (playLine + "\n" + recLine, juce::dontSendNotification);
@@ -1042,13 +1043,17 @@ void SliceLabEditor::refreshToolbarPlayback()
     const bool countingIn = takeState == seq::TakeState::armed || takeState == seq::TakeState::countIn;
     toolbarRecord.setButtonText (countingIn ? juce::String (s.countInBeatsLeft()) : juce::String ("Rec"));
     toolbarRecord.setToggleState (taking || drumRecording, juce::dontSendNotification);
-    toolbarRecord.setEnabled (taking || bassMode() || drumMode() || track != nullptr);
+    const bool chopped = proc.getData().hasAudio() && ! proc.getData().slices.empty();
+    toolbarRecord.setEnabled (taking || bassMode() || drumMode() || track != nullptr || (editPage() && chopped));
     toolbarRecord.setTooltip (taking ? (s.takeIsOverdub() ? "Stop recording; the pattern keeps playing"
                                                             : "Finish the take and keep the pattern playing")
                               : drumRecording ? "Stop recording; the pattern keeps playing"
                                      : bassMode() ? "Record a new bass pattern as it loops (from a stop, after a count-in), straight into "
                                                     "a pattern the Seq and Grid pages show. Rec again to stop; Undo takes it back. "
                                                     "Shift+Rec (or Overdub) records on top of the pattern you're on instead."
+                                     : editPage() ? "Record this sample's pads: it becomes a track (or goes to the track that already "
+                                                    "plays it, as it is now), and Rec records a new pattern of its pads on the Tracks page. "
+                                                    "Rec again to stop; Undo takes it back."
                                      : drumMode() ? "Record a new drum pattern of the pads as it loops (from a stop, after a count-in), "
                                                     "straight into a pattern the Seq and Grid pages show. Rec again to stop; Undo takes it back. "
                                                     "Shift+Rec (or Overdub) records on top of the pattern you're on instead."
@@ -1137,6 +1142,21 @@ void SliceLabEditor::toggleToolbarRecord()
     {
         // Drums, Tracks and Bass: Rec records a new pattern; Shift+Rec (or Overdub) adds to the one you're on
         recordPagePattern (juce::ModifierKeys::currentModifiers.isShiftDown());
+        return;
+    }
+    else if (editPage())
+    {
+        // the Edit page: the chopped sample becomes a track (or the track that already plays it), recorded on its page
+        juce::String error;
+        const int before = proc.getNumTracks();
+        const int index = proc.trackOfSampleOnScreen (error);
+        if (index < 0) { setStatus (error + ", then Rec records its pads on a track.", true); return; }
+        setViewMode (1);
+        gotoTrack (index);
+        recordPagePattern (false);
+        const auto& t = proc.getTrack (index);
+        setStatus ((proc.getNumTracks() > before ? "Made Track " : "On Track ") + juce::String (index + 1) + " (" + t.name
+                   + "), which plays this sample's chops: recording a new pattern of its pads. Rec again to stop.");
         return;
     }
     else

@@ -1249,10 +1249,10 @@ int main()
                     stopButton->onClick();
                     p.processBlock (io, empty);
 
-                    pages->setSelected (pageButton (2), true);
+                    pages->setSelected (pageButton (8), true);
                     p.currentTrack = 0;
                     rec->onClick();
-                    CHECK (advance (seq::TakeState::recording), "Edit can arm a take for the selected track");
+                    CHECK (advance (seq::TakeState::recording), "the Grid can arm a take for the selected track");
                     p.currentTrack = 1;
                     pages->setSelected (pageButton (3), true);
                     sendMixedHits();
@@ -1260,6 +1260,33 @@ int main()
                     stopButton->onClick();
                 }
             }
+        }
+
+        std::cout << "Edit page Rec: the sample becomes a track\n";
+        {
+            SliceLabProcessor p;
+            p.setPlayConfigDetails (0, 2, SR, 512);
+            p.prepareToPlay (SR, 512);
+            juce::String error;
+            p.loadFile (tmp, error);
+            p.viewMode = 0;
+            std::unique_ptr<juce::AudioProcessorEditor> editor (p.createEditor());
+            juce::Button* rec = nullptr;
+            for (auto* child : editor->getChildren())
+                if (auto* button = dynamic_cast<juce::Button*> (child); button != nullptr && button->getButtonText() == "Rec") rec = button;
+            CHECK (rec != nullptr && p.getNumTracks() == 0 && rec->isEnabled(), "on the Edit page, Rec is there for a chopped sample with no tracks yet");
+            if (rec != nullptr)
+            {
+                rec->onClick();
+                const auto source = p.getSequencer().getRecordingSource();
+                CHECK (p.getNumTracks() == 1 && p.viewMode.load() == 1 && p.currentTrack.load() == 0
+                       && p.getSequencer().getTakeState() != seq::TakeState::idle
+                       && source && source->kind == seq::LaneKind::trackPad && source->trackUid == p.getTrack (0).uid,
+                       "Rec makes a track of the sample and records its pads on the Tracks page");
+                p.getSequencerUnlocked().stopTake();
+            }
+            CHECK (p.trackOfSampleOnScreen (error) == 0 && p.getNumTracks() == 1,
+                   "Rec again uses the track that already plays the sample, rather than making another");
         }
 
         std::cout << "The Tracks page's working pattern, one per track\n";
@@ -5439,15 +5466,29 @@ int main()
             q.setStateInformation (state.getData(), (int) state.getSize());
             const auto& s = q.getSequencer();
             const auto& chops = s.patterns[3].lanes;
-            const auto track = std::find_if (s.patterns.begin(), s.patterns.end(), [] (const auto& pattern)
+            const int firstUid = q.getNumTracks() > 0 ? q.getTrack (0).uid : -1;
+            const auto track = std::find_if (s.patterns.begin(), s.patterns.end(), [firstUid] (const auto& pattern)
             {
-                return pattern.lanes.size() == 1 && pattern.lanes.front().kind == seq::LaneKind::trackPad;
+                return pattern.lanes.size() == 1 && pattern.lanes.front().kind == seq::LaneKind::trackPad
+                    && pattern.lanes.front().trackUid == firstUid;
             });
             CHECK (s.patterns[3].swing == 61 && s.patterns[3].swingDivision == 8 && s.patterns[0].swing == 50 && track != s.patterns.end()
-                   && track->lanes[0].trackUid == q.getTrack (0).uid && (track->lanes[0].steps[9] == seq::Step { true, true, false, 2 })
-                   && chops.size() == 1 && chops[0].kind == seq::LaneKind::chop && chops[0].steps[0].on
-                   && s.patterns[5].lanes.size() == 12,
+                   && (track->lanes[0].steps[9] == seq::Step { true, true, false, 2 })
+                   && chops.size() == 1 && chops[0].steps[0].on && s.patterns[5].lanes.size() == 12,
                    "old projects restore each instrument's lanes and steps in its own pattern");
+            // chops played whatever sample was on the Edit page: they open as a new track of that sample
+            CHECK (q.getNumTracks() == 2 && chops[0].kind == seq::LaneKind::trackPad && chops[0].trackUid == q.getTrack (1).uid
+                   && chops[0].index == 0 && q.getTrack (1).sample.slices.size() == q.getData().slices.size(),
+                   "an old set's chop lanes become a new track of the sample on screen, chop n on pad n");
+            {
+                bool chopsRow = false, trackRow = false;
+                for (const auto& row : s.song.rows)
+                {
+                    chopsRow = chopsRow || row.kind == seq::RowKind::chops;
+                    trackRow = trackRow || row.sameAs (seq::RowKind::track, q.getTrack (1).uid);
+                }
+                CHECK (! chopsRow && trackRow, "the Grid has no Chops row: the new track has a row of its own");
+            }
 
             seq::Lane l;
             l.steps[0] = { true, false, true, 8 };
@@ -5778,7 +5819,7 @@ int main()
             CHECK (p.deleteLastTake() == 1 && ! sq.recording.load() && seq::partsOf (p.getSequencer().patterns[1]).empty(),
                    "during a take, Delete take stops it and clears it");
             p.editSequencer ([] (seq::Sequencer& s) { for (int i = 1; i < seq::kNumPatterns; ++i) s.patterns[(size_t) i].lanes[1].steps[0].on = true; });
-            CHECK (p.startRecordingTake (err) == seq::kNumPatterns && sq.patternCount() == seq::kNumPatterns + 1,
+            CHECK (p.startRecordingTake (err, seq::RecordingSource { seq::LaneKind::drum }) == seq::kNumPatterns && sq.patternCount() == seq::kNumPatterns + 1,
                    "with every pattern in use, Rec records into a new one");
             sq.stopTake();
             p.editSequencer ([] (seq::Sequencer& s)
@@ -5848,7 +5889,7 @@ int main()
             sq.countInBars = 1;
             sq.takeBars = 2;
             juce::String err;
-            p.startRecordingTake (err);
+            p.startRecordingTake (err, seq::RecordingSource { seq::LaneKind::drum });
             run (p, 1, nullptr);
             CHECK (sq.getTakeState() == seq::TakeState::countIn && std::abs (sq.takeOrigin() - 8.0) < 1.0e-9,
                    "mid-bar, a 1-bar count-in runs from the next bar line: the take starts at bar 3 (beat 8)");
