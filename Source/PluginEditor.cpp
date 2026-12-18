@@ -1048,13 +1048,16 @@ void SliceLabEditor::refreshToolbarPlayback()
 
     toolbarPlay.setEnabled (! taking && (pageLoop ? ! loopPlaying : ! s.song.empty() && ! gridPlaying));
     toolbarPlay.setToggleState (gridPlaying || loopPlaying, juce::dontSendNotification);
-    toolbarStop.setEnabled (taking || anyPlaying || route == seq::Sequencer::toolbarGrid);
+    const auto sampleState = proc.getRecState();
+    const bool sampling = sampleState == SliceLabProcessor::RecState::recording || sampleState == SliceLabProcessor::RecState::armed;
+    toolbarStop.setEnabled (taking || sampling || anyPlaying || route == seq::Sequencer::toolbarGrid);
     toolbarPlay.setTooltip (pageLoop ? "Loop " + loopName + ", to hear it as you build it. (The Grid page plays the arrangement.)"
                             : s.song.empty() ? "Plays the Grid arrangement. Put patterns on the Grid first."
                                              : "Play the Grid arrangement, as arranged");
-    toolbarStop.setTooltip (taking ? "Stop recording and playback" : "Stop playback");
+    toolbarStop.setTooltip (taking || sampling ? "Stop recording and playback" : "Stop playback");
     toolbarPlay.setTitle (pageLoop ? "Play " + loopName : juce::String ("Play Grid arrangement"));
-    toolbarQuantize.setButtonText ("Quantize 1/" + juce::String (s.quantizeDivision.load()) + juce::String::fromUTF8 (" \xe2\x96\xbe"));
+    toolbarQuantize.setButtonText ((s.quantizeOn.load() ? "Quantize 1/" + juce::String (s.quantizeDivision.load()) : juce::String ("Quantize Off"))
+                                   + juce::String::fromUTF8 (" \xe2\x96\xbe"));
     toolbarStop.setTitle ("Stop");
 
     const bool countingIn = takeState == seq::TakeState::armed || takeState == seq::TakeState::countIn;
@@ -1079,8 +1082,6 @@ void SliceLabEditor::refreshToolbarPlayback()
                                                     "Shift+Rec (or Overdub) records on top of the pattern you're on instead.");
     if (toolbarRecordsSamples())
     {
-        const auto st = proc.getRecState();
-        const bool sampling = st == SliceLabProcessor::RecState::recording || st == SliceLabProcessor::RecState::armed;
         // no interface inputs (and not resampling SliceLab's own output): nothing to record
         const bool noInput = proc.isStandaloneApp() && proc.sampler.source == SliceLabProcessor::RecSource::sidechain
                           && proc.getNumAudioInputs() == 0 && ! sampling;
@@ -1117,7 +1118,13 @@ void SliceLabEditor::toolbarPlayback (bool play)
     else
     {
         proc.stopDrumRecording();
-        // Stop: everything (a take, the Grid, a pattern)
+        // Stop: everything (a take, the Grid, a pattern, and recording from the audio input: the
+        // recorded audio is kept for Keep or Discard, as the Sample page's own Stop does)
+        if (const auto st = proc.getRecState(); st == SliceLabProcessor::RecState::recording || st == SliceLabProcessor::RecState::armed)
+        {
+            proc.stopRecording();
+            samplerPanel.refresh();
+        }
         const bool grid = s.toolbarTarget() == seq::Sequencer::toolbarGrid || (s.isRunning() && s.getSongBeat() >= 0.0);
         proc.setToolbarPlayback (grid ? seq::Sequencer::toolbarGrid : 0, false);
     }

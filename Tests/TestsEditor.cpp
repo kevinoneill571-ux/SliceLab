@@ -120,6 +120,23 @@ void testEditorParts()
                 rec->onClick();
                 io.clear(); p.processBlock (io, none);
                 CHECK (p.getRecState() == SliceLabProcessor::RecState::done, "Rec again stops the take");
+
+                // the toolbar's Stop (and the panel's Stop key, which presses it) stops sampling too,
+                // and keeps what was recorded for Keep or Discard
+                rec->onClick();
+                for (int k = 0; k < 4; ++k) { io.clear(); p.processBlock (io, none); }
+                auto* stop = findButton (ed, "Stop");
+                CHECK (p.getRecState() == SliceLabProcessor::RecState::recording && stop != nullptr && stop->isEnabled(),
+                       "while sampling, Stop is on");
+                if (stop != nullptr) stop->onClick();
+                io.clear(); p.processBlock (io, none);
+                CHECK (p.getRecState() == SliceLabProcessor::RecState::done && p.getRecLength() > 0,
+                       "Stop ends the sampling take, and the audio is kept to review");
+                // armed (waiting for sound), Stop disarms
+                p.armRecording();
+                CHECK (p.getRecState() == SliceLabProcessor::RecState::armed, "armed");
+                if (stop != nullptr) stop->onClick();
+                CHECK (p.getRecState() == SliceLabProcessor::RecState::idle, "Stop disarms an armed recording");
             }
             dir.deleteRecursively();
         }
