@@ -17,6 +17,10 @@ if(SLICELAB_DIRTY)
 endif()
 string(TIMESTAMP SLICELAB_BUILT "%b %d %H:%M")
 set(SLICELAB_BUILD "${SLICELAB_COMMIT}, built ${SLICELAB_BUILT}")
+# It goes in one small generated file (not a compiler flag, which would change every file's command
+# line, so each configure rebuilt everything, JUCE included). configure_file only rewrites it when
+# the text changes, and then only that file recompiles.
+configure_file(${CMAKE_CURRENT_SOURCE_DIR}/Source/BuildInfo.cpp.in ${CMAKE_CURRENT_BINARY_DIR}/generated/BuildInfo.cpp @ONLY)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -121,7 +125,7 @@ target_compile_definitions(SliceLabEngine PUBLIC
     JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0
     JUCE_DISPLAY_SPLASH_SCREEN=0
-    SLICELAB_VERSION="${PROJECT_VERSION}" SLICELAB_BUILD="${SLICELAB_BUILD}")
+    SLICELAB_VERSION="${PROJECT_VERSION}")
 # GCC fuses multiplies and adds across statements by default (on arm64, which the Pi is), so two
 # code paths that should give the same samples can differ in the last bit. Clang, on a Mac, only
 # fuses within one expression. Off for SliceLab's own code keeps the results the same everywhere.
@@ -132,6 +136,7 @@ target_link_libraries(SliceLabEngine PRIVATE
 
 # The editor and its pages (and the Dig page when SLICELAB_WITH_DIG is on).
 add_library(SliceLabUI STATIC
+    ${CMAKE_CURRENT_BINARY_DIR}/generated/BuildInfo.cpp
     Source/PluginEditor.cpp
     Source/WaveformView.cpp
     Source/PadGrid.cpp

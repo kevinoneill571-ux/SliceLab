@@ -1,4 +1,5 @@
 #include "PluginEditor.h"
+#include "BuildInfo.h"
 
 using namespace slicelab;
 
@@ -305,7 +306,7 @@ SliceLabEditor::SliceLabEditor (SliceLabProcessor& p, SliceLabHostOptions hostOp
     setViewMode (proc.viewMode);
     refreshAll();
     // Which build is running, so a test after an install can be checked against the commit
-    const juce::String build = "SliceLab " SLICELAB_VERSION ", build " SLICELAB_BUILD;
+    const juce::String build = juce::String ("SliceLab " SLICELAB_VERSION ", build ") + slicelab::buildStamp;
     setStatus (build);
     statusTicks = 30 * 10;   // ten seconds, longer than other messages; hover the status line any time to see it
     statusLabel.setTooltip (build);
