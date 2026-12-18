@@ -37,7 +37,7 @@ namespace
                             { "bass_delayOn", 1.0f }, { "bass_delayNote", 6.0f }, { "bass_delayFeedback", 55.0f },
                             { "bass_delayMix", 30.0f }, { "bass_delayDamp", 2500.0f }, { "bass_delayWidth", 90.0f } } },
             { "Hard Punch", { { "bass_wave", 1.4f }, { "bass_attack", 85.0f }, { "bass_ampDecay", 60.0f }, { "bass_compOn", 1.0f },
-                              { "bass_compThresh", -24.0f }, { "bass_compRatio", 6.0f }, { "bass_compOutput", 6.0f },
+                              { "bass_compThresh", -24.0f }, { "bass_compRatio", 6.0f }, { "bass_compOutput", 1.0f },
                               { "bass_filterEnv", 45.0f } } },
             { "Soft Round", { { "bass_wave", 2.7f }, { "bass_attack", -45.0f }, { "bass_cutoff", 900.0f }, { "bass_filterEnv", 15.0f },
                               { "bass_chorusOn", 1.0f }, { "bass_chorusMix", 35.0f }, { "bass_glide", 120.0f } } },

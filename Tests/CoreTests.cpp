@@ -4408,6 +4408,63 @@ int main()
                    && q.viewMode.load() == SliceLabProcessor::kBassPage, "bass settings, channel, preset name and the page are saved");
         }
 
+        // the compressor: on its own settings it beefs the bass up (a little louder, denser, grittier),
+        // rather than turning it down
+        {
+            const auto take = [&] (bool comp, float thresh, float ratio, float output)
+            {
+                SliceLabProcessor p;
+                fresh (p);
+                setParam (p, "bass_compOn", comp ? 1.0f : 0.0f);
+                setParam (p, "bass_compThresh", thresh);
+                setParam (p, "bass_compRatio", ratio);
+                setParam (p, "bass_compOutput", output);
+                return run (p, 400, [] (int k, juce::MidiBuffer& m)
+                {
+                    // a bassline: notes of different velocities, some short, some held
+                    const int n = k / 25, at = k % 25;
+                    const int note = 33 + (n * 5) % 12;
+                    const float vel = n % 3 == 0 ? 1.0f : n % 3 == 1 ? 0.55f : 0.8f;
+                    if (at == 0) m.addEvent (juce::MidiMessage::noteOn (16, note, vel), 0);
+                    if (at == (n % 2 ? 6 : 20)) m.addEvent (juce::MidiMessage::noteOff (16, note), 0);
+                });
+            };
+            const auto stats = [] (const juce::AudioBuffer<float>& b, float& rmsDb, float& peak, float& bright)
+            {
+                const float* x = b.getReadPointer (0);
+                double e = 0.0, d = 0.0;
+                peak = 0.0f;
+                for (int i = 1; i < b.getNumSamples(); ++i)
+                {
+                    e += (double) x[i] * x[i];
+                    d += (double) (x[i] - x[i - 1]) * (x[i] - x[i - 1]);
+                    peak = juce::jmax (peak, std::abs (x[i]));
+                }
+                rmsDb = (float) (10.0 * std::log10 (e / b.getNumSamples() + 1.0e-20));
+                bright = (float) std::sqrt (d / juce::jmax (1.0e-20, e));   // more harmonics: more of the signal in its changes
+            };
+            const auto off = take (false, -18.0f, 4.0f, 0.0f), on = take (true, -18.0f, 4.0f, 0.0f), hard = take (true, -40.0f, 20.0f, 0.0f);
+            float offDb, offPeak, offBright, onDb, onPeak, onBright, hDb, hPeak, hBright;
+            stats (off, offDb, offPeak, offBright);
+            stats (on, onDb, onPeak, onBright);
+            stats (hard, hDb, hPeak, hBright);
+            CHECK (onDb - offDb > 1.0f && onDb - offDb < 4.0f && onPeak < 0.5f,
+                   "on its own settings the compressor makes the bass a little louder (" + std::to_string (onDb - offDb) + " dB), not quieter");
+            CHECK (onBright > offBright * 1.04f && hBright > onBright, "it adds grit (harmonics), more the harder it compresses");
+            CHECK (hDb - offDb > -1.5f && hDb - offDb < 4.0f && hPeak < 0.5f,
+                   "compressing hard (-40 dB, 20:1) keeps the level (" + std::to_string (hDb - offDb) + " dB) instead of dropping it");
+            if (auto path = juce::SystemStats::getEnvironmentVariable ("SLICELAB_SNAPSHOT", {}); path.isNotEmpty())
+                for (auto [buf, name] : { std::pair { &off, "off" }, std::pair { &on, "on" }, std::pair { &hard, "hard" } })
+                {
+                    juce::File f (path + "-bass-comp-" + name + ".wav");
+                    f.deleteFile();
+                    juce::WavAudioFormat wav;
+                    std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (f), SR, 2, 24, {}, 0));
+                    if (w != nullptr) w->writeFromAudioSampleBuffer (*buf, 0, buf->getNumSamples());
+                    std::cout << "  wrote " << f.getFullPathName() << "\n";
+                }
+        }
+
         // worst-case settings stay finite and bounded
         {
             SliceLabProcessor p;

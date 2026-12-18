@@ -223,6 +223,9 @@ private:
     Biquad delayResoBp[2];
     float delayTimeL = 0.0f, delayTimeR = 0.0f;   // smoothed, in samples
     float compEnvDb = 0.0f;
+    // the compressor's loudness match (energy in and out, slow) and its grit's DC blocker
+    float compInEnergy = 0.0f, compOutEnergy = 0.0f, compMakeup = 1.0f;
+    float compDcX[2] {}, compDcY[2] {};
     Biquad hypeLowShelf[2], hypeHighShelf[2];
     float lastHypeLow = 1000.0f, lastHypeHigh = 1000.0f, lastResoFreq = -1.0f;
 };

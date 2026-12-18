@@ -226,6 +226,10 @@ no pads on screen, but your controller's pads play it.
   Hard, Amp decay, Filter decay, Pitch mod), **Drive** (Overdrive or Clip) and **Velocity control** (Amp, Filter, Boost).
 - **SYNTH / FX** (bottom right) swaps in the effects: **Chorus**, **Delay** (synced to Live's tempo or in ms),
   **Compressor** and **Hype**. The buttons at the bottom left turn each one on or off.
+  The **Compressor** keeps the bass's loudness: it matches what comes in, then adds about 2.5 dB, so turning it
+  on (or harder) beefs the bass up instead of turning it down. Hits get squashed fast while the body comes back up
+  slowly, for punch, and a soft, slightly lopsided saturation around the **Threshold** adds grit that grows the harder
+  it compresses. **Output** adds level on top; **Mix** blends in the dry bass (parallel compression).
 - **Presets**: the arrows (or the Left / Right keys) step through them, click the name for the list, **SAVE** stores
   your own in Music / SliceLab / Bass Presets, **LOAD** opens a `.slbass` file.
 - Every bass control is a plugin parameter, so Live can automate it.

@@ -520,6 +520,9 @@ void BassSynth::reset()
     }
     delayTimeL = delayTimeR = 0.0f;
     compEnvDb = 0.0f;
+    compInEnergy = compOutEnergy = 0.0f;
+    compMakeup = 1.0f;
+    for (int c = 0; c < 2; ++c) compDcX[c] = compDcY[c] = 0.0f;
     tailLeft = 0;
 }
 
@@ -799,7 +802,17 @@ void BassSynth::renderChunk (float* left, float* right, int numSamples)
     const float knee = juce::jmax (0.01f, (1.0f - val (pp->compKnee) / 100.0f) * 24.0f);
     const float attC = (float) std::exp (-1.0 / (val (pp->compAttack) * 0.001 * sr));
     const float relC = (float) std::exp (-1.0 / (val (pp->compRelease) * 0.001 * sr));
-    const float cOut = val (pp->compOutput), cMix = val (pp->compMix) / 100.0f;
+    const float cOut = juce::Decibels::decibelsToGain (val (pp->compOutput)), cMix = val (pp->compMix) / 100.0f;
+    // grit: a soft, slightly lopsided saturation set around the threshold, so what goes over it gets
+    // rounded and thickened (more so the harder it compresses); even harmonics from the lopsidedness
+    const float satRef = juce::Decibels::decibelsToGain (thresh);
+    const float satBias = 0.25f, satBiasT = std::tanh (satBias), satSlope = 1.0f - satBiasT * satBiasT;
+    // loudness: it matches what came in, then lifts it a little; the match moves slowly (about 300 ms),
+    // so each hit is squashed fast while the body comes back up: punch
+    const float energyC = (float) std::exp (-1.0 / (0.3 * sr));
+    const float makeupC = (float) std::exp (-1.0 / (0.05 * sr));
+    constexpr float lift = 1.33f;   // +2.5 dB
+    const float dcC = 1.0f - (float) (twoPi * 10.0 / sr);
 
     // hype
     if (hypeOn)
@@ -885,9 +898,32 @@ void BassSynth::renderChunk (float* left, float* right, int numSamples)
             }
             const float c = gr < compEnvDb ? attC : relC;
             compEnvDb = c * compEnvDb + (1.0f - c) * gr;
-            const float gain = juce::Decibels::decibelsToGain (compEnvDb + cOut);
-            l = l * (1.0f - cMix) + l * gain * cMix;
-            r = r * (1.0f - cMix) + r * gain * cMix;
+            const float gain = juce::Decibels::decibelsToGain (compEnvDb);
+            // the deeper it's compressing, the harder the grit is driven
+            const float drive = 0.9f + 0.06f * juce::jmin (20.0f, -compEnvDb);
+            float wet[2];
+            const float in[2] { l, r };
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                const float z = in[ch] * gain / satRef * drive;
+                const float sat = (std::tanh (z + satBias) - satBiasT) / satSlope;   // slope 1 at 0
+                const float y = sat * satRef / drive;
+                // block the DC the lopsided curve leaves
+                compDcY[ch] = y - compDcX[ch] + dcC * compDcY[ch];
+                compDcX[ch] = y;
+                wet[ch] = compDcY[ch];
+            }
+            const float inE = 0.5f * (l * l + r * r), outE = 0.5f * (wet[0] * wet[0] + wet[1] * wet[1]);
+            compInEnergy = energyC * compInEnergy + (1.0f - energyC) * inE;
+            compOutEnergy = energyC * compOutEnergy + (1.0f - energyC) * outE;
+            if (compInEnergy > 1.0e-8f)   // above about -80 dB; in silence it holds
+            {
+                const float target = juce::jlimit (0.5f, 48.0f, std::sqrt (compInEnergy / juce::jmax (1.0e-12f, compOutEnergy)));
+                compMakeup = makeupC * compMakeup + (1.0f - makeupC) * target;
+            }
+            const float g = compMakeup * lift * cOut;
+            l = l * (1.0f - cMix) + wet[0] * g * cMix;
+            r = r * (1.0f - cMix) + wet[1] * g * cMix;
         }
 
         if (hypeOn)
