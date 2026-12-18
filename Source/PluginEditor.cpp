@@ -1586,6 +1586,11 @@ void SliceLabEditor::timerCallback()
         receiveCrateSample (false);
     }
     refreshTempoField();
+    if (host.projectHasChanges && now - lastProjectCheck >= 250)
+    {
+        lastProjectCheck = now;
+        showProjectChanged (host.projectHasChanges());
+    }
     proc.drainDrumRecording();   // the Drums page's Rec: pads played go into the working pattern
     {
         // the Grid kept playing on another page: when it stops, that page plays its own pattern again
@@ -2078,4 +2083,16 @@ void SliceLabEditor::openPatternPage (int pattern)
         if (track >= 0) gotoTrack (track);
         setViewMode (pageToOpen);
     }
+}
+
+void SliceLabEditor::showProjectChanged (bool changed)
+{
+    if (changed == projectShownChanged) return;
+    projectShownChanged = changed;
+    // amber for something pending, with a dot so it doesn't rely on the colour alone
+    projectButton.setButtonText (changed ? juce::String::fromUTF8 ("Project \xe2\x97\x8f") : juce::String ("Project"));
+    if (changed) projectButton.setColour (juce::TextButton::textColourOffId, theme::orange);
+    else projectButton.removeColour (juce::TextButton::textColourOffId);
+    projectButton.setTooltip (changed ? "New, open or save a project. There are changes that aren't saved yet."
+                                      : "New, open or save a project");
 }

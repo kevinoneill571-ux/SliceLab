@@ -195,6 +195,13 @@ private:
     juce::TextButton exportButton { "Export" };
     juce::TextButton importButton { "Import" };   // only when the host sets importSamples
     juce::TextButton projectButton { "Project" }; // only when the host sets projectMenu
+public:
+    /** Marks the Project button for unsaved changes (the host's projectHasChanges, polled). */
+    void showProjectChanged (bool changed);
+    bool showsProjectChanged() const noexcept { return projectShownChanged; }
+private:
+    bool projectShownChanged = false;
+    juce::uint32 lastProjectCheck = 0;
     juce::TextButton effectsButton { "FX" };      // only when the host sets showEffects
     ExportPanel exportPanel { proc, host };
     /** Adds samples as programs and opens the Edit page's Chop tab (Import's result). */

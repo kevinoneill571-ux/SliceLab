@@ -150,6 +150,25 @@ void testEditorParts()
             CHECK (p.getRecState() == SliceLabProcessor::RecState::idle, "without the option, Rec on the Sample tab doesn't sample");
         }
         {
+            // the host's unsaved-changes mark on the Project button
+            SliceLabProcessor p;
+            bool changed = false;
+            SliceLabHostOptions o;
+            o.projectMenu = [] (juce::Component&) {};
+            o.projectHasChanges = [&changed] { return changed; };
+            SliceLabEditor ed (p, o);
+            ed.setSize (1340, 800);
+            auto* project = findButton (ed, "Project");
+            CHECK (project != nullptr && project->isVisible() && ! ed.showsProjectChanged(), "the Project button, unmarked");
+            changed = true;
+            ed.showProjectChanged (o.projectHasChanges());
+            CHECK (ed.showsProjectChanged() && project != nullptr && project->getButtonText().startsWith ("Project ")
+                   && project->getButtonText().length() > 7, "unsaved changes: marked with a dot");
+            changed = false;
+            ed.showProjectChanged (o.projectHasChanges());
+            CHECK (project != nullptr && project->getButtonText() == "Project", "saved: back to plain");
+        }
+        {
             // Quantize On/Off: in the toolbar's Quantize menu (it used to be on buttons that were never laid out)
             SliceLabProcessor p;
             SliceLabEditor ed (p);

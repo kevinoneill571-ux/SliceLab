@@ -21,6 +21,9 @@ struct SliceLabHostOptions
     /** Set: a Project button sits beside Import (or Export, or at the end). Pressing it calls this with the button,
         and the host shows its own menu there (New, Open, Save ...): SliceBox keeps its projects. */
     std::function<void (juce::Component& button)> projectMenu;
+    /** Set: asked a few times a second; true marks the Project button (amber, with a dot) for
+        changes that aren't saved yet. Keep it cheap. */
+    std::function<bool()> projectHasChanges;
 
     /** Set: an FX button sits beside Project. Pressing it calls this, and the host shows its own
         effects (SliceBox's, on each instrument's sound; see SliceLabProcessor::ChannelHook). */
