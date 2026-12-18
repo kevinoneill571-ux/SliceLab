@@ -494,6 +494,38 @@ void testProcessor()
             CHECK (tp.getNumTracks() == 2 && tp.getTrack (0).name == "Drums B", "delete track 1");
             for (int i = 0; i < 20; ++i) tp.sliceToNewTrack (terr);
             CHECK (tp.getNumTracks() == SliceLabProcessor::kMaxTracks && terr.isNotEmpty(), "stops at 16 tracks");
+            {
+                // channels: 16 tracks, 15 track channels, and the Drums (10) and Bass (16) listen on two of them
+                const auto conflicts = tp.midiChannelConflicts();
+                CHECK (conflicts.joinIntoString ("|").contains ("Track 1 is on the Drums' MIDI ch 10"),
+                       "a track put on the Drums' channel is reported (" + conflicts.joinIntoString ("; ").toStdString() + ")");
+                SliceLabProcessor mp;
+                mp.loadFile (tmp, terr);
+                mp.chop (ts);
+                for (int i = 0; i < SliceLabProcessor::kMaxTracks; ++i) mp.sliceToNewTrack (terr);
+                std::set<int> seen;
+                bool distinct = true, clearOfDrumsAndBass = true;
+                int without = 0;
+                for (int i = 0; i < mp.getNumTracks(); ++i)
+                {
+                    const int ch = mp.getTrack (i).midiChannel;
+                    if (ch == 0) { ++without; continue; }
+                    distinct = distinct && seen.insert (ch).second;
+                    clearOfDrumsAndBass = clearOfDrumsAndBass && ch != mp.drumChannel.load() && ch != mp.bassChannel.load();
+                }
+                CHECK (mp.getNumTracks() == 16 && distinct && clearOfDrumsAndBass && without == 3,
+                       "new tracks never share a channel or take the Drums' or Bass's: 13 get one, 3 get none ("
+                       + std::to_string (without) + " without)");
+                CHECK (mp.trackChannelText (15) == "no MIDI channel" && mp.trackChannelText (0) == "MIDI ch 2",
+                       "the screen says which tracks have no channel");
+                CHECK (mp.midiChannelConflicts().size() == 3, "and lists them");
+                juce::MemoryBlock saved;
+                mp.getStateInformation (saved);
+                SliceLabProcessor back;
+                back.setStateInformation (saved.getData(), (int) saved.getSize());
+                CHECK (back.getNumTracks() == 16 && back.getTrack (15).midiChannel == 0 && back.getTrack (12).midiChannel == 15,
+                       "no channel saves and loads as no channel");
+            }
 
             // the editor's SLICE TO NEW TRACK button
             SliceLabProcessor ep;

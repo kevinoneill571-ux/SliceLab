@@ -2164,16 +2164,19 @@ void SliceLabProcessor::restoreStateTree (const juce::ValueTree& root, bool hist
             loaded.push_back (std::move (t));
         }
 
-    // channel 1 now plays what's on screen: tracks saved on it move to the first free channel
+    // channel 1 now plays what's on screen: tracks saved on it move to the first free channel (not
+    // the set's Drums or Bass channel), or to none when every one is taken
+    const int loadedDrums = (int) root.getChildWithName ("DRUMS").getProperty ("channel", 10);
+    const int loadedBass = (int) root.getChildWithName ("BASS").getProperty ("channel", 16);
     for (auto& t : loaded)
-        if (t->midiChannel < kFirstTrackChannel)
+        if (t->midiChannel == 1)
         {
-            int free = kFirstTrackChannel;
-            for (int ch = kFirstTrackChannel; ch <= 16; ++ch)
+            int free = 0;
+            for (int ch = kFirstTrackChannel; ch <= 16 && free == 0; ++ch)
             {
-                bool used = false;
+                bool used = ch == loadedDrums || ch == loadedBass;
                 for (const auto& o : loaded) used |= o->midiChannel == ch;
-                if (! used) { free = ch; break; }
+                if (! used) free = ch;
             }
             t->midiChannel = free;
         }

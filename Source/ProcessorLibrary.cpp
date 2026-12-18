@@ -22,11 +22,44 @@ int SliceLabProcessor::nextFreeChannel() const
 {
     for (int ch = kFirstTrackChannel; ch <= 16; ++ch)
     {
-        bool used = false;
+        bool used = ch == drumChannel.load() || ch == bassChannel.load();
         for (const auto& t : tracks) used |= t->midiChannel == ch;
         if (! used) return ch;
     }
-    return kFirstTrackChannel;
+    return 0;   // none left: no channel rather than one that's taken
+}
+
+juce::String SliceLabProcessor::trackChannelText (int track) const
+{
+    if (track < 0 || track >= (int) tracks.size()) return {};
+    const int ch = tracks[(size_t) track]->midiChannel;
+    return ch > 0 ? "MIDI ch " + juce::String (ch) : juce::String ("no MIDI channel");
+}
+
+juce::StringArray SliceLabProcessor::midiChannelConflicts() const
+{
+    juce::StringArray out;
+    const int drumCh = drumChannel.load(), bassCh = bassChannel.load();
+    if (drumCh > 0 && drumCh == bassCh)
+        out.add ("Drums and Bass share MIDI ch " + juce::String (drumCh) + ": its notes play the bass");
+    std::vector<bool> reported (tracks.size(), false);
+    for (size_t i = 0; i < tracks.size(); ++i)
+    {
+        const int ch = tracks[i]->midiChannel;
+        const auto name = "Track " + juce::String ((int) i + 1);
+        if (ch <= 0) { out.add (name + " has no MIDI channel of its own (it plays from its pads and patterns)"); continue; }
+        if (! reported[i])
+        {
+            juce::StringArray sharing { juce::String ((int) i + 1) };
+            for (size_t j = i + 1; j < tracks.size(); ++j)
+                if (tracks[j]->midiChannel == ch) { sharing.add (juce::String ((int) j + 1)); reported[j] = true; }
+            if (sharing.size() > 1)
+                out.add ("Tracks " + sharing.joinIntoString (", ") + " share MIDI ch " + juce::String (ch) + ": its notes play them all");
+        }
+        if (ch == drumCh) out.add (name + " is on the Drums' MIDI ch " + juce::String (ch) + ": notes there play the track, not the drums");
+        if (ch == bassCh)  out.add (name + " is on the Bass's MIDI ch " + juce::String (ch) + ": notes there play the track, not the bass");
+    }
+    return out;
 }
 
 void SliceLabProcessor::addTrack (std::unique_ptr<Track> t)
@@ -114,7 +147,7 @@ void SliceLabProcessor::setTrackChannel (int index, int channel)
     const HistoryEdit history (*this);
     if (index < 0 || index >= (int) tracks.size()) return;
     const juce::SpinLock::ScopedLockType lock (dataLock);
-    tracks[(size_t) index]->midiChannel = juce::jlimit (kFirstTrackChannel, 16, channel);
+    tracks[(size_t) index]->midiChannel = channel <= 0 ? 0 : juce::jlimit (kFirstTrackChannel, 16, channel);   // 0: none
     ++dataVersion;
 }
 
@@ -221,7 +254,7 @@ std::unique_ptr<Track> SliceLabProcessor::trackFromTree (const juce::ValueTree& 
     if (! tree.hasType ("TRACK")) return nullptr;
     auto t = std::make_unique<Track>();
     t->name = tree.getProperty ("name", "Track").toString();
-    t->midiChannel = juce::jlimit (1, 16, (int) tree.getProperty ("channel", 1));
+    t->midiChannel = juce::jlimit (0, 16, (int) tree.getProperty ("channel", 1));   // 0: no channel of its own
     // older sets have no setting: they get the default, Any pad
     t->padsCut = (Track::PadsCut) juce::jlimit (0, 2, (int) tree.getProperty ("padsCut", (int) Track::PadsCut::anyPad));
     t->sample.name = tree.getProperty ("sampleName").toString();

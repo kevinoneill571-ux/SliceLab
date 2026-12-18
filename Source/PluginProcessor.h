@@ -285,7 +285,16 @@ public:
     void assignChopToPad (int track, int pad, int chop);
     void resetTrackPads (int track);
     void setTrackPadParams (int track, int pad, const std::function<void (slicelab::Slice&)>& fn);
+    /** The MIDI channel a new track gets: the first of 2-16 that no track, the Drums or the Bass
+        listens on, else 0 (no channel of its own: it plays from its pads, the screen and its
+        patterns, and MIDI never reaches it, so it never takes the drums' or the bass's notes). */
     int  nextFreeChannel() const;
+    /** "MIDI ch 5", or "no MIDI channel" for a track with none. */
+    juce::String trackChannelText (int track) const;
+    /** Every MIDI channel clash, in words, for the screen: tracks sharing a channel (MIDI plays them
+        all), a track on the Drums' or the Bass's channel (the track gets those notes), Drums and
+        Bass on one channel, and tracks with no channel. Empty when every channel is its own. */
+    juce::StringArray midiChannelConflicts() const;
     /** A new track of the program on screen, as Slice to New Track makes it (nullptr with `error`). */
     std::unique_ptr<slicelab::Track> trackOfProgramOnScreen (juce::String& error) const;
     /** A set from before chops were tracks: its chop lanes (which played whatever sample was on the

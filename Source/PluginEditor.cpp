@@ -855,7 +855,7 @@ void SliceLabEditor::showTrackMenu()
     for (int i = 0; i < proc.getNumTracks(); ++i)
     {
         const auto& t = proc.getTrack (i);
-        m.addItem (i + 1, "Track " + juce::String (i + 1) + "  -  " + t.name + "  (MIDI ch " + juce::String (t.midiChannel) + ")",
+        m.addItem (i + 1, "Track " + juce::String (i + 1) + "  -  " + t.name + "  (" + proc.trackChannelText (i) + ")",
                    true, i == proc.currentTrack);
     }
     if (proc.getNumTracks() > 0) m.addSeparator();
@@ -881,7 +881,8 @@ void SliceLabEditor::doSliceToNewTrack()
     setViewMode (1);
     pads.setSource (idx);
     setStatus ("Track " + juce::String (idx + 1) + ": " + juce::String (t.sample.slices.size())
-               + " chops on pads, MIDI channel " + juce::String (t.midiChannel));
+               + " chops on pads, " + (t.midiChannel > 0 ? proc.trackChannelText (idx)
+                                                          : "no MIDI channel left for it (it plays from its pads and patterns)"));
 }
 
 void SliceLabEditor::stopPlayButton()
@@ -1470,7 +1471,7 @@ void SliceLabEditor::refreshAll()
         {
             const auto& t = proc.getTrack (proc.currentTrack);
             sampleBox.setCaption ("Track " + juce::String (proc.currentTrack + 1) + " of " + juce::String (numTracks)
-                                  + "  -  MIDI ch " + juce::String (t.midiChannel));
+                                  + "  -  " + proc.trackChannelText (proc.currentTrack));
             sampleBox.setSampleName (t.name);
         }
         else
@@ -1901,8 +1902,8 @@ void SliceLabEditor::loadFile (const juce::File& f, int attempt)
         const int idx = proc.loadTrackFromFile (f, error);
         if (idx < 0) { setStatus (error, true); return; }
         setViewMode (1);
-        setStatus ("Loaded " + f.getFileName() + " as track " + juce::String (idx + 1) + " on MIDI channel "
-                   + juce::String (proc.getTrack (idx).midiChannel));
+        setStatus ("Loaded " + f.getFileName() + " as track " + juce::String (idx + 1) + ", "
+                   + proc.trackChannelText (idx));
         return;
     }
 

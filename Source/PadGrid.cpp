@@ -345,11 +345,10 @@ void PadGrid::paintLegend (juce::Graphics& g)
 
     if (isTrack())
     {
-        const auto& t = proc.getTrack (source);
         hint.removeFromTop (4);
         g.setFont (theme::font (14.0f, true));
         g.setColour (theme::red);
-        g.drawText ("TRACK " + juce::String (source + 1) + "  -  MIDI CH " + juce::String (t.midiChannel),
+        g.drawText ("TRACK " + juce::String (source + 1) + "  -  " + proc.trackChannelText (source).toUpperCase(),
                     hint.removeFromTop (18), juce::Justification::centredLeft);
     }
 }
