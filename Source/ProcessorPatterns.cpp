@@ -773,8 +773,9 @@ int SliceLabProcessor::bassDialShift() const noexcept
     return bassOctaveParam != nullptr ? 12 * juce::roundToInt (bassOctaveParam->load (std::memory_order_relaxed)) : 0;
 }
 
-void SliceLabProcessor::releaseSequencedBass (int note)
+void SliceLabProcessor::releaseSequencedBass (int note, int voice)
 {
+    if (voice > 0) { bass2.noteOff (note); return; }   // no keys play the second synth
     // A key you are holding keeps its note sounding: a sequenced note of the same pitch ending
     // (or the note you are recording, played back) doesn't cut it short.
     const int key = note - bassDialShift();   // patterns hold the pitch heard, keys the pitch before the dial
@@ -802,19 +803,24 @@ void SliceLabProcessor::fireSequencerEvent (const seq::Event& e)
     }
     if (e.kind == seq::LaneKind::bass)
     {
+        // Bass 2 rows play the second synth (it starts running the first time)
+        const int voice = e.voice > 0 ? 1 : 0;
+        const int offSource = voice > 0 ? kBass2Source : kBassSource;
+        auto& synth = bassVoice (voice);
+        if (voice > 0) bass2Running = true;
         // a pending note-off for the same note would cut this one short: drop it
         for (auto& o : pendingOffs)
-            if (o.used && o.source == kBassSource && o.note == e.note) o.used = false;
+            if (o.used && o.source == offSource && o.note == e.note) o.used = false;
         // a saved pattern with a sound of its own plays it; everything else plays the knobs
         const BassSynth::Sound* sound = nullptr;
         if (e.pattern >= 0 && e.pattern < sequencer.patternCount())
             if (const auto& saved = sequencer.patterns[(size_t) e.pattern].bassSound) sound = &*saved;
-        bass.useSound (sound, 0);   // its notes are the pitches you heard: the Octave dial doesn't move them
-        bass.noteOn (e.note, (e.playedVelocity >= 0.0f ? e.playedVelocity : e.accent ? 1.0f : 0.8f) * e.level);
+        synth.useSound (sound, 0);   // its notes are the pitches you heard: the Octave dial doesn't move them
+        synth.noteOn (e.note, (e.playedVelocity >= 0.0f ? e.playedVelocity : e.accent ? 1.0f : 0.8f) * e.level);
         for (auto& o : pendingOffs)
             if (! o.used)
             {
-                o = { sampleClock + e.offset + e.lengthSamples, kBassSource, e.note, true };
+                o = { sampleClock + e.offset + e.lengthSamples, offSource, e.note, true };
                 break;
             }
         return;

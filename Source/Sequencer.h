@@ -137,8 +137,9 @@ namespace seq
         RowKind kind = RowKind::drums;
         int trackUid = 0;            // track rows
         int machine = 0;             // drums rows: 0 = Analog, 1 = Hybrid
-        /** Drums rows: 0 = the machine's own row (one each, made for it), 1.. = rows you add under
-            it (Drums Analog 2 ...), so more than one drum pattern can play at once. */
+        /** Drums and Bass rows: 0 = the instrument's own row (made for it), 1.. = rows you add under
+            it (Drums Analog 2 ..., Bass 2), so more than one of its patterns can play at once. The Bass
+            2 row plays on a second bass synth (one at most: kMaxBassRows). */
         int layer = 0;
         std::vector<Block> blocks;
         bool mute = false, solo = false;
@@ -181,6 +182,7 @@ namespace seq
 
     constexpr double kBeatsPerBar = 4.0;
     constexpr int kMaxSongBars = 999;
+    constexpr int kMaxBassRows = 2;          // the bass synth and a second one
 
     /** How many bars a pattern takes (at least 1). */
     int patternBars (const Pattern&) noexcept;
@@ -246,6 +248,7 @@ namespace seq
         int note = 0;                // bass
         float playedVelocity = -1.0f; // negative for a programmed step
         int machine = -1;            // drums: the Grid row's or working pattern's machine (0 Analog, 1 Hybrid), -1 = the pattern's own
+        int voice = 0;               // bass: 0 the bass synth, 1 the second one (the Grid's Bass 2 row)
     };
 
     /** The patterns and the engine that plays them. */
@@ -321,11 +324,13 @@ namespace seq
         /** Adds rows for instruments that have steps and aren't in the song yet (in the order they
             first appear), and removes rows of tracks that are gone. Returns true if it changed. */
         bool syncRows (const std::function<bool (int)>& trackExists, const std::vector<int>& trackUidsInOrder);
-        /** The Grid's "+" on a Drums row: another, empty row for the same machine, below that
-            machine's last row. Returns its index, or -1 if `row` isn't a Drums row. */
-        int addDrumRow (int row);
-        /** Removes a Drums row added with addDrumRow, blocks and all (the machine's own row stays). */
-        bool removeDrumRow (int row);
+        /** The Grid's "+" on a Drums or Bass row: another, empty row for the same instrument (drums:
+            the same machine), below its last row. Returns its index, or -1 if `row` can't have one
+            (not Drums or Bass, or the bass already has kMaxBassRows). */
+        int addRow (int row);
+        bool canAddRow (int row) const noexcept;
+        /** Removes a row added with addRow, blocks and all (the instrument's own row stays). */
+        bool removeAddedRow (int row);
         /** Is pattern `index` used in the song (on any row)? */
         bool patternInSong (int index) const noexcept;
         /** An unused pattern that is also free of Grid blocks; when every pattern is in use,

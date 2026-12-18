@@ -892,31 +892,48 @@ bool Sequencer::syncRows (const std::function<bool (int)>& trackExists, const st
     return changed;
 }
 
-int Sequencer::addDrumRow (int row)
+namespace
 {
-    if (row < 0 || row >= (int) song.rows.size() || song.rows[(size_t) row].kind != RowKind::drums) return -1;
-    const int machine = song.rows[(size_t) row].machine;
+    bool stackable (const SongRow& r) noexcept { return r.kind == RowKind::drums || r.kind == RowKind::bass; }
+    bool sameInstrumentRow (const SongRow& a, const SongRow& b) noexcept
+    {
+        return a.kind == b.kind && (a.kind != RowKind::drums || a.machine == b.machine);
+    }
+}
+
+bool Sequencer::canAddRow (int row) const noexcept
+{
+    if (row < 0 || row >= (int) song.rows.size() || ! stackable (song.rows[(size_t) row])) return false;
+    if (song.rows[(size_t) row].kind != RowKind::bass) return true;
+    const auto n = std::count_if (song.rows.begin(), song.rows.end(), [] (const SongRow& r) { return r.kind == RowKind::bass; });
+    return n < kMaxBassRows;
+}
+
+int Sequencer::addRow (int row)
+{
+    if (! canAddRow (row)) return -1;
+    const auto& of = song.rows[(size_t) row];
     int last = row, layer = 0;
     for (int i = 0; i < (int) song.rows.size(); ++i)
     {
         const auto& r = song.rows[(size_t) i];
-        if (r.kind != RowKind::drums || r.machine != machine) continue;
+        if (! sameInstrumentRow (r, of)) continue;
         last = juce::jmax (last, i);
         layer = juce::jmax (layer, r.layer);
     }
     SongRow r;
-    r.kind = RowKind::drums;
-    r.machine = machine;
+    r.kind = of.kind;
+    r.machine = of.machine;
     r.layer = layer + 1;
     song.rows.insert (song.rows.begin() + last + 1, std::move (r));
     return last + 1;
 }
 
-bool Sequencer::removeDrumRow (int row)
+bool Sequencer::removeAddedRow (int row)
 {
     if (row < 0 || row >= (int) song.rows.size()) return false;
     const auto& r = song.rows[(size_t) row];
-    if (r.kind != RowKind::drums || r.layer == 0) return false;
+    if (! stackable (r) || r.layer == 0) return false;
     song.rows.erase (song.rows.begin() + row);
     return true;
 }
@@ -1240,6 +1257,7 @@ void Sequencer::emit (const Pattern& pat, int patIndex, const SongRow* row, doub
                 e.note = note;
                 e.playedVelocity = velocity;
                 if (row != nullptr && row->kind == RowKind::drums) e.machine = row->machine;
+                if (row != nullptr && row->kind == RowKind::bass) e.voice = row->layer > 0 ? 1 : 0;
                 else if (patIndex == drumWorkIndex()) e.machine = drumWorkMachine.load (std::memory_order_relaxed);
                 e.accent = accented;
                 e.level = level;
@@ -1483,7 +1501,7 @@ int Sequencer::process (int numSamples, double sr, double bpm, bool hostPlaying,
                 || (trackWorking && r.kind == RowKind::track && r.trackUid == workTrack)
                 || (work && ! bassWorking && ! trackWorking && r.kind == RowKind::drums && r.layer == 0
                     && r.machine == drumWorkMachine.load (std::memory_order_relaxed))   // the rows added under it play along
-                || (bassWorking && r.kind == RowKind::bass)) continue;
+                || (bassWorking && r.kind == RowKind::bass && r.layer == 0)) continue;   // Bass 2 plays along
             for (const auto& bk : r.blocks)
             {
                 const double bs = bk.start * kBeatsPerBar, be = bk.end() * kBeatsPerBar;
@@ -1662,7 +1680,7 @@ juce::ValueTree Sequencer::toTree (const std::function<int (int)>& uidToIndex) c
         juce::ValueTree rt ("ROW");
         rt.setProperty ("kind", (int) r.kind, nullptr);
         if (r.kind == RowKind::drums && r.machine != 0) rt.setProperty ("machine", r.machine, nullptr);
-        if (r.kind == RowKind::drums && r.layer > 0) rt.setProperty ("layer", r.layer, nullptr);
+        if (r.layer > 0) rt.setProperty ("layer", r.layer, nullptr);
         if (r.kind == RowKind::track)
         {
             const int ti = uidToIndex (r.trackUid);
@@ -1829,6 +1847,7 @@ void Sequencer::fromTree (const juce::ValueTree& t, const std::function<int (int
                     r.machine = juce::jlimit (0, 1, (int) rt.getProperty ("machine", 0));
                     r.layer = juce::jlimit (0, 999, (int) rt.getProperty ("layer", 0));
                 }
+                if (r.kind == RowKind::bass) r.layer = juce::jlimit (0, kMaxBassRows - 1, (int) rt.getProperty ("layer", 0));
                 bool dup = false;
                 for (const auto& o : song.rows) dup = dup || (o.sameAs (r.kind, r.trackUid) && o.machine == r.machine && o.layer == r.layer);
                 if (dup) continue;

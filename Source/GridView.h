@@ -7,8 +7,8 @@
     the bass and each track), in the order they were made, with track 1 at the top. A row shows the
     pattern blocks it plays along a bar grid. Each row's drop-down picks one of that instrument's
     patterns; click an empty bar on the row to place it, drag blocks to move them. Drag across the
-    bar numbers to set the loop range. A Drums row's "+" adds another row for that machine, so
-    more than one drum pattern can play at once. */
+    bar numbers to set the loop range. A Drums or Bass row's "+" adds another row for it, so more
+    than one of its patterns can play at once (Bass 2 plays on a second bass synth). */
 class GridView : public juce::Component,
                  private juce::ScrollBar::Listener
 {
@@ -49,7 +49,7 @@ private:
         int row;
         juce::ComboBox pattern;
         juce::TextButton mute { "M" }, solo { "S" };
-        juce::TextButton addRow { "+" }, removeRow { juce::String::fromUTF8 ("\xc3\x97") };   // Drums rows
+        juce::TextButton addRow { "+" }, removeRow { juce::String::fromUTF8 ("\xc3\x97") };   // Drums and Bass rows
     };
 
     class Canvas : public juce::Component
@@ -87,8 +87,8 @@ private:
     void copySelected();
     void pasteAt (int row, int bar);
     void setLoop (int a, int b);
-    void addDrumRow (int row);
-    void removeDrumRow (int row);
+    void addRowUnder (int row);
+    void removeAddedRow (int row);
 
     SliceLabProcessor& proc;
     std::unique_ptr<juce::LookAndFeel> comboLook;   // before the rows that use it

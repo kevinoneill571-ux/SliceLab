@@ -59,6 +59,7 @@ SliceLabProcessor::SliceLabProcessor()
     limitParam = apvts.getRawParameterValue ("master_limit");
     clickLevelParam = apvts.getRawParameterValue ("click_level");
     bass.attach (apvts);
+    bass2.attach (apvts);
     bassOctaveParam = apvts.getRawParameterValue ("bass_octave");
     drums.attach (apvts);
     fltAutoParam = apvts.getRawParameterValue ("drum_flt_auto");
@@ -119,6 +120,8 @@ void SliceLabProcessor::prepareToPlay (double sampleRate, int)
     if (recState.load() == (int) RecState::idle) recRate = sampleRate;
     for (auto& v : voices) v.active = false;
     bass.prepare (sampleRate);
+    bass2.prepare (sampleRate);
+    bass2Running = false;
     for (auto& ch : bassMap) ch.fill (0);
     bassKeysDown.fill (0);
     drums.prepare (sampleRate);
@@ -180,7 +183,7 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         for (auto& off : pendingOffs)
             if (off.used)
             {
-                if (off.source == kBassSource) releaseSequencedBass (off.note);
+                if (off.source == kBassSource || off.source == kBass2Source) releaseSequencedBass (off.note, off.source == kBass2Source ? 1 : 0);
                 off.used = false;
             }
         clickLeft = 0;
@@ -225,8 +228,11 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     }
     livePlaying.store (hostPlaying, std::memory_order_relaxed);
     playingBpm.store (playBpm, std::memory_order_relaxed);
-    bass.setTempo (playBpm);
-    bass.setSongPosition (hostPpq, hostPlaying);
+    for (auto* b : { &bass, &bass2 })
+    {
+        b->setTempo (playBpm);
+        b->setSongPosition (hostPpq, hostPlaying);
+    }
     float* outL = buffer.getWritePointer (0);
     // (the standalone app's buffer can have more channels than outputs: the extra ones are inputs)
     const int numOuts = juce::jlimit (1, buffer.getNumChannels(), getTotalNumOutputChannels());
@@ -255,6 +261,7 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             float* bl = stems->getWritePointer (2 * stemBass, start);
             float* br = stems->getWritePointer (2 * stemBass + 1, start);
             bass.render (bl, br, n);
+            if (bass2Running) bass2.render (bl, br, n);   // the same Bass stem
             float* dl = stems->getWritePointer (2 * stemDrums, start);
             float* dr = stems->getWritePointer (2 * stemDrums + 1, start);
             float* hl = stems->getWritePointer (2 * stemHybridDrums, start);
@@ -286,9 +293,14 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
                 const int m = juce::jmin (512, n - done);
                 std::fill (scratch, scratch + m, 0.0f);
                 bass.render (outL + start + done, scratch, m);
+                if (bass2Running) bass2.render (outL + start + done, scratch, m);
             }
         }
-        else bass.render (outL + start, outR + start, n);
+        else
+        {
+            bass.render (outL + start, outR + start, n);
+            if (bass2Running) bass2.render (outL + start, outR + start, n);
+        }
         if (monoOut)
         {
             float scratch[512];
@@ -352,7 +364,7 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             else
             {
                 auto& o = pendingOffs[(size_t) x.off];
-                if (o.source == kBassSource) releaseSequencedBass (o.note);
+                if (o.source == kBassSource || o.source == kBass2Source) releaseSequencedBass (o.note, o.source == kBass2Source ? 1 : 0);
                 else releaseVoices (o.source, o.note, kSeqChannel);
                 o.used = false;
             }
@@ -375,6 +387,7 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     for (int i = 0; i < numErasePads; ++i) queueErase (erasePads[(size_t) i]);
     sampleClock += numSamples;
     bassNoteShown.store (bass.getCurrentNote(), std::memory_order_relaxed);
+    bass2NoteShown.store (bass2Running ? bass2.getCurrentNote() : -1, std::memory_order_relaxed);
 
     // Master: capped at 0 dB, the bottom of its range is silence; ramped over the block so moves don't click
     const float masterGain = juce::Decibels::decibelsToGain (masterParam->load(), kMasterMinDb);
@@ -617,6 +630,7 @@ void SliceLabProcessor::handleMidi (const juce::MidiMessage& m)
     {
         for (auto& v : voices) if (v.active) v.choking = true;
         bass.allNotesOff();
+        bass2.allNotesOff();
         for (auto& c : bassMap) c.fill (0);
         bassKeysDown.fill (0);
     }

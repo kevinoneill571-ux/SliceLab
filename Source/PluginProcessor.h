@@ -457,6 +457,8 @@ public:
     juce::String bassPresetName { "Init Bass" };
     /** Bass note on screen (for the page's display), -1 = none. */
     int getBassNote() const noexcept { return bassNoteShown.load (std::memory_order_relaxed); }
+    /** The note the second bass synth (the Grid's Bass 2 row) is sounding, -1 = none. */
+    int getBass2Note() const noexcept { return bass2NoteShown.load (std::memory_order_relaxed); }
     /** The bass synth, for its page's screens (LFO position); read only. */
     const BassSynth& getBassSynth() const noexcept { return bass; }
     /** Plays the bass from the UI (no pads on the Bass page, but handy for tests). */
@@ -764,6 +766,11 @@ private:
     std::atomic<float> limiterGainShown { 1.0f };           // the limiter's lowest gain since the screen last looked
 
     BassSynth bass;
+    /** The Grid's Bass 2 row plays here, on the same knobs, so two basslines can stack. It runs only
+        once that row has played a note (audio thread), so a set without one costs nothing more. */
+    BassSynth bass2;
+    bool bass2Running = false;
+    BassSynth& bassVoice (int voice) noexcept { return voice > 0 ? bass2 : bass; }
     DrumSynth drums;
     std::atomic<float>* fltAutoParam = nullptr;   // drum filter automation on
     juce::NormalisableRange<float> cutoffRange;   // the drum filter cutoff knob's range
@@ -802,6 +809,7 @@ private:
     /** Rec: queues a hit for the message thread to write into the pattern (audio thread). */
     void recordHit (seq::LaneKind, int index, int trackUid, int note = 0, bool off = false, float velocity = 1.0f);
     static constexpr int kBassSource = -50;                // pendingOffs for sequencer bass notes
+    static constexpr int kBass2Source = -51;               // ... on the second bass synth (Bass 2 row)
     juce::AbstractFifo recFifo { 512 };
     std::array<seq::RecordedHit, 512> recHits;
 
@@ -830,8 +838,8 @@ private:
     std::atomic<float>* bassOctaveParam = nullptr;          // the Bass page's Octave dial
     int bassDialShift() const noexcept;                     // the dial's turn, in semitones
     std::array<uint8_t, 128> bassRecordedAs {};              // per key: the pitch its recorded note-on took (audio thread)
-    void releaseSequencedBass (int note);                    // a sequenced note's end: lets go unless a key holds it
-    std::atomic<int> bassNoteShown { -1 }, bassUiEvent { 0 };
+    void releaseSequencedBass (int note, int voice = 0);     // a sequenced note's end: lets go unless a key holds it
+    std::atomic<int> bassNoteShown { -1 }, bass2NoteShown { -1 }, bassUiEvent { 0 };
     std::atomic<int> bassKeyNote { -1 };
     std::atomic<uint32_t> bassKeyPresses { 0 };
     void noteBassKey (int note) noexcept { bassKeyNote.store (note, std::memory_order_release); bassKeyPresses.fetch_add (1, std::memory_order_acq_rel); }

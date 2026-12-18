@@ -66,10 +66,9 @@ GridView::TrackRow::TrackRow (GridView& o, int r) : owner (o), row (r)
         styleKey (*b);
         addChildComponent (b);
     }
-    addRow.setTooltip ("Add another Drums row for this machine, to play a second drum pattern at the same time");
-    removeRow.setTooltip ("Remove this Drums row and the blocks on it (Undo brings it back)");
-    addRow.onClick = [this] { owner.addDrumRow (row); };
-    removeRow.onClick = [this] { owner.removeDrumRow (row); };
+    removeRow.setTooltip ("Remove this row and the blocks on it (Undo brings it back)");
+    addRow.onClick = [this] { owner.addRowUnder (row); };
+    removeRow.onClick = [this] { owner.removeAddedRow (row); };
     mute.onClick = [this] { owner.proc.editSequencer ([ri = row] (seq::Sequencer& s) { if (ri < (int) s.song.rows.size()) s.song.rows[(size_t) ri].mute = ! s.song.rows[(size_t) ri].mute; }); };
     solo.onClick = [this] { owner.proc.editSequencer ([ri = row] (seq::Sequencer& s) { if (ri < (int) s.song.rows.size()) s.song.rows[(size_t) ri].solo = ! s.song.rows[(size_t) ri].solo; }); };
     update();
@@ -87,9 +86,11 @@ void GridView::TrackRow::update()
         pattern.setSelectedId (c + 1, juce::dontSendNotification);
     }
     const auto& song = owner.proc.getSequencer().song;
-    const bool drums = row < (int) song.rows.size() && song.rows[(size_t) row].kind == seq::RowKind::drums;
-    addRow.setVisible (drums);
-    removeRow.setVisible (drums && song.rows[(size_t) row].layer > 0);
+    const bool bass = row < (int) song.rows.size() && song.rows[(size_t) row].kind == seq::RowKind::bass;
+    addRow.setVisible (owner.proc.getSequencer().canAddRow (row));
+    addRow.setTooltip (bass ? "Add a Bass 2 row: it plays on a second bass synth, so two basslines can sound at once"
+                            : "Add another Drums row for this machine, to play a second drum pattern at the same time");
+    removeRow.setVisible (row < (int) song.rows.size() && song.rows[(size_t) row].layer > 0);
     if (row < (int) song.rows.size())
     {
         mute.setToggleState (song.rows[(size_t) row].mute, juce::dontSendNotification);
@@ -214,7 +215,10 @@ GridView::RowInfo GridView::infoFor (const SliceLabProcessor& proc, int row)
             if (r.layer > 0) i.name << " " << (r.layer + 1);
             i.source = r.machine == 1 ? "Hybrid drum synth" : "Analog drum synth";
             break;
-        case seq::RowKind::bass:  i.name = "Bass";  i.source = "Bass synth"; break;
+        case seq::RowKind::bass:
+            i.name = r.layer > 0 ? "Bass 2" : "Bass";
+            i.source = r.layer > 0 ? "Second bass synth" : "Bass synth";
+            break;
         case seq::RowKind::chops:
         {
             const auto n = proc.getProgramInfo (proc.getCurrentProgramIndex()).name;
@@ -472,10 +476,10 @@ void GridView::pasteAt (int row, int bar)
     canvas.repaint();
 }
 
-void GridView::addDrumRow (int row)
+void GridView::addRowUnder (int row)
 {
     int added = -1;
-    proc.editSequencer ([&] (seq::Sequencer& s) { added = s.addDrumRow (row); });
+    proc.editSequencer ([&] (seq::Sequencer& s) { added = s.addRow (row); });
     if (added < 0) return;
     if (row < (int) chosen.size())
         chosen.insert (chosen.begin() + juce::jmin (added, (int) chosen.size()), chosen[(size_t) row]);   // the same pattern, ready to place
@@ -487,11 +491,11 @@ void GridView::addDrumRow (int row)
     setHint ("Added " + infoFor (added).name + ": place a pattern on it to play along with the row above.");
 }
 
-void GridView::removeDrumRow (int row)
+void GridView::removeAddedRow (int row)
 {
     const auto name = infoFor (row).name;
     bool removed = false;
-    proc.editSequencer ([&] (seq::Sequencer& s) { removed = s.removeDrumRow (row); });
+    proc.editSequencer ([&] (seq::Sequencer& s) { removed = s.removeAddedRow (row); });
     if (! removed) return;
     if (row < (int) chosen.size()) chosen.erase (chosen.begin() + row);
     selRow = selBlock = -1;

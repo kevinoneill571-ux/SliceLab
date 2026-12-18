@@ -462,7 +462,7 @@ int SliceLabProcessor::pullPart (const SliceLabProcessor& source, const Pullable
         for (auto& row : s.song.rows)
         {
             const bool mine = rowKind == seq::RowKind::drums ? row.kind == seq::RowKind::drums && row.layer == 0 && row.machine == seq::drumMachineOf (pat)
-                                                             : row.sameAs (rowKind, uid);
+                                                             : row.sameAs (rowKind, uid) && row.layer == 0;
             if (! mine) continue;
             int start = 0;
             for (const auto& b : row.blocks) start = juce::jmax (start, b.end());
