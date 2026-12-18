@@ -204,8 +204,7 @@ void SliceLabProcessor::endDrumRecordingHistory()
     auto after = makeStateTree (true);
     if (! overdubHistoryStart.getChildWithName ("SEQUENCER").isEquivalentTo (after.getChildWithName ("SEQUENCER")))
     {
-        undoHistory.push_back ({ std::move (overdubHistoryStart), std::move (after), -1 });
-        redoHistory.clear();
+        pushUndo ({ std::move (overdubHistoryStart), std::move (after), -1 });
         trimHistory();
     }
     overdubHistoryStart = juce::ValueTree{};
@@ -722,8 +721,7 @@ void SliceLabProcessor::endEraseHistory()
     auto after = makeStateTree (true);
     if (! eraseHistoryStart.getChildWithName ("SEQUENCER").isEquivalentTo (after.getChildWithName ("SEQUENCER")))
     {
-        undoHistory.push_back ({ std::move (eraseHistoryStart), std::move (after), -1 });   // -1: no take
-        redoHistory.clear();
+        pushUndo ({ std::move (eraseHistoryStart), std::move (after), -1 });   // -1: no take
         trimHistory();
         ++dataVersion;
     }
@@ -746,7 +744,7 @@ void SliceLabProcessor::drainRecordedHits()
         auto after = makeStateTree (true);
         if (! takeHistoryStart.getChildWithName ("SEQUENCER").isEquivalentTo (after.getChildWithName ("SEQUENCER")))
         {
-            undoHistory.push_back ({ std::move (takeHistoryStart), std::move (after), takeHistoryId });
+            pushUndo ({ std::move (takeHistoryStart), std::move (after), takeHistoryId });
             takeHistoryStart = juce::ValueTree{};
             redoHistory.clear();
             trimHistory();
@@ -763,6 +761,7 @@ void SliceLabProcessor::drainRecordedHits()
                 const int at = it->after.indexOf (dest);
                 it->after.removeChild (at, nullptr);
                 it->after.addChild (sequencer.toTree ([this] (int uid) { return trackIndexForUid (uid); }), at, nullptr);
+                if (it == undoHistory.rbegin()) editMark = it->afterMark = ++lastEditMark;   // the take goes on: changed again
                 break;
             }
     }

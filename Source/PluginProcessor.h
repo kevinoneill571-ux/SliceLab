@@ -115,6 +115,12 @@ public:
     bool canRedo() const noexcept { return ! redoHistory.empty(); }
     void undo();
     void redo();
+    /** Where the set is in its undo history: changes with every undoable edit, goes back with
+        Undo (and forward with Redo) to the mark it had, and is new after setStateInformation. A
+        host compares it with the mark it saved at to know there are unsaved changes, without
+        writing the whole set out. Page and selection changes, which aren't undo steps, leave it
+        alone. (Parameter moves outside an undo step, as host automation, don't change it.) */
+    uint64_t getEditMark() const noexcept { return editMark; }
 
     void chop (const slicelab::ChopSettings& settings);
 
@@ -584,8 +590,10 @@ public:
         /** Audio thread: changes the channel's sound in place (stereo, before Master), or returns
             false to leave it alone. The result is what's mixed (and what a stem export records). */
         virtual bool process (const Channel&, float* left, float* right, int numSamples) noexcept = 0;
-        /** Message thread: the host's own settings, saved with the project (not undo history), and
-            read back after a project has loaded (a project without them: none). */
+        /** Message thread: the host's own settings, saved with the project and part of the undo
+            history (written into every undo step), and read back after a project has loaded and
+            after an undo or redo (a project without them: none). readState must leave settings
+            that are the same as `root`'s alone, so an unrelated undo doesn't disturb them. */
         virtual void writeState (juce::ValueTree& root) = 0;
         virtual void readState (const juce::ValueTree& root) = 0;
     };
@@ -743,8 +751,11 @@ private:
     std::atomic<bool> killAllVoices { false };
     int nextTrackUid = 1;
 
-    struct HistoryEntry { juce::ValueTree before, after; int takeId = 0; };
+    struct HistoryEntry { juce::ValueTree before, after; int takeId = 0; uint64_t beforeMark = 0, afterMark = 0; };
     std::deque<HistoryEntry> undoHistory, redoHistory;
+    /** Adds an undo step (the redo steps go): the set moves on to a new edit mark. */
+    void pushUndo (HistoryEntry);
+    uint64_t editMark = 1, lastEditMark = 1;
     juce::ValueTree historyStart, takeHistoryStart;
     int takeHistoryId = 0;
     mutable juce::var capturedTakeAudio;

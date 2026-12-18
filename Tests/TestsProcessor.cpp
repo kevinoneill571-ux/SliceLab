@@ -2621,4 +2621,82 @@ void testProcessor()
         }
         tmp.deleteFile();
     }
+
+    {
+        std::cout << "\nUnsaved changes and a host's own settings in Undo\n";
+        // a stand-in for SliceBox's effects: one value, written only when it's set (as the effects are)
+        struct FakeHook : SliceLabProcessor::ChannelHook
+        {
+            int value = 0, reads = 0;
+            bool isActive() noexcept override { return false; }
+            bool process (const Channel&, float*, float*, int) noexcept override { return false; }
+            void writeState (juce::ValueTree& root) override
+            {
+                if (value == 0) return;
+                juce::ValueTree t ("HOSTFX");
+                t.setProperty ("value", value, nullptr);
+                root.appendChild (t, nullptr);
+            }
+            void readState (const juce::ValueTree& root) override
+            {
+                const int v = root.getChildWithName ("HOSTFX").getProperty ("value", 0);
+                if (v != value) { value = v; ++reads; }
+            }
+        };
+        SliceLabProcessor p;
+        p.prepareToPlay (SR, 512);
+        FakeHook hook;
+        p.setChannelHook (&hook, 512);
+        const auto start = p.getEditMark();
+        p.viewMode = SliceLabProcessor::kGridPage;
+        p.selectedTrackPad = 3;
+        CHECK (p.getEditMark() == start, "changing page or selection isn't a change to the set");
+        {
+            const SliceLabProcessor::HistoryEdit edit (p);
+            p.chooseOwnTempo (97.0);
+        }
+        const auto tempoMark = p.getEditMark();
+        CHECK (tempoMark != start, "an undoable edit is");
+        {
+            const SliceLabProcessor::HistoryEdit edit (p);
+            hook.value = 7;
+        }
+        const auto fxMark = p.getEditMark();
+        CHECK (p.canUndo() && fxMark != tempoMark, "a host setting changed inside an undo step is an undo step of its own");
+        p.undo();
+        CHECK (hook.value == 0 && p.getEditMark() == tempoMark, "Undo takes the host setting back (its part goes)");
+        p.undo();
+        CHECK (p.getEditMark() == start, "undone to where it started: no changes again");
+        p.redo();
+        p.redo();
+        CHECK (hook.value == 7 && p.getEditMark() == fxMark, "Redo brings both back, to the same mark");
+        const int readsBefore = hook.reads;
+        {
+            const SliceLabProcessor::HistoryEdit edit (p);
+            p.chooseOwnTempo (101.0);
+        }
+        p.undo();
+        CHECK (hook.reads == readsBefore && hook.value == 7, "an unrelated undo leaves the host's settings alone");
+
+        juce::MemoryBlock saved;
+        p.getStateInformation (saved);
+        const auto tree = juce::ValueTree::readFromData (saved.getData(), saved.getSize());
+        CHECK (tree.getChildWithName ("HOSTFX").isValid() && ! tree.getChildWithName ("CAPTURED_TAKE").isValid(),
+               "a saved set has the host's settings, and no undo-only recording");
+        SliceLabProcessor q;
+        FakeHook hook2;
+        q.setChannelHook (&hook2, 512);
+        const auto before = q.getEditMark();
+        q.setStateInformation (saved.getData(), (int) saved.getSize());
+        CHECK (hook2.value == 7 && q.getEditMark() != before && ! q.canUndo(), "loading reads them back, at a new mark, with no history");
+        q.setChannelHook (nullptr, 0);
+        p.setChannelHook (nullptr, 0);
+
+        // without a hook, a saved set has no undo-only recording either (it used to be written there)
+        SliceLabProcessor plain;
+        juce::MemoryBlock plainState;
+        plain.getStateInformation (plainState);
+        CHECK (! juce::ValueTree::readFromData (plainState.getData(), plainState.getSize()).getChildWithName ("CAPTURED_TAKE").isValid(),
+               "no CAPTURED_TAKE in a saved set");
+    }
 }

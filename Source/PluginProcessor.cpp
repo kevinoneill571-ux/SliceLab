@@ -1225,8 +1225,7 @@ void SliceLabProcessor::addLearnedRootToHistory()
     auto after = makeStateTree (true);
     auto before = after.createCopy();
     before.setProperty ("rootNote", oldRoot, nullptr);
-    undoHistory.push_back ({ std::move (before), std::move (after) });
-    redoHistory.clear();
+    pushUndo ({ std::move (before), std::move (after) });
     trimHistory();
     ++dataVersion;
 }
@@ -1247,8 +1246,7 @@ void SliceLabProcessor::endHistoryEdit()
     auto after = makeStateTree (true);
     if (! comparableHistory (historyStart).isEquivalentTo (comparableHistory (after)))
     {
-        undoHistory.push_back ({ historyStart, std::move (after) });
-        redoHistory.clear();
+        pushUndo ({ historyStart, std::move (after) });
         trimHistory();
         ++dataVersion;
     }
@@ -1318,6 +1316,11 @@ void SliceLabProcessor::applyHistoryState (const juce::ValueTree& target, const 
         result.removeChild (existing, nullptr);
         result.appendChild (child.createCopy(), nullptr);
     }
+    // a part this action added (a host's settings that are only written when there are some, as
+    // SliceBox's effects): going back to before it, it goes
+    for (const auto& child : counterpart)
+        if (! child.hasType (type) && ! target.getChildWithName (child.getType()).isValid())
+            result.removeChild (result.getChildWithName (child.getType()), nullptr);
     for (const auto& prop : { "rootNote", "currentTrack" })
         if (target.getProperty (prop) != counterpart.getProperty (prop))
             result.setProperty (prop, target.getProperty (prop), nullptr);
@@ -1391,7 +1394,16 @@ void SliceLabProcessor::undo()
     undoHistory.pop_back();
     const auto current = makeStateTree (true);
     applyHistoryState (entry.before, entry.after);
-    redoHistory.push_back ({ makeStateTree (true), current });
+    editMark = entry.beforeMark;
+    redoHistory.push_back ({ makeStateTree (true), current, 0, entry.beforeMark, entry.afterMark });
+}
+
+void SliceLabProcessor::pushUndo (HistoryEntry entry)
+{
+    entry.beforeMark = editMark;
+    editMark = entry.afterMark = ++lastEditMark;
+    undoHistory.push_back (std::move (entry));
+    redoHistory.clear();
 }
 
 void SliceLabProcessor::redo()
@@ -1405,7 +1417,8 @@ void SliceLabProcessor::redo()
     redoHistory.pop_back();
     auto current = makeStateTree (true);
     applyHistoryState (entry.after, entry.before);
-    undoHistory.push_back ({ std::move (current), makeStateTree (true) });
+    editMark = entry.afterMark;
+    undoHistory.push_back ({ std::move (current), makeStateTree (true), 0, entry.beforeMark, entry.afterMark });
     trimHistory();
 }
 
@@ -2089,9 +2102,11 @@ juce::ValueTree SliceLabProcessor::makeStateTree (bool history)
     }
     root.appendChild (lib, nullptr);
     if (! history) root.appendChild (exportPrefs.createCopy(), nullptr);
-    if (auto* hook = channelHook.load(); hook != nullptr && ! history)
+    // the host's own settings (SliceBox's channel effects): saved with the set, and part of Undo
+    if (auto* hook = channelHook.load(); hook != nullptr)
         hook->writeState (root);
-    else
+    // a recording waiting for Keep or Discard: undo history only (a saved set never had it)
+    if (history)
     {
         juce::ValueTree recordingTree ("CAPTURED_TAKE");
         const int length = recLength.load();
@@ -2127,6 +2142,7 @@ void SliceLabProcessor::setStateInformation (const void* bytes, int sizeInBytes)
     learnedPreviousRoot = -1;
     undoHistory.clear();
     redoHistory.clear();
+    editMark = ++lastEditMark;   // a new set: nothing to compare with what was there
     restoreStateTree (root, false);
 }
 
@@ -2281,6 +2297,7 @@ void SliceLabProcessor::restoreStateTree (const juce::ValueTree& root, bool hist
     publish (std::move (d), true);
     if (history) requestRender (true);
     if (! history) chopsToTrack();
-    if (auto* hook = channelHook.load(); hook != nullptr && ! history)
+    // (on an undo or redo too: the hook leaves settings that didn't change as they are)
+    if (auto* hook = channelHook.load(); hook != nullptr)
         hook->readState (root);
 }
