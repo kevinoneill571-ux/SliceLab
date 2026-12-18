@@ -888,6 +888,14 @@ void StepCells::paint (juce::Graphics& g)
                         juce::Justification::centred);
         }
     }
+    // Pad steps: a bracket round the bar the pads program
+    for (int row = 0; row < (int) pages.size(); ++row)
+        if (pages[(size_t) row] == padPage)
+        {
+            const auto bar = cellBounds (row * 16).getUnion (cellBounds (row * 16 + 15)).expanded (3.0f, 2.0f);
+            g.setColour (theme::marker);
+            g.drawRoundedRectangle (bar, theme::corner (4.0f), 2.0f);
+        }
 }
 
 bool StepCells::prepareEdit (seq::Sequencer& sequencer, bool needsDrums)
@@ -1702,6 +1710,7 @@ void DrumView::showStepView (int view)
 {
     stepView = juce::jlimit (0, seq::kMaxSteps / (16 * barsPerView) - 1, view);
     if (padBar / barsPerView != stepView) padBar = stepView * barsPerView;   // the pads follow the bars on show
+    markPadBar();
     refreshStepView();
 }
 
@@ -1752,20 +1761,24 @@ void DrumView::setStepMode (bool on)
     proc.takeDrumStepPads();
     lastBank = -1;
     padSteps.setToggleState (on, juce::dontSendNotification);
-    if (on)
-    {
-        padBar = barsPerView == 1 ? stepView * barsPerView : juce::jlimit (0, seq::kMaxSteps / 16 - 1, proc.padBank.load());
-        if (padBar / barsPerView != stepView) showStepView (padBar / barsPerView);
-    }
+    if (on) padBar = stepView * barsPerView;   // the first bar on show (as on the Seq page); bank keys pick another
+    markPadBar();
     if (onStatus) onStatus (on ? "Pads program steps: pads 1-16 are the selected voice's steps in bar " + juce::String (padBar + 1)
                                      + " (bank keys: another bar)"
                                : juce::String ("Pads play the voices"), false);
+}
+
+void DrumView::markPadBar()
+{
+    const int mark = isStepMode() ? padBar : -1;
+    if (cells.padPage != mark) { cells.padPage = mark; cells.repaint(); }
 }
 
 void DrumView::setPadBar (int bar)
 {
     padBar = juce::jlimit (0, seq::kMaxSteps / 16 - 1, bar);
     if (padBar / barsPerView != stepView) showStepView (padBar / barsPerView);   // its bar on show
+    markPadBar();
     if (onStatus && isStepMode())
         onStatus ("Pads program bar " + juce::String (padBar + 1) + " (steps " + juce::String (padBar * 16 + 1) + "-"
                   + juce::String (padBar * 16 + 16) + ")", false);
@@ -2082,7 +2095,21 @@ SequencerView::SequencerView (SliceLabProcessor& p) : proc (p), groove (p)
         pages[(size_t) i].setButtonText (pageNames[i]);
         pages[(size_t) i].setColour (juce::TextButton::buttonOnColourId, theme::pale);
         pages[(size_t) i].setColour (juce::TextButton::textColourOnId, theme::paleText);
-        pages[(size_t) i].onClick = [this, i] { clickPage (shownPages, i, proc.getSequencer().pattern().length); refresh(); };
+        pages[(size_t) i].onClick = [this, i]
+        {
+            const auto before = shownPages;
+            clickPage (shownPages, i, proc.getSequencer().pattern().length);
+            // Pad steps: the pads go with the screen: to the bar just brought into view, or to the
+            // first one still shown when theirs was hidden
+            if (isStepMode() && showsPatternSlots())
+            {
+                const auto added = std::find_if (shownPages.begin(), shownPages.end(),
+                                                 [&before] (int b) { return std::find (before.begin(), before.end(), b) == before.end(); });
+                if (added != shownPages.end()) setPadBar (*added);
+                else if (std::find (shownPages.begin(), shownPages.end(), padBar) == shownPages.end()) setPadBar (shownPages.front());
+            }
+            refresh();
+        };
         addAndMakeVisible (pages[(size_t) i]);
     }
     addAndMakeVisible (groove);
@@ -2124,6 +2151,7 @@ void SequencerView::selectLane (int lane)
     laneSelectedIn = proc.getSequencer().current.load();
     for (int i = 0; i < (int) rows.size(); ++i)
         rows[(size_t) i]->name.setToggleState (showsPatternSlots() && i == selectedLane, juce::dontSendNotification);
+    markPadBar();
     if (showsPatternSlots() && selectedLane < n && onStatus)
         onStatus (seq_ui::laneName (proc, proc.getSequencer().pattern().lanes[(size_t) selectedLane])
                       + (isStepMode() ? ": the pads program its steps" : " selected (Pad steps: the pads program it)"), false);
@@ -2135,22 +2163,45 @@ void SequencerView::setStepMode (bool on)
     proc.takeSeqStepPads();
     lastBank = -1;
     padSteps.setToggleState (on, juce::dontSendNotification);
+    if (on && ! shownPages.empty()) padBar = shownPages.front();   // the first bar on show; bank keys pick another
+    padBarPastEnd = false;
+    markPadBar();
     if (! showsPatternSlots() || onStatus == nullptr) return;
     const auto& lanes = proc.getSequencer().pattern().lanes;
     const auto name = selectedLane < (int) lanes.size() ? seq_ui::laneName (proc, lanes[(size_t) selectedLane]) : juce::String ("the selected lane");
-    if (on && ! shownPages.empty()) padBar = shownPages.front();
     onStatus (on ? "Pads program steps: pads 1-16 are " + name + "'s steps in bar " + juce::String (padBar + 1) + " (bank keys: another bar)"
                  : juce::String ("Pads play as usual"), false);
 }
 
-void SequencerView::movePadBar (int delta)
+void SequencerView::movePadBar (int delta) { setPadBar (padBar + delta); }
+
+void SequencerView::showPadBar()
 {
-    padBar = juce::jlimit (0, seq::kMaxSteps / 16 - 1, padBar + delta);
-    if (padBar * 16 < proc.getSequencer().pattern().length && shownPages != std::vector<int> { padBar })
+    const int length = proc.getSequencer().pattern().length;
+    if (padBar * 16 >= length) return;   // past the end: a pad there makes the pattern longer, then it shows
+    if ((length + 15) / 16 > 4) shownPages = { padBar };   // one bar at a time
+    else if (std::find (shownPages.begin(), shownPages.end(), padBar) == shownPages.end())
     {
-        shownPages = { padBar };
-        refresh();
+        shownPages.push_back (padBar);   // alongside the bars already on show
+        std::sort (shownPages.begin(), shownPages.end());
     }
+}
+
+void SequencerView::markPadBar()
+{
+    for (int i = 0; i < (int) rows.size(); ++i)
+    {
+        const int mark = isStepMode() && showsPatternSlots() && i == selectedLane ? padBar : -1;
+        if (rows[(size_t) i]->cells.padPage != mark) { rows[(size_t) i]->cells.padPage = mark; rows[(size_t) i]->cells.repaint(); }
+    }
+}
+
+void SequencerView::setPadBar (int bar)
+{
+    padBar = juce::jlimit (0, seq::kMaxSteps / 16 - 1, bar);
+    padBarPastEnd = padBar * 16 >= proc.getSequencer().pattern().length;
+    showPadBar();
+    refresh();
     if (onStatus && isStepMode())
         onStatus ("Pads program bar " + juce::String (padBar + 1) + " (steps " + juce::String (padBar * 16 + 1) + "-"
                   + juce::String (padBar * 16 + 16) + ")", false);
@@ -2160,16 +2211,16 @@ void SequencerView::stepPad (int pad)
 {
     if (pad < 0 || pad >= 16) return;
     // a bank change not seen by tick() yet: bank A-H is bar 1-8, as there
-    if (const int bank = proc.padBank.load(); bank != lastBank && lastBank >= 0) { lastBank = bank; movePadBar (bank - padBar); }
-    const int bank = padBar;   // any of the 256 steps (16 bars)
-    const int step = bank * 16 + pad;
+    if (const int bank = proc.padBank.load(); bank != lastBank && lastBank >= 0) { lastBank = bank; setPadBar (bank); }
+    const int step = padBar * 16 + pad;   // any of the 256 steps (16 bars)
     const auto& pat = proc.getSequencer().pattern();
     if (selectedLane >= (int) pat.lanes.size()) return;
     const SliceLabProcessor::HistoryEdit history (proc);
     // a step past the end makes the pattern longer, a page of 16 at a time
     if (step >= pat.length)
         proc.editSequencer ([step] (seq::Sequencer& s) { s.pattern().length = juce::jmax (s.pattern().length, (step / 16 + 1) * 16); });
-    if (shownPages != std::vector<int> { bank }) shownPages = { bank };
+    padBarPastEnd = false;
+    showPadBar();   // the bar on show, with the others shown (or alone, one bar at a time)
     refresh();
     if (selectedLane >= (int) rows.size()) return;
     rows[(size_t) selectedLane]->cells.toggleStep (step);
@@ -2329,11 +2380,21 @@ void SequencerView::refresh()
             laneSelectedIn = current;
             const auto sound = std::find_if (pat.lanes.begin(), pat.lanes.end(), [] (const seq::Lane& l) { return l.isSound(); });
             selectedLane = sound != pat.lanes.end() ? (int) (sound - pat.lanes.begin()) : 0;
+            padBarPastEnd = false;   // its pads program a bar on show
         }
         if (selectedLane >= (int) pat.lanes.size()) selectedLane = juce::jmax (0, (int) pat.lanes.size() - 1);
         for (int i = 0; i < (int) rows.size(); ++i)
             rows[(size_t) i]->name.setToggleState (i == selectedLane, juce::dontSendNotification);
         padSteps.setToggleState (isStepMode(), juce::dontSendNotification);
+        // the pads program a bar on show: after another pattern, a shorter one, or bars hidden (only a
+        // bank key can pick a bar past the end, to make the pattern longer there)
+        if (std::find (shownPages.begin(), shownPages.end(), padBar) == shownPages.end()
+            && ! (padBarPastEnd && padBar * 16 >= pat.length))
+        {
+            padBar = shownPages.front();
+            padBarPastEnd = false;
+        }
+        markPadBar();
     }
     if (relayout) layoutRows();
     addLane.setEnabled (pat.lanes.size() < (size_t) seq::kMaxLanes);
@@ -2364,7 +2425,7 @@ void SequencerView::tick()
         {
             // the steps of the pad bank on show, and the pads pressed
             const int bank = proc.padBank.load();
-            if (bank != lastBank && lastBank >= 0) movePadBar (bank - padBar);   // bank A-H: bars 1-8
+            if (bank != lastBank && lastBank >= 0) setPadBar (bank);   // bank A-H: bars 1-8
             lastBank = bank;
             if (const uint32_t padsDown = proc.takeSeqStepPads())
                 for (int pad = 0; pad < 16; ++pad)

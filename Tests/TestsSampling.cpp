@@ -841,6 +841,28 @@ void testSampling()
                     CHECK (drums->getStepView() == 1 && cells->stepOf (0) == 128, "one press shows bars 9-16");
                     cells->toggleStep (128 + 16 * 4);   // bar 13
                     CHECK (pat.length == 256 && snareStep (128 + 2), "a step in bar 13 makes it 16 bars");
+
+                    // Pad steps as on the Seq page: the first bar on show, bracketed; bank keys and the
+                    // view buttons move it, and the bracket with it
+                    drums->showStepView (0);
+                    p.padBank = 2;
+                    drums->setStepMode (true);
+                    drums->tick();
+                    CHECK (drums->getPadBar() == 0 && cells->padPage == 0,
+                           "Pad steps on: the pads program the first bar on show, bracketed (not the pad bank's bar 3)");
+                    p.padBank = 4;
+                    drums->tick();
+                    CHECK (drums->getPadBar() == 4 && cells->padPage == 4, "bank E: bar 5, bracketed");
+                    if (bars9 != nullptr) bars9->onClick();
+                    CHECK (drums->getPadBar() == 8 && cells->padPage == 8 && cells->stepOf (0) == 128,
+                           "Bars 9-16 on screen: the pads go with it, to bar 9");
+                    const bool bar9Before = snareStep (129), bar1Before = snareStep (1);
+                    padHit (1);
+                    CHECK (snareStep (129) != bar9Before && snareStep (1) == bar1Before, "pad 2 is then step 130, not step 2");
+                    drums->setStepMode (false);
+                    CHECK (cells->padPage == -1, "Pad steps off: no bracket");
+                    p.padBank = 0;
+                    drums->showStepView (0);
                 }
                 // SliceBox's touch layout: one bar of big steps at a time, picked with the bar pager (as on the Bass page)
                 if (ed != nullptr)

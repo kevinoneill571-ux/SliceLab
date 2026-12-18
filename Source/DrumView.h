@@ -137,6 +137,8 @@ public:
     int numCells() const noexcept { return 16 * juce::jmax (1, (int) pages.size()); }
     /** Edits one step in the chosen mode, as a click on it does (a pad in the Drums page's Step mode). */
     void toggleStep (int step) { edit (step, true); }
+    /** Pad steps: the 16-step page the pads program, bracketed on screen (-1: none). */
+    int padPage = -1;
     int stepOf (int cell) const noexcept { return pages[(size_t) juce::jlimit (0, (int) pages.size() - 1, cell / 16)] * 16 + cell % 16; }
 
     void paint (juce::Graphics&) override;
@@ -334,6 +336,7 @@ private:
     int lastBank = -1;   // the pad bank Step mode last showed the steps of
     int padBar = 0;      // the bar Step mode's pads program
     void setPadBar (int bar);
+    void markPadBar();   // bracket it on screen (in Step mode)
     juce::RangedAudioParameter* channelParam (const juce::String& which) const;
 
     std::vector<Section> sections;
@@ -368,6 +371,10 @@ public:
     void stepPad (int pad);
     int getPadBar() const noexcept { return padBar; }
     void movePadBar (int delta);
+    /** The bar the pads program (its 16 steps bracketed on the selected lane), brought into view.
+        The pads also go with the screen: the bar a page button brings into view, or the first one
+        on show when theirs is hidden, or after another pattern or a shorter one. */
+    void setPadBar (int bar);
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -402,6 +409,9 @@ private:
     std::unique_ptr<PatternSlots> slots;
     juce::TextButton padSteps { "Pad steps" };
     int padBar = 0;   // the bar Step mode's pads program
+    bool padBarPastEnd = false;   // a bank key picked a bar past the pattern's end (a pad there makes it longer)
+    void showPadBar();
+    void markPadBar();
     int selectedLane = 0, lastBank = -1, laneSelectedIn = -1;   // the pattern the lane was selected in
     juce::Rectangle<int> slotArea;
     SegmentedControl editMode { { "Steps", "Accent", "Prob", "Flam", "Repeat", "Rand" } };

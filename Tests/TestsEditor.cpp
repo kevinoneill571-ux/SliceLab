@@ -279,4 +279,142 @@ void testEditorParts()
                && TrackPanel::loadedText (q, 3, "Hats.slicetrack") == "Loaded Hats.slicetrack as track 4 on MIDI channel 5",
                "loading a track file says the channel it got, or that it got none (not \"channel 0\")");
     }
+
+    {
+        std::cout << "\nPad steps on the Seq page: the pads program the bar on show\n";
+        SliceLabProcessor p;
+        p.setPlayConfigDetails (0, 2, SR, 512);
+        p.prepareToPlay (SR, 512);
+        p.viewMode = SliceLabProcessor::kSeqPage;
+        SequencerView sv (p);
+        sv.setSize (1300, 760);
+        sv.showPatternSlots (true);
+        juce::String said;
+        sv.onStatus = [&] (const juce::String& s, bool) { said = s; };
+        auto& sq = p.getSequencerUnlocked();
+        const int lane = 1;   // the kick
+        p.editSequencer ([] (seq::Sequencer& s) { s.pattern().length = 128; }, false);   // 8 bars
+        sv.refresh();
+        sv.selectLane (lane);
+        auto on = [&] (int step) { return sq.pattern().lanes[(size_t) lane].steps[(size_t) step].on; };
+        auto stepsOn = [&]
+        {
+            juce::Array<int> v;
+            for (int i = 0; i < seq::kMaxSteps; ++i) if (on (i)) v.add (i);
+            return v;
+        };
+        auto pressPad = [&] (int pad)   // a pad, as MIDI on the screen channel, then the page's timer
+        {
+            juce::AudioBuffer<float> out (2, 512);
+            juce::MidiBuffer midi;
+            midi.addEvent (juce::MidiMessage::noteOn (1, p.getRootNote() + pad, 1.0f), 0);
+            midi.addEvent (juce::MidiMessage::noteOff (1, p.getRootNote() + pad), 1);
+            p.processBlock (out, midi);
+            sv.tick();
+        };
+        auto button = [&] (const juce::String& text) -> juce::TextButton*
+        {
+            for (auto* c : sv.getChildren())
+                if (auto* b = dynamic_cast<juce::TextButton*> (c); b != nullptr && b->isVisible() && b->getButtonText() == text) return b;
+            return nullptr;
+        };
+        auto click = [&] (const juce::String& text)
+        {
+            auto* b = button (text);
+            if (b == nullptr) return false;
+            if (b->getClickingTogglesState()) b->setToggleState (! b->getToggleState(), juce::dontSendNotification);
+            b->onClick();
+            return true;
+        };
+        std::function<void (juce::Component&, std::vector<StepCells*>&)> collect = [&] (juce::Component& c, std::vector<StepCells*>& out)
+        {
+            for (auto* child : c.getChildren())
+            {
+                if (auto* cells = dynamic_cast<StepCells*> (child)) out.push_back (cells);
+                collect (*child, out);
+            }
+        };
+        auto bracketed = [&]   // the bars bracketed on screen, on any lane
+        {
+            std::vector<StepCells*> all;
+            collect (sv, all);
+            juce::Array<int> v;
+            for (auto* c : all)
+                if (c->padPage >= 0 && std::find (c->pages.begin(), c->pages.end(), c->padPage) != c->pages.end()) v.add (c->padPage);
+            return v;
+        };
+        const auto next = juce::String::fromUTF8 ("\xe2\x96\xb6"), prev = juce::String::fromUTF8 ("\xe2\x97\x80");
+
+        CHECK (click ("Pad steps") && p.seqStepMode.load() && sv.getPadBar() == 0 && bracketed() == juce::Array<int> { 0 },
+               "Pad steps on an 8-bar pattern: bar 1, bracketed on the selected lane");
+        sv.tick();
+        // the review's case: on-screen ▶ to bar 2, then pad 1
+        CHECK (click (next) && sv.getPadBar() == 1 && bracketed() == juce::Array<int> { 1 } && said.contains ("bar 2"),
+               "the on-screen next-bar arrow shows bar 2, and the pads go with it: " + said);
+        pressPad (0);
+        CHECK (stepsOn() == juce::Array<int> { 16 }, "pad 1 is then step 17 (not step 1)");
+        click (prev);
+        pressPad (0);
+        CHECK (sv.getPadBar() == 0 && stepsOn() == juce::Array<int> ({ 0, 16 }), "the previous-bar arrow back to bar 1: pad 1 is step 1");
+        // the pad bank (the pad grid's A-H, or the panel's bank keys): bars 1-8
+        p.padBank = 5;
+        sv.tick();
+        CHECK (sv.getPadBar() == 5 && bracketed() == juce::Array<int> { 5 } && button ("Bar 6 of 8") != nullptr,
+               "bank F: bar 6, on show and bracketed");
+        pressPad (2);
+        CHECK (on (5 * 16 + 2), "pad 3 there is step 83");
+        // all 16 bars: bank keys step on past bar 8 (SliceBox's bank keys call movePadBar)
+        sv.movePadBar (10);
+        CHECK (sv.getPadBar() == 15 && sq.pattern().length == 128 && bracketed().isEmpty(),
+               "the bank keys reach bar 16, past the 8-bar pattern's end (nothing on show to bracket yet)");
+        sv.refresh();
+        CHECK (sv.getPadBar() == 15, "a refresh keeps a bar picked past the end");
+        pressPad (3);
+        CHECK (sq.pattern().length == 256 && on (15 * 16 + 3) && sv.getPadBar() == 15 && bracketed() == juce::Array<int> { 15 }
+               && button ("Bar 16 of 16") != nullptr, "pad 4 there makes the pattern 16 bars, turns step 244 on, and shows bar 16");
+        sv.movePadBar (5);
+        CHECK (sv.getPadBar() == 15, "no bar past 16");
+        // another pattern: the pads program the bar on show there
+        const int first = sq.current.load();
+        sv.getPatternSlots()->openSlot (6);
+        sv.tick();
+        CHECK (sq.current.load() == 6 && sv.getPadBar() == 0 && sq.pattern().length == 16, "another (1-bar) pattern: bar 1");
+        pressPad (1);
+        CHECK (sq.patterns[6].length == 16 && sq.patterns[6].lanes[(size_t) sv.getSelectedLane()].steps[1].on,
+               "pad 2 is its step 2, and it stays 1 bar long (not 16)");
+        sv.getPatternSlots()->openSlot (first);
+        sv.tick();
+        sv.selectLane (lane);
+        // a shorter pattern: the bar the pads program is gone, so the first bar on show
+        sv.setPadBar (12);
+        p.editSequencer ([] (seq::Sequencer& s) { s.pattern().length = 64; });
+        sv.tick();
+        CHECK (sv.getPadBar() == 0 && bracketed() == juce::Array<int> { 0 }, "the pattern made 4 bars: the pads move to bar 1, on show");
+        // several bars on show (4 bars or fewer): the one brought into view is programmed, and bracketed
+        CHECK (click ("17-32") && sv.getPadBar() == 1 && bracketed() == juce::Array<int> { 1 }, "17-32 turned on: bars 1 and 2 on show, bar 2 bracketed");
+        pressPad (5);
+        CHECK (on (16 + 5) && ! on (5), "pad 6 is step 22 (the bracketed bar)");
+        p.padBank = 0;
+        sv.tick();
+        CHECK (sv.getPadBar() == 0 && bracketed() == juce::Array<int> { 0 }, "bank A: bar 1, both still on show, bar 1 bracketed");
+        click ("33-48");
+        CHECK (sv.getPadBar() == 2, "33-48 turned on: bar 3");
+        click ("33-48");
+        CHECK (sv.getPadBar() == 0 && bracketed() == juce::Array<int> { 0 }, "33-48 hidden again: the pads go to the first bar on show");
+        // the selected lane: the bracket moves with it
+        sv.selectLane (2);
+        std::vector<StepCells*> all;
+        collect (sv, all);
+        int marked = 0;
+        for (auto* c : all) marked += c->padPage >= 0 ? 1 : 0;
+        CHECK (marked == 1, "one lane bracketed: the selected one");
+        // Pad steps off: the pads play, nothing is bracketed; on again: the first bar on show
+        CHECK (click ("Pad steps") && ! p.seqStepMode.load() && bracketed().isEmpty(), "Pad steps off: no bracket");
+        const auto before = stepsOn();
+        pressPad (7);
+        CHECK (stepsOn() == before, "and the pads don't program steps");
+        click ("1-16");   // bars 1 and 2 were on show: now bar 2 alone
+        CHECK (click ("Pad steps") && sv.getPadBar() == 1 && bracketed() == juce::Array<int> { 1 },
+               "Pad steps on again with only bar 2 on show: bar 2");
+    }
 }
