@@ -612,7 +612,13 @@ codesign --force --deep -s - "$A/Standalone/SliceLab.app" && ditto "$A/Standalon
 - `Source/StemExport.*`: stem export (offline pattern and song render, recording from Live, WAV files); `ExportPanel.*`: its panel
 - `Source/HostOptions.h`: extras an app that shows SliceLab's editor can turn on (SliceBox's Import from a drive, SD-card export, Rec on the Sample tab); all off in the plugin
 - `Source/PluginMain.cpp`: the plugin's entry point (`createPluginFilter`), kept out of the libraries
-- `Source/PluginProcessor.*`: 32-voice slice sampler, MIDI-channel routing to tracks, undo, state save/load, `.slicetrack` files
+- `Source/PluginProcessor.*`: 32-voice slice sampler, MIDI-channel routing to tracks, undo, state save/load.
+  The processor is in three files: `PluginProcessor.cpp` (audio, voices, undo, saving), `ProcessorPatterns.cpp`
+  (recording takes, the Drums / Tracks / Bass pages' working patterns, erase, sequencer events) and
+  `ProcessorLibrary.cpp` (tracks, `.slicetrack` files, pulling parts from other sets, programs, the library);
+  `ProcessorDetail.h` holds helpers they share.
+- `Tests/`: `CoreTests.cpp` runs the groups in `TestsEngine`, `TestsProcessor`, `TestsSampling`, `TestsBass`,
+  `TestsDrums`, `TestsStems` and `TestsEditor` (`TestCommon.h`: `CHECK` and the test-sound helpers).
 - `Source/WaveformView.*`, `PadGrid.*`, `Panels.*` (CHOP / TRIM / PAD / PROCESS tabs), `SamplerView.*` (the Edit page's Sample tab: Import, Library, recording), `BassView.*` (Bass page), `DrumView.*` (Drums and Sequencer pages), `GridView.*` (Grid page), `TrackView.*` (tracks view waveform and panel), `TuneStrip.*` (key / tempo / pitch strip), `LibraryPanel.*` (sample library list), `Widgets.*` (MPC-style fields and buttons), `Theme.h`, `PluginEditor.*`: UI
 
 ## Licence

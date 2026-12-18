@@ -108,7 +108,9 @@ add_library(SliceLabEngine STATIC
     Source/HybridDrums.cpp
     Source/Sequencer.cpp
     Source/StemExport.cpp
-    Source/PluginProcessor.cpp)
+    Source/PluginProcessor.cpp
+    Source/ProcessorPatterns.cpp
+    Source/ProcessorLibrary.cpp)
 add_library(SliceLab::Engine ALIAS SliceLabEngine)
 target_include_directories(SliceLabEngine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/Source)
 slicelab_use_juce_headers(SliceLabEngine ${SLICELAB_JUCE_MODULES})
@@ -199,7 +201,9 @@ endif()
 if(SLICELAB_BUILD_TESTS)
     # Headless tests for the chop / process engine, the processor and the editor
     juce_add_console_app(SliceLabTests PRODUCT_NAME "SliceLabTests")
-    target_sources(SliceLabTests PRIVATE Source/Calibration.cpp Tests/CoreTests.cpp)
+    target_sources(SliceLabTests PRIVATE Source/Calibration.cpp Tests/CoreTests.cpp
+        Tests/TestsEngine.cpp Tests/TestsProcessor.cpp Tests/TestsSampling.cpp Tests/TestsBass.cpp
+        Tests/TestsDrums.cpp Tests/TestsStems.cpp Tests/TestsEditor.cpp)
     target_compile_definitions(SliceLabTests PRIVATE JucePlugin_Name="SliceLab")
     target_link_libraries(SliceLabTests
         PRIVATE SliceLabUI ${SLICELAB_JUCE_MODULES}
