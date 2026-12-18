@@ -184,6 +184,8 @@ namespace seq
     /** Sets a pattern's length in steps. Growing by a whole multiple repeats what's there (a 1-bar
         beat lengthened to 4 bars sounds the same); otherwise the new steps are empty. */
     void resizeRepeating (Pattern&, int steps);
+    /** An empty pattern with `p`'s length, step size and swing (no lanes). */
+    Pattern emptyLike (const Pattern& p);
     /** Lengthens a pattern so it reaches `step`: to the next whole repeat of what it has
         (4 bars, a step in bar 6: 8 bars), else to that step's 16. Never shortens it. */
     void extendToStep (Pattern&, int step);

@@ -573,11 +573,7 @@ bool Sequencer::selectInstrumentPattern (Instrument source)
     {
         const int next = emptyPatternSlot (-1, previous);
         if (next < 0) return false;
-        Pattern fresh;
-        fresh.length = patterns[(size_t) previous].length;
-        fresh.stepSize = patterns[(size_t) previous].stepSize;
-        fresh.swing = patterns[(size_t) previous].swing;
-        fresh.swingDivision = patterns[(size_t) previous].swingDivision;
+        auto fresh = emptyLike (patterns[(size_t) previous]);
         if (source.kind == RowKind::drums)
         {
             fresh.lanes = defaultLanes();
@@ -689,6 +685,16 @@ int Song::lengthBars() const noexcept
     for (const auto& r : rows)
         for (const auto& b : r.blocks) n = juce::jmax (n, b.end());
     return n;
+}
+
+Pattern emptyLike (const Pattern& p)
+{
+    Pattern fresh;
+    fresh.length = p.length;
+    fresh.stepSize = p.stepSize;
+    fresh.swing = p.swing;
+    fresh.swingDivision = p.swingDivision;
+    return fresh;
 }
 
 void resizeRepeating (Pattern& work, int steps)
