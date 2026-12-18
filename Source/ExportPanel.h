@@ -92,6 +92,8 @@ private:
         Drums rows added with "+", Bass and Bass 2) play into the same file. Also fills each row's
         sharesFileWith. (With drums split per voice, a drum machine's files count as one here.) */
     int tickedFiles();
+    bool filesEstimated = false;   // tickedFiles: drums split per voice, so the count is an estimate
+    void setDrumsSplit (bool on);
     juce::Range<int> exportBars() const;   // start bar and end bar (exclusive) of a Grid export
 
     SliceLabProcessor& proc;

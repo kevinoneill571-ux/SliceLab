@@ -903,8 +903,10 @@ void testDrums()
             CHECK (back.steps == l.steps, "step codes round-trip");
         }
 
-        if (auto snapshotPath = juce::SystemStats::getEnvironmentVariable ("SLICELAB_SNAPSHOT", {}); snapshotPath.isNotEmpty())
+        // the pages with a full set, and the Export panel's Grid tracks (snapshots with SLICELAB_SNAPSHOT;
+        // the checks run every time)
         {
+            const auto snapshotPath = juce::SystemStats::getEnvironmentVariable ("SLICELAB_SNAPSHOT", {});
             SliceLabProcessor sp;
             fresh (sp);
             SampleData d;
@@ -945,6 +947,7 @@ void testDrums()
             ed->setSize (1100, 880);
             auto snap = [&] (const juce::String& suffix)
             {
+                if (snapshotPath.isEmpty()) return;
                 const auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
                 juce::File f (snapshotPath + suffix + ".png");
                 f.deleteFile();
@@ -1070,6 +1073,63 @@ void testDrums()
                         }
                         CHECK (goButton->getButtonText() == "Export 2 files", "unticking a row updates the Export button ("
                                + goButton->getButtonText().toStdString() + ")");
+                        if (alone != nullptr)
+                        {
+                            alone->setToggleState (true, juce::dontSendNotification);
+                            alone->onClick();
+                        }
+
+                        // One file per voice: every Drums row's toggle says the same, and the count
+                        // follows at once (the drum voices that play in the bars exported)
+                        std::vector<juce::ToggleButton*> splits;
+                        const auto findSplits = [&] (auto&& self, juce::Component& comp) -> void
+                        {
+                            for (auto* ch : comp.getChildren())
+                            {
+                                if (auto* t = dynamic_cast<juce::ToggleButton*> (ch); t && t->getButtonText() == "One file per voice") splits.push_back (t);
+                                self (self, *ch);
+                            }
+                        };
+                        findSplits (findSplits, *panel);
+                        CHECK (splits.size() == 2 && goButton->getButtonText() == "Export 3 files",
+                               "two Drums rows, each with the split toggle; three files (" + goButton->getButtonText().toStdString() + ")");
+                        if (splits.size() == 2)
+                        {
+                            splits[1]->setToggleState (true, juce::dontSendNotification);
+                            splits[1]->onClick();
+                            const auto text = goButton->getButtonText();
+                            CHECK (splits[0]->getToggleState() && splits[1]->getToggleState(), "both Drums rows' toggles turn on together");
+                            // what the export writes: the Grid loop (bars 5-8), each ticked row, drums per voice
+                            stems::Settings st;
+                            st.song = true;
+                            st.songStartBar = 4;
+                            st.songBars = 4;
+                            st.drumsPerVoice = true;
+                            st.sampleRate = 48000.0;
+                            st.folder = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("SliceLabExportCount");
+                            st.folder.deleteRecursively();
+                            st.skip.fill (true);
+                            for (auto* t : ticks)
+                                if (auto* gr = dynamic_cast<ExportPanel::GridRow*> (t->getParentComponent()))
+                                {
+                                    st.songRows.push_back (gr->row);
+                                    for (const int k : stems::rowStems (sp, gr->row, true)) st.skip[(size_t) k] = false;
+                                }
+                            std::array<juce::String, stems::mixIndex + 1> names;
+                            for (int k = 0; k <= stems::mixIndex; ++k) names[(size_t) k] = sp.getStemName (k);
+                            auto copy = sp.createRenderCopy();
+                            const auto written = stems::renderPattern (*copy, st, names);
+                            const auto expected = "Export about " + juce::String (written.files.size()) + " files";
+                            CHECK (written.files.size() > 3 && text == expected && goButton->getTooltip().contains ("drum voice"),
+                                   "split: the button counts a file per drum voice that plays, as the export writes them ("
+                                   + text.toStdString() + "; written: " + std::to_string (written.files.size()) + ")");
+                            st.folder.deleteRecursively();
+                            splits[0]->setToggleState (false, juce::dontSendNotification);
+                            splits[0]->onClick();
+                            CHECK (! splits[1]->getToggleState() && goButton->getButtonText() == "Export 3 files"
+                                   && goButton->getTooltip().isEmpty(),
+                                   "turned off on the other row: both off, back to three files (" + goButton->getButtonText().toStdString() + ")");
+                        }
                     }
                     panel->setVisible (false);
                 }

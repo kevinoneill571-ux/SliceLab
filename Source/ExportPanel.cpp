@@ -2,6 +2,7 @@
 #include "GridView.h"
 
 #include <map>
+#include <set>
 
 namespace
 {
@@ -62,7 +63,7 @@ ExportPanel::GridRow::GridRow (ExportPanel& o, int r) : owner (o), row (r)
         split->setColour (juce::ToggleButton::tickColourId, theme::marker);
         split->setTooltip ("Off: one Drums file. On: a file for each drum voice that plays (Kick, Snare ...), all lined up.");
         split->setToggleState (o.drumsSplit, juce::dontSendNotification);
-        split->onClick = [this] { owner.drumsSplit = split->getToggleState(); owner.savePrefs(); };
+        split->onClick = [this] { owner.setDrumsSplit (split->getToggleState()); };
         addAndMakeVisible (*split);
     }
 }
@@ -332,6 +333,16 @@ int ExportPanel::tickedRows() const
     return n;
 }
 
+void ExportPanel::setDrumsSplit (bool on)
+{
+    // one setting for every Drums row (each has the toggle), and the count follows at once
+    drumsSplit = on;
+    for (auto& r : gridRows)
+        if (r->split != nullptr) r->split->setToggleState (on, juce::dontSendNotification);
+    savePrefs();
+    updateControls();
+}
+
 int ExportPanel::tickedFiles()
 {
     std::map<int, juce::StringArray> files;   // the instrument's file (its first stem) -> the ticked rows in it
@@ -351,7 +362,38 @@ int ExportPanel::tickedFiles()
             if (other != r->name) r->sharesFileWith.add (other);
         r->repaint();
     }
-    return (int) files.size();
+
+    // the files: one per instrument; with the drums split, one per drum voice that has steps in the
+    // bars exported. Only the render knows for sure (a voice that stays silent is left out), so that
+    // count is an estimate.
+    std::set<int> out;
+    filesEstimated = false;
+    const auto& sq = proc.getSequencer();
+    const auto range = exportBars();
+    for (const auto& r : gridRows)
+    {
+        if (! r->tick.getToggleState() || r->row >= (int) sq.song.rows.size()) continue;
+        const auto& sr = sq.song.rows[(size_t) r->row];
+        if (! drumsSplit || sr.kind != seq::RowKind::drums)
+        {
+            for (const int k : stems::rowStems (proc, r->row, false)) out.insert (k);
+            continue;
+        }
+        filesEstimated = true;
+        const int first = sr.machine == 1 ? SliceLabProcessor::stemHybridVoice0 : SliceLabProcessor::stemDrumVoice0;
+        for (const auto& b : sr.blocks)
+        {
+            if (b.start >= range.getEnd() || b.end() <= range.getStart()) continue;
+            const auto& pat = sq.patterns[(size_t) sq.patternIndex (b.pattern)];
+            for (const auto& l : pat.lanes)
+            {
+                if (l.kind != seq::LaneKind::drum || ! juce::isPositiveAndBelow (l.index, DrumSynth::numVoices)) continue;
+                for (int i = 0; i < juce::jlimit (0, seq::kMaxSteps, pat.length); ++i)
+                    if (l.steps[(size_t) i].on) { out.insert (first + l.index); break; }
+            }
+        }
+    }
+    return (int) out.size();
 }
 
 juce::Range<int> ExportPanel::exportBars() const
@@ -469,9 +511,14 @@ void ExportPanel::updateControls()
         const int n = tickedRows();
         const int files = tickedFiles();   // fewer than the rows when layered rows share their instrument's file
         goButton.setButtonText (job != nullptr ? juce::String ("Cancel")
-                                : n == 0 ? juce::String ("Export")
+                                : n == 0 || (files == 0 && what() != whatMix) ? juce::String ("Export")
                                 : what() == whatMix ? juce::String ("Export the mix")
-                                : "Export " + juce::String (files) + (files == 1 ? " file" : " files") + (what() == whatBoth ? " + mix" : ""));
+                                : "Export " + juce::String (filesEstimated ? "about " : "") + juce::String (files)
+                                    + (files == 1 ? " file" : " files") + (what() == whatBoth ? " + mix" : ""));
+        goButton.setTooltip (job == nullptr && filesEstimated && what() != whatMix
+                                 ? "A file for each drum voice with steps in these bars (one that stays silent is left out), "
+                                   "and one for each other instrument"
+                                 : juce::String());
         goButton.setEnabled (job != nullptr || n > 0);
     }
     else
