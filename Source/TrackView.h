@@ -53,6 +53,15 @@ private:
     bool hasTrack() const { return proc.currentTrack >= 0 && proc.currentTrack < proc.getNumTracks(); }
     void status (const juce::String& s, bool err = false) { if (onStatus) onStatus (s, err); }
 
+public:
+    /** The MIDI ch field's choices: None (0, no channel of its own), then 2-16. */
+    static int channelOfChoice (int choice) noexcept { return choice <= 0 ? 0 : choice + SliceLabProcessor::kFirstTrackChannel - 1; }
+    static int choiceOfChannel (int midiChannel) noexcept
+    { return midiChannel < SliceLabProcessor::kFirstTrackChannel ? 0 : juce::jmin (midiChannel, 16) - SliceLabProcessor::kFirstTrackChannel + 1; }
+    /** What the status line says after a track file loads as track `idx`. */
+    static juce::String loadedText (const SliceLabProcessor&, int idx, const juce::String& fileName);
+
+private:
     SliceLabProcessor& proc;
     DataField chop { "Chop" }, tune { "Tune" }, fine { "Fine" }, level { "Level" }, pan { "Pan" },
               attack { "Attack" }, decay { "Decay" }, mute { "Mute" }, channel { "MIDI ch" },

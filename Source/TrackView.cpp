@@ -82,7 +82,7 @@ void TrackWaveView::paint (juce::Graphics& g)
         g.setFont (theme::font (16.0f));
         g.setColour (theme::textDim);
         g.drawFittedText ("Chop a sample in SAMPLE EDIT, then press SLICE TO NEW TRACK.\n"
-                          "Your pads play the track on screen. Each track also has its own MIDI channel (2-16)\n"
+                          "Your pads play the track on screen. Each track can also have its own MIDI channel (2-16)\n"
                           "for separate MIDI tracks in Live. You can also LOAD FILE to open a saved track.",
                           waveArea.withTrimmedTop (waveArea.getHeight() / 2 + 8).reduced (20, 0),
                           juce::Justification::centredTop, 4);
@@ -252,15 +252,23 @@ TrackPanel::TrackPanel (SliceLabProcessor& p) : proc (p)
     };
     addAndMakeVisible (mute);
 
-    juce::StringArray channels;
+    // None (no channel of its own), then 2-16 (channel 1 plays what's on screen)
+    juce::StringArray channels { "None" };
     for (int i = SliceLabProcessor::kFirstTrackChannel; i <= 16; ++i) channels.add (juce::String (i));
     channel.setChoices (channels);
+    channel.setTooltip ("The MIDI channel this track listens on (2-16), for its own MIDI track in Live.\n"
+                        "None: MIDI never reaches it; it plays from its pads, the screen and its patterns.");
     channel.onChange = [this]
     {
         if (! hasTrack()) return;
-        proc.setTrackChannel (proc.currentTrack, (int) channel.getValue() + SliceLabProcessor::kFirstTrackChannel);
-        const auto said = "Track " + juce::String (proc.currentTrack + 1) + " now listens on MIDI channel "
-                          + juce::String ((int) channel.getValue() + SliceLabProcessor::kFirstTrackChannel);
+        proc.setTrackChannel (proc.currentTrack, channelOfChoice ((int) channel.getValue()));
+        const auto name = "Track " + juce::String (proc.currentTrack + 1);
+        if (proc.getTrack (proc.currentTrack).midiChannel <= 0)
+        {
+            status (name + " has no MIDI channel of its own now: it plays from its pads, the screen and its patterns");
+            return;
+        }
+        const auto said = name + " now listens on MIDI channel " + juce::String (proc.getTrack (proc.currentTrack).midiChannel);
         const auto clash = proc.trackChannelClash (proc.currentTrack);
         status (clash.isEmpty() ? said : said + ", " + clash, clash.isNotEmpty());
     };
@@ -345,7 +353,7 @@ void TrackPanel::refresh()
     set (attack, s.attackMs);
     set (decay, s.decayMs);
     mute.setValue (s.muteGroup);
-    channel.setValue (t.midiChannel - SliceLabProcessor::kFirstTrackChannel);
+    channel.setValue (choiceOfChannel (t.midiChannel));
     padsCut.setValue ((int) t.padsCut);
     reverse.setToggleState (s.reverse, juce::dontSendNotification);
     trigger.setSelected (s.mode == TriggerMode::noteOn ? 1 : 0);
@@ -435,9 +443,16 @@ void TrackPanel::loadTrack()
                               juce::String error;
                               const int idx = safe->proc.loadTrackFromFile (f, error);
                               if (idx < 0) { safe->status (error, true); return; }
-                              safe->status ("Loaded " + f.getFileName() + " as track " + juce::String (idx + 1)
-                                            + " on MIDI channel " + juce::String (safe->proc.getTrack (idx).midiChannel));
+                              safe->status (loadedText (safe->proc, idx, f.getFileName()));
                           });
+}
+
+juce::String TrackPanel::loadedText (const SliceLabProcessor& proc, int idx, const juce::String& fileName)
+{
+    const int ch = proc.getTrack (idx).midiChannel;
+    return "Loaded " + fileName + " as track " + juce::String (idx + 1)
+         + (ch > 0 ? " on MIDI channel " + juce::String (ch)
+                   : juce::String (", with no MIDI channel of its own (every one is taken): it plays from its pads and patterns"));
 }
 
 void TrackPanel::deleteCurrent()

@@ -212,4 +212,71 @@ void testEditorParts()
         CHECK (theme::corners == 0.0f && theme::fontName == "Menlo", "Phosphor is square and monospaced");
         theme::applySkin (0);
     }
+
+    {
+        std::cout << "\nA track's MIDI channel (the Tracks page's MIDI ch field)\n";
+        SliceLabProcessor p;
+        p.prepareToPlay (SR, 512);
+        slicelab::SampleData d;
+        d.audio = makeSine (220.0, 44100);
+        d.sampleRate = SR;
+        for (int i = 0; i < 4; ++i) { slicelab::Slice sl; sl.start = i * 11025; sl.end = (i + 1) * 11025; d.slices.push_back (sl); }
+        p.addProgramFromAudio (std::move (d), "Loop");
+        juce::String err;
+        for (int i = 0; i < SliceLabProcessor::kMaxTracks; ++i) p.sliceToNewTrack (err);
+        TrackPanel panel (p);
+        juce::String said;
+        bool saidError = false;
+        panel.onStatus = [&] (const juce::String& s, bool e) { said = s; saidError = e; };
+        auto fieldOf = [] (TrackPanel& tp) -> DataField*
+        {
+            for (auto* c : tp.getChildren())
+                if (auto* f = dynamic_cast<DataField*> (c); f != nullptr && f->getLabel() == "MIDI ch") return f;
+            return nullptr;
+        };
+        auto* ch = fieldOf (panel);
+        auto show = [&] (int t) { p.currentTrack = t; panel.refresh(); return ch->getText(); };
+        auto choose = [&] (int channel) { ch->setValue (TrackPanel::choiceOfChannel (channel), true); };
+        CHECK (ch != nullptr && p.getNumTracks() == 16, "16 tracks, and the field");
+        // channels 2-15 go to tracks 1-13 (not the Drums' 10 or the Bass's 16); tracks 14-16 get none
+        CHECK (show (0) == "2" && show (8) == "11" && show (12) == "15" && p.getTrack (13).midiChannel == 0,
+               "channels given out as tracks are made show as themselves: " + show (0) + ", " + show (8) + ", " + show (12));
+        CHECK (show (15) == "None" && show (13) == "None", "a track with no channel shows None (not 2): " + show (15));
+        show (15);
+        choose (2);
+        CHECK (p.getTrack (15).midiChannel == 2 && show (15) == "2" && said.startsWith ("Track 16 now listens on MIDI channel 2")
+               && said.contains ("shared with track 1") && saidError,
+               "channel 2 can be chosen for a track that had none, and the clash is said: " + said);
+        choose (0);
+        CHECK (p.getTrack (15).midiChannel == 0 && show (15) == "None" && said.contains ("has no MIDI channel of its own") && ! saidError,
+               "and None takes it away again: " + said);
+        show (3);
+        choose (10);
+        CHECK (p.getTrack (3).midiChannel == 10 && said.contains ("the Drums' channel too") && saidError, "a clash with the Drums is said: " + said);
+        choose (5);
+        CHECK (p.getTrack (3).midiChannel == 5 && said == "Track 4 now listens on MIDI channel 5" && ! saidError,
+               "back on its own channel: no clash (" + said + ")");
+        bool every = true;
+        for (int c = 2; c <= 16; ++c)
+        {
+            show (14);
+            choose (c);
+            every = every && p.getTrack (14).midiChannel == c && show (14) == juce::String (c);
+        }
+        CHECK (every, "every channel 2-16 chosen in the field is the channel the track gets, and shows as itself");
+        show (14);
+        choose (0);
+        juce::MemoryBlock m;
+        p.getStateInformation (m);
+        SliceLabProcessor q;
+        q.setStateInformation (m.getData(), (int) m.getSize());
+        TrackPanel again (q);
+        q.currentTrack = 14;
+        again.refresh();
+        CHECK (q.getTrack (14).midiChannel == 0 && fieldOf (again)->getText() == "None" && q.getTrack (3).midiChannel == 5,
+               "saved and opened again: None stays None, chosen channels stay");
+        CHECK (TrackPanel::loadedText (q, 14, "Hats.slicetrack").contains ("with no MIDI channel of its own")
+               && TrackPanel::loadedText (q, 3, "Hats.slicetrack") == "Loaded Hats.slicetrack as track 4 on MIDI channel 5",
+               "loading a track file says the channel it got, or that it got none (not \"channel 0\")");
+    }
 }

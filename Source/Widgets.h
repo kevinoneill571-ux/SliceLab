@@ -45,9 +45,11 @@ public:
     void mouseDoubleClick (const juce::MouseEvent&) override;
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
 
+    /** What the field shows (its choice, or its value as text). */
+    juce::String getText() const;
+
 private:
     double snap (double v) const;
-    juce::String getText() const;
     void makeActive();
     void showEditor();
     void closeEditor (bool apply);
