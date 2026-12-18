@@ -1391,6 +1391,8 @@ void SliceLabProcessor::undo()
     endDrumRecordingHistory();
     const struct RestartOverdub { SliceLabProcessor& p; bool on; ~RestartOverdub() { if (on && p.sequencer.isDrumOverdub()) p.overdubHistoryStart = p.makeStateTree (true); } } restartOverdub { *this, overdubbing };
     const struct RestartErase { SliceLabProcessor& p; ~RestartErase() { if (p.isErasing()) p.eraseHistoryStart = p.makeStateTree (true); } } restart { *this };
+    // a take with no hits yet: its first step starts from after the Undo
+    const struct RestartTake { SliceLabProcessor& p; ~RestartTake() { if (p.takeHistoryStart.isValid()) p.takeHistoryStart = p.makeStateTree (true); } } restartTake { *this };
     addLearnedRootToHistory();
     if (undoHistory.empty()) return;
     auto entry = std::move (undoHistory.back());
@@ -1403,15 +1405,52 @@ void SliceLabProcessor::undo()
 
 void SliceLabProcessor::pushUndo (HistoryEntry entry)
 {
+    const bool edit = entry.takeId == 0;
+    const bool overdubOpen = overdubHistoryStart.isValid(), eraseOpen = eraseHistoryStart.isValid();
+    if (edit)
+    {
+        // what Drums or Erase passes going on have recorded so far: a step of its own, up to where
+        // this edit started (so Undo takes back the edit without the hits, and the hits after it
+        // without the edit)
+        auto closePass = [this, &entry] (juce::ValueTree& start, uint64_t& startMark)
+        {
+            if (! start.isValid() || startMark == 0) return;
+            undoHistory.push_back ({ std::move (start), entry.before, -1, startMark, editMark });
+            startMark = 0;
+        };
+        closePass (overdubHistoryStart, overdubStartMark);
+        closePass (eraseHistoryStart, eraseStartMark);
+    }
     if (entry.beforeMark == 0) entry.beforeMark = editMark;   // (a recording pass gives the mark it started at)
-    editMark = entry.afterMark = ++lastEditMark;
+    editMark = entry.afterMark = entry.afterMark != 0 ? entry.afterMark : ++lastEditMark;
     undoHistory.push_back (std::move (entry));
     redoHistory.clear();
+    if (edit)
+    {
+        // passes going on (and a take with no hits yet) start again from after the edit
+        const auto& after = undoHistory.back().after;
+        if (overdubOpen) overdubHistoryStart = after;
+        if (eraseOpen) eraseHistoryStart = after;
+        if (takeHistoryStart.isValid()) takeHistoryStart = after;
+    }
+}
+
+void SliceLabProcessor::restartRecordingSteps()
+{
+    if (! overdubHistoryStart.isValid() && ! eraseHistoryStart.isValid() && ! takeHistoryStart.isValid()) return;
+    const auto now = makeStateTree (true);
+    if (overdubHistoryStart.isValid()) { overdubHistoryStart = now; overdubStartMark = 0; }
+    if (eraseHistoryStart.isValid()) { eraseHistoryStart = now; eraseStartMark = 0; }
+    if (takeHistoryStart.isValid()) takeHistoryStart = now;
 }
 
 void SliceLabProcessor::redo()
 {
     if (historyDepth != 0) return;
+    // hits still on their way go in first: anything recorded since the Undo means there's nothing
+    // to redo (it would go over them)
+    drainRecordedHits();
+    drainDrumRecording();
     drainErased();
     endEraseHistory();
     const struct RestartErase { SliceLabProcessor& p; ~RestartErase() { if (p.isErasing()) p.eraseHistoryStart = p.makeStateTree (true); } } restart { *this };
@@ -1423,6 +1462,7 @@ void SliceLabProcessor::redo()
     editMark = entry.afterMark;
     undoHistory.push_back ({ std::move (current), makeStateTree (true), 0, entry.beforeMark, entry.afterMark });
     trimHistory();
+    restartRecordingSteps();   // passes going on start again from after the Redo
 }
 
 void SliceLabProcessor::setSlicesLive (const std::vector<Slice>& slices)

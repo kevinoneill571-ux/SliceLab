@@ -767,10 +767,18 @@ private:
     std::atomic<bool> killAllVoices { false };
     int nextTrackUid = 1;
 
+    /** An undo step. takeId: 0 an edit, > 0 a pattern take's hits (Tracks, Bass, Seq), -1 a Drums
+        or Erase recording pass. */
     struct HistoryEntry { juce::ValueTree before, after; int takeId = 0; uint64_t beforeMark = 0, afterMark = 0; };
     std::deque<HistoryEntry> undoHistory, redoHistory;
-    /** Adds an undo step (the redo steps go): the set moves on to a new edit mark. */
+    /** Adds an undo step (the redo steps go). The set moves on to a new edit mark, or to
+        entry.afterMark if given (a recording pass that moved the mark as its hits landed).
+        Recorded changes stay in the newest step, so the mark always follows them: an edit (takeId 0)
+        first makes what a Drums or Erase pass has recorded so far a step of its own, and the passes
+        (and a take waiting for its first hit) then start again from after the edit. */
     void pushUndo (HistoryEntry);
+    /** After Undo or Redo: recording passes still going on start again from where the set is now. */
+    void restartRecordingSteps();
     uint64_t editMark = 1, lastEditMark = 1;
     juce::ValueTree historyStart, takeHistoryStart;
     int takeHistoryId = 0;
@@ -821,7 +829,12 @@ private:
         (0: none), so its undo step goes back to it. The marks move as hits land, so unsaved work
         (and a recovery copy) includes a pass still going on. */
     uint64_t overdubStartMark = 0, eraseStartMark = 0;
-    void markPassChanged (uint64_t& startMark) noexcept { if (startMark == 0) startMark = editMark; editMark = ++lastEditMark; }
+    void markPassChanged (uint64_t& startMark) noexcept
+    {
+        if (startMark == 0) startMark = editMark;
+        editMark = ++lastEditMark;
+        redoHistory.clear();   // new recorded content: what was undone can't come back over it
+    }
     void endDrumRecordingHistory();
     /** setStateInformation: nothing being recorded carries into the new set. */
     void abandonRecording();

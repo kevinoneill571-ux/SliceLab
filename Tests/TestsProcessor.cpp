@@ -2708,4 +2708,250 @@ void testProcessor()
         CHECK (! juce::ValueTree::readFromData (plainState.getData(), plainState.getSize()).getChildWithName ("CAPTURED_TAKE").isValid(),
                "no CAPTURED_TAKE in a saved set");
     }
+    {
+        std::cout << "\nRecorded notes are unsaved changes, whatever else changes during the take\n";
+        // The review's case (Phase 1.1H): Rec on Bass or Tracks, a note, the Click setting changed,
+        // a save while the take goes on, another note. The second note went into the take's undo
+        // step behind the Click change, and the edit mark (unsaved work, recovery copies) stayed where
+        // it was saved, so New went ahead and the note was lost. Every recorded change now moves the
+        // mark, in the newest undo step.
+        auto toggleClick = [] (SliceLabProcessor& proc)
+        {
+            const SliceLabProcessor::HistoryEdit edit (proc);   // as the Rec menu's Click does
+            auto& s = proc.getSequencerUnlocked();
+            s.clickWhileRecording = ! s.clickWhileRecording.load();
+        };
+        auto stateOf = [] (SliceLabProcessor& proc)
+        {
+            juce::MemoryBlock m;
+            proc.getStateInformation (m);
+            return m;
+        };
+        auto countOn = [] (const seq::Pattern& pat, seq::LaneKind kind)
+        {
+            int n = 0;
+            for (const auto& l : pat.lanes)
+                if (l.kind == kind)
+                    for (int i = 0; i < pat.length; ++i) n += l.steps[(size_t) i].on ? 1 : 0;
+            return n;
+        };
+        // a working-pattern take on Bass (`kind` bass) or Tracks (trackPad): notes a beat apart
+        struct Take
+        {
+            SliceLabProcessor& p;
+            seq::RecordingSource source;
+            int channel;
+            juce::AudioBuffer<float> io { 2, 64 };
+            void run (int blocks)
+            {
+                for (int b = 0; b < blocks; ++b) { juce::MidiBuffer none; p.processBlock (io, none); }
+            }
+            bool start()
+            {
+                juce::String error;
+                if (p.startRecordingTake (error, source) < 0) return false;
+                for (int b = 0; b < 40000 && p.getSequencer().getTakeState() != seq::TakeState::recording; ++b) run (1);
+                return p.getSequencer().getTakeState() == seq::TakeState::recording;
+            }
+            void note (int n)
+            {
+                juce::MidiBuffer down, up;
+                down.addEvent (juce::MidiMessage::noteOn (channel, n, 1.0f), 0);
+                up.addEvent (juce::MidiMessage::noteOff (channel, n), 0);
+                p.processBlock (io, down);
+                run (40);
+                p.processBlock (io, up);
+                p.drainRecordedHits();
+                run (300);   // most of a beat on, so the next note lands on another step
+            }
+        };
+        auto workOf = [] (SliceLabProcessor& proc, seq::LaneKind kind) -> const seq::Pattern&
+        { return kind == seq::LaneKind::bass ? proc.getSequencer().bassWork : proc.getSequencer().trackWork; };
+
+        for (const auto kind : { seq::LaneKind::bass, seq::LaneKind::trackPad })
+        {
+            const juce::String name (kind == seq::LaneKind::bass ? "Bass" : "Tracks");
+            SliceLabProcessor p;
+            p.setPlayConfigDetails (0, 2, SR, 64);
+            p.prepareToPlay (SR, 64);
+            auto& sq = p.getSequencerUnlocked();
+            sq.takeBars = 4;
+            seq::RecordingSource source { kind, 0 };
+            int channel = 16, firstNote = 40;
+            if (kind == seq::LaneKind::bass)
+            {
+                p.viewMode = SliceLabProcessor::kBassPage;
+                p.setBassWorkMode (true);
+            }
+            else
+            {
+                slicelab::SampleData d;
+                d.sampleRate = SR;
+                d.audio.setSize (2, 44100);
+                juce::Random r (3);
+                for (int c = 0; c < 2; ++c)
+                    for (int i = 0; i < d.audio.getNumSamples(); ++i) d.audio.setSample (c, i, r.nextFloat() * 0.5f - 0.25f);
+                for (int c = 0; c < 4; ++c) { slicelab::Slice sl; sl.start = c * 11025; sl.end = (c + 1) * 11025; d.slices.push_back (sl); }
+                p.addProgramFromAudio (std::move (d), "Loop");
+                juce::String error;
+                p.sliceToNewTrack (error);
+                p.currentTrack = 0;
+                p.setTrackWorkMode (true);
+                source.trackUid = p.getTrack (0).uid;
+                channel = 1;
+                firstNote = 36;
+            }
+            Take take { p, source, channel };
+            const auto count = [&] { return countOn (workOf (p, kind), kind); };
+            CHECK (take.start(), name + ": a working-pattern take records");
+            take.note (firstNote);
+            CHECK (count() == 1 && p.canUndo(), name + ": the first note is in");
+            const bool clickWas = sq.clickWhileRecording.load();
+            toggleClick (p);
+            const auto saved = p.getEditMark();
+            const auto savedState = stateOf (p);   // a save while the take goes on
+            take.note (firstNote + 1);
+            CHECK (count() == 2 && p.getEditMark() != saved,
+                   name + ": a note recorded after a save, with the Click changed between, is an unsaved change");
+            {
+                SliceLabProcessor fromSave, fromNow;
+                fromSave.setStateInformation (savedState.getData(), (int) savedState.getSize());
+                const auto now = stateOf (p);
+                fromNow.setStateInformation (now.getData(), (int) now.getSize());
+                CHECK (countOn (workOf (fromSave, kind), kind) == 1 && countOn (workOf (fromNow, kind), kind) == 2,
+                       name + ": the save has the first note, the set as it is now has both");
+            }
+            p.undo();
+            CHECK (count() == 1 && p.getEditMark() == saved && sq.clickWhileRecording.load() != clickWas,
+                   name + ": Undo takes back the note after the save first: back at the saved point, no changes");
+            p.redo();
+            CHECK (count() == 2 && p.getEditMark() != saved, name + ": Redo brings it back: changed again");
+            p.undo();
+            p.undo();
+            CHECK (count() == 1 && sq.clickWhileRecording.load() == clickWas,
+                   name + ": the Click change is an undo step of its own: undone, the first note stays");
+            p.undo();
+            CHECK (count() == 0, name + ": then the first note goes");
+
+            // the root note (and a parameter in an undo step) changed during a take, the same way
+            // (Undo ended the take above: today Undo stops pattern recording; Phase 2 decides that)
+            CHECK (take.start(), name + ": a new take");
+            take.note (firstNote + 2);
+            p.setRootNote (p.getRootNote() + 1);
+            const auto savedAgain = p.getEditMark();
+            take.note (firstNote + 3);
+            CHECK (count() == 2 && p.getEditMark() != savedAgain, name + ": after a root note change, a note is still an unsaved change");
+            {
+                const SliceLabProcessor::HistoryEdit edit (p);   // a knob moved in an undo step
+                auto* level = p.apvts.getParameter ("master");
+                level->setValueNotifyingHost (level->getValue() * 0.5f);
+            }
+            const auto afterKnob = p.getEditMark();
+            take.note (firstNote + 4);
+            CHECK (count() == 3 && p.getEditMark() != afterKnob, name + ": and after a parameter change");
+            sq.stopTake();
+            p.drainRecordedHits();
+            const auto stopped = p.getEditMark();
+            CHECK (stopped != afterKnob, name + ": stopping keeps the mark the last note made");
+        }
+
+        // Drums: a recording pass's undo step is made when it ends (or when another edit comes)
+        {
+            SliceLabProcessor p;
+            p.setPlayConfigDetails (0, 2, SR, 512);
+            p.prepareToPlay (SR, 512);
+            p.setOwnTempo (120.0);
+            auto& sq = p.getSequencerUnlocked();
+            juce::AudioBuffer<float> io (2, 512);
+            auto run = [&] (int blocks, int note = -1)
+            {
+                for (int b = 0; b < blocks; ++b)
+                {
+                    juce::MidiBuffer midi;
+                    if (note >= 0 && b == 0) midi.addEvent (juce::MidiMessage::noteOn (1, note, (juce::uint8) 100), 0);
+                    io.clear();
+                    p.processBlock (io, midi);
+                }
+                p.drainDrumRecording();   // (the editor's timer does this)
+            };
+            auto hits = [&]
+            {
+                int n = 0;
+                for (const auto& l : sq.drumWork.lanes)
+                    if (l.kind == seq::LaneKind::drum)
+                        for (int i = 0; i < sq.drumWork.length; ++i) n += l.steps[(size_t) i].on ? 1 : 0;
+                return n;
+            };
+            const int snare = p.getRootNote() + DrumSynth::snare;
+            p.viewMode = SliceLabProcessor::kDrumPage;
+            p.setDrumWorkMode (true);
+            sq.setInternalPlay (true);
+            run (1);
+            p.startDrumRecording();
+            run (12, snare);
+            CHECK (hits() == 1 && p.getEditMark() != 1, "Drums: a hit in an overdub moves the mark at once");
+            const auto saved = p.getEditMark();
+            p.stopDrumRecording();
+            CHECK (p.getEditMark() == saved && p.canUndo(),
+                   "Drums: stopping right after a save, with nothing more recorded, isn't a change (and the pass is one undo step)");
+            p.undo();
+            CHECK (hits() == 0 && p.getEditMark() != saved, "Drums: Undo takes the pass back");
+
+            sq.setInternalPlay (true);   // (Undo stops playback)
+            run (1);
+            p.startDrumRecording();
+            run (12, snare);
+            const bool clickWas = sq.clickWhileRecording.load();
+            toggleClick (p);
+            const auto savedMid = p.getEditMark();
+            run (12, snare);   // a later step
+            CHECK (hits() == 2 && p.getEditMark() != savedMid, "Drums: a hit after a setting change and a save is unsaved");
+            p.stopDrumRecording();
+            p.undo();
+            CHECK (hits() == 1 && p.getEditMark() == savedMid && sq.clickWhileRecording.load() != clickWas,
+                   "Drums: Undo takes back the hits after the change first, and only them (back at the saved point)");
+            p.undo();
+            CHECK (hits() == 1 && sq.clickWhileRecording.load() == clickWas, "Drums: then the setting, on its own");
+            p.undo();
+            CHECK (hits() == 0, "Drums: then the hits before it");
+            sq.stop();
+        }
+
+        // Erase: the same for a pass of held pads
+        {
+            SliceLabProcessor p;
+            p.setPlayConfigDetails (0, 2, SR, 512);
+            p.prepareToPlay (SR, 512);
+            p.viewMode = SliceLabProcessor::kDrumPage;
+            p.editSequencer ([] (seq::Sequencer& q)
+            {
+                q.current = 0;
+                auto& pat = q.patterns[0];
+                pat = seq::Pattern{};
+                pat.lanes = seq::Sequencer::defaultLanes();
+                for (int i = 0; i < 16; ++i) pat.lanes[1].steps[(size_t) i].on = true;
+            }, false);
+            auto& sq = p.getSequencerUnlocked();
+            juce::AudioBuffer<float> io (2, 512);
+            auto run = [&] (int blocks, juce::MidiBuffer midi = {})
+            {
+                for (int b = 0; b < blocks; ++b) { p.processBlock (io, midi); midi.clear(); }
+                p.drainErased();
+            };
+            sq.setInternalPlay (true);
+            run (2);
+            p.setErase (true);
+            juce::MidiBuffer press, release;
+            press.addEvent (juce::MidiMessage::noteOn (2, p.getRootNote(), 1.0f), 0);
+            release.addEvent (juce::MidiMessage::noteOff (2, p.getRootNote()), 0);
+            run (1, press);
+            run (20);
+            run (1, release);
+            const auto saved = p.getEditMark();
+            run (4);
+            p.setErase (false);
+            CHECK (p.getEditMark() == saved && p.canUndo(), "Erase: letting go right after a save, with nothing more erased, isn't a change");
+            sq.stop();
+        }
+    }
 }

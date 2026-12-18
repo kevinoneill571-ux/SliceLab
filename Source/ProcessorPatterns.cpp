@@ -222,7 +222,10 @@ void SliceLabProcessor::endDrumRecordingHistory()
     auto after = makeStateTree (true);
     if (! overdubHistoryStart.getChildWithName ("SEQUENCER").isEquivalentTo (after.getChildWithName ("SEQUENCER")))
     {
-        pushUndo ({ std::move (overdubHistoryStart), std::move (after), -1, overdubStartMark });
+        // a pass whose hits moved the mark keeps it: the set is as it was at its last hit (a save
+        // since then still holds all of it)
+        const auto mark = overdubStartMark != 0 ? editMark : 0;
+        pushUndo ({ std::move (overdubHistoryStart), std::move (after), -1, overdubStartMark, mark });
         trimHistory();
     }
     overdubHistoryStart = juce::ValueTree{};
@@ -741,7 +744,8 @@ void SliceLabProcessor::endEraseHistory()
     auto after = makeStateTree (true);
     if (! eraseHistoryStart.getChildWithName ("SEQUENCER").isEquivalentTo (after.getChildWithName ("SEQUENCER")))
     {
-        pushUndo ({ std::move (eraseHistoryStart), std::move (after), -1, eraseStartMark });   // -1: no take
+        const auto mark = eraseStartMark != 0 ? editMark : 0;   // (as a Drums pass: see endDrumRecordingHistory)
+        pushUndo ({ std::move (eraseHistoryStart), std::move (after), -1, eraseStartMark, mark });
         trimHistory();
         ++dataVersion;
     }
@@ -760,32 +764,35 @@ void SliceLabProcessor::drainRecordedHits()
         for (int i = 0; i < r.blockSize1; ++i) got.push_back (recHits[(size_t) (r.startIndex1 + i)]);
         for (int i = 0; i < r.blockSize2; ++i) got.push_back (recHits[(size_t) (r.startIndex2 + i)]);
     }
+    // A take's hits go into the newest undo step, so the edit mark (unsaved work, recovery copies)
+    // moves with each of them and Undo takes the latest back first. While the take's step is the
+    // newest they join it; once another edit (a setting, the root note, Undo) came after it, the
+    // hits from here make a step of their own, starting from the set as it is now.
+    const bool joinStep = takeHistoryId > 0 && ! takeHistoryStart.isValid()
+                       && ! undoHistory.empty() && undoHistory.back().takeId == takeHistoryId;
+    if (! joinStep && ! takeHistoryStart.isValid()) takeHistoryStart = makeStateTree (true);
     editSequencer ([&got] (seq::Sequencer& s) { for (const auto& h : got) s.applyRecordedHit (h); }, false);
     if (takeHistoryStart.isValid())
     {
         auto after = makeStateTree (true);
         if (! takeHistoryStart.getChildWithName ("SEQUENCER").isEquivalentTo (after.getChildWithName ("SEQUENCER")))
         {
-            pushUndo ({ std::move (takeHistoryStart), std::move (after), takeHistoryId });
+            pushUndo ({ std::move (takeHistoryStart), std::move (after), juce::jmax (1, takeHistoryId) });
             takeHistoryStart = juce::ValueTree{};
-            redoHistory.clear();
             trimHistory();
             ++dataVersion;
         }
     }
     else
     {
-        for (auto it = undoHistory.rbegin(); it != undoHistory.rend(); ++it)
-            if (it->takeId == takeHistoryId)
-            {
-                // the whole sequencer as it is now (a working pattern's pass also changes its pattern slot)
-                const auto dest = it->after.getChildWithName ("SEQUENCER");
-                const int at = it->after.indexOf (dest);
-                it->after.removeChild (at, nullptr);
-                it->after.addChild (sequencer.toTree ([this] (int uid) { return trackIndexForUid (uid); }), at, nullptr);
-                if (it == undoHistory.rbegin()) editMark = it->afterMark = ++lastEditMark;   // the take goes on: changed again
-                break;
-            }
+        // the whole sequencer as it is now (a working pattern's pass also changes its pattern slot)
+        auto& step = undoHistory.back();
+        const auto dest = step.after.getChildWithName ("SEQUENCER");
+        const int at = step.after.indexOf (dest);
+        step.after.removeChild (at, nullptr);
+        step.after.addChild (sequencer.toTree ([this] (int uid) { return trackIndexForUid (uid); }), at, nullptr);
+        editMark = step.afterMark = ++lastEditMark;   // the take goes on: changed again
+        redoHistory.clear();
     }
 }
 
