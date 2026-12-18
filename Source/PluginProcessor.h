@@ -301,6 +301,9 @@ public:
         all), a track on the Drums' or the Bass's channel (the track gets those notes), Drums and
         Bass on one channel, and tracks with no channel. Empty when every channel is its own. */
     juce::StringArray midiChannelConflicts() const;
+    /** What a track's channel clashes with, in words ("the Drums' channel too: …"), or empty: said
+        when the channel is chosen. */
+    juce::String trackChannelClash (int track) const;
     /** A new track of the program on screen, as Slice to New Track makes it (nullptr with `error`). */
     std::unique_ptr<slicelab::Track> trackOfProgramOnScreen (juce::String& error) const;
     /** A set from before chops were tracks: its chop lanes (which played whatever sample was on the

@@ -259,8 +259,10 @@ TrackPanel::TrackPanel (SliceLabProcessor& p) : proc (p)
     {
         if (! hasTrack()) return;
         proc.setTrackChannel (proc.currentTrack, (int) channel.getValue() + SliceLabProcessor::kFirstTrackChannel);
-        status ("Track " + juce::String (proc.currentTrack + 1) + " now listens on MIDI channel "
-                + juce::String ((int) channel.getValue() + SliceLabProcessor::kFirstTrackChannel));
+        const auto said = "Track " + juce::String (proc.currentTrack + 1) + " now listens on MIDI channel "
+                          + juce::String ((int) channel.getValue() + SliceLabProcessor::kFirstTrackChannel);
+        const auto clash = proc.trackChannelClash (proc.currentTrack);
+        status (clash.isEmpty() ? said : said + ", " + clash, clash.isNotEmpty());
     };
     addAndMakeVisible (channel);
 

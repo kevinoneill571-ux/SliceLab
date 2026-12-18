@@ -62,6 +62,22 @@ juce::StringArray SliceLabProcessor::midiChannelConflicts() const
     return out;
 }
 
+juce::String SliceLabProcessor::trackChannelClash (int track) const
+{
+    if (! juce::isPositiveAndBelow (track, (int) tracks.size())) return {};
+    const int ch = tracks[(size_t) track]->midiChannel;
+    if (ch <= 0) return {};
+    juce::StringArray notes, sharing;
+    for (int j = 0; j < (int) tracks.size(); ++j)
+        if (j != track && tracks[(size_t) j]->midiChannel == ch) sharing.add (juce::String (j + 1));
+    if (! sharing.isEmpty())
+        notes.add ("shared with track" + juce::String (sharing.size() > 1 ? "s " : " ") + sharing.joinIntoString (", ")
+                   + ": its notes play them all");
+    if (ch == drumChannel.load()) notes.add ("the Drums' channel too: notes there play the track, not the drums");
+    if (ch == bassChannel.load())  notes.add ("the Bass's channel too: notes there play the track, not the bass");
+    return notes.joinIntoString ("; ");
+}
+
 void SliceLabProcessor::addTrack (std::unique_ptr<Track> t)
 {
     t->uid = nextTrackUid++;

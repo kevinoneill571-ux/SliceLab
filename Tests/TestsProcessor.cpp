@@ -519,6 +519,15 @@ void testProcessor()
                 CHECK (mp.trackChannelText (15) == "no MIDI channel" && mp.trackChannelText (0) == "MIDI ch 2",
                        "the screen says which tracks have no channel");
                 CHECK (mp.midiChannelConflicts().size() == 3, "and lists them");
+                CHECK (mp.trackChannelClash (0).isEmpty() && mp.trackChannelClash (15).isEmpty(),
+                       "a track on its own channel, or on none, clashes with nothing");
+                mp.setTrackChannel (1, mp.drumChannel.load());
+                mp.setTrackChannel (2, mp.getTrack (0).midiChannel);
+                CHECK (mp.trackChannelClash (1).contains ("the Drums' channel too")
+                           && mp.trackChannelClash (2) == "shared with track 1: its notes play them all"
+                           && mp.trackChannelClash (0).contains ("track 3"),
+                       "choosing a channel says what it clashes with: " + mp.trackChannelClash (1).toStdString()
+                           + " / " + mp.trackChannelClash (2).toStdString());
                 juce::MemoryBlock saved;
                 mp.getStateInformation (saved);
                 SliceLabProcessor back;
