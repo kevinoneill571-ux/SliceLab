@@ -3,7 +3,9 @@
 ## The quick loop: test, then install
 - **While working:** `Tools/run-tests.sh` builds and runs only the tests (about 50 s; a change to one
   test file rebuilds in a couple of seconds). It prints the failures and the last line (`ALL PASSED`).
-  A pass is recorded against the source as it is (a git tree id, so it still counts after you commit).
+  A pass is recorded against the source as it was built plus the build configuration
+  (`Tools/build-id.sh`: a git tree id, so it still counts after you commit). A failed build stops the
+  run (exit 2, the compiler's errors shown) and never runs an older test binary.
 - **After every fix the user will try:** commit, push, then install in the background:
   `printf '\n\n\n' | ./Tools/build-and-install.command` (the Returns answer its prompts). It builds only
   the plugin and the tests and skips the tests when they already passed on the same source: about

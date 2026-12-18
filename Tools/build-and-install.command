@@ -13,15 +13,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$PWD"
 
-# The source as it is now (tracked and new files, not ignored ones), as one git tree id: the same
-# whether or not it's been committed yet, so tests run before a commit count for the install after it.
-source_id() {
-  local idx; idx=$(mktemp)
-  cp "$(git rev-parse --git-dir)/index" "$idx"
-  GIT_INDEX_FILE="$idx" git add -A >/dev/null 2>&1
-  GIT_INDEX_FILE="$idx" git write-tree
-  rm -f "$idx"
-}
+# One id for "this source, built this way" (Tools/build-id.sh): a test pass recorded against it
+# (here or by Tools/run-tests.sh) isn't repeated for the same source and configuration.
+source Tools/build-id.sh
 
 say()  { printf '\n\033[1m%s\033[0m\n' "$*"; }
 fail() { printf '\n\033[1;31m%s\033[0m\n' "$*"; read -r -p "Press Return to close." _; exit 1; }
@@ -50,6 +44,7 @@ export PATH="$ROOT/.tools/venv/bin:$PATH"
 
 say "Building (the first build takes a while)"
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release >/dev/null
+ID=$(build_id)   # what's about to be built (an edit during the build makes the tests run next time)
 # just the plugin, the app and the tests (not the calibration tool, which installing doesn't need)
 cmake --build build --target SliceLab_All SliceLabTests
 
@@ -57,15 +52,16 @@ say "Running the tests"
 trap - ERR
 # a pass (here or in Tools/run-tests.sh) records which source passed; the same source: no second run
 TESTS=build/SliceLabTests_artefacts/Release/SliceLabTests
-if [ -f build/tests-passed-source ] && [ "$(source_id)" = "$(cat build/tests-passed-source)" ]; then
+if [ -f build/tests-passed-source ] && [ "$ID" = "$(cat build/tests-passed-source)" ]; then
   printf 'The tests already passed on this exact source (skipped).\n'
 elif ! "$TESTS" > build/test-results.txt 2>&1; then
+  rm -f build/tests-passed-source
   grep "FAIL" build/test-results.txt || true
   printf '\nSome tests failed (full list in build/test-results.txt).\n'
   read -r -p "Install anyway? Type y and press Return, or just Return to stop: " answer
   [ "$answer" = "y" ] || { read -r -p "Nothing was installed. Press Return to close." _; exit 1; }
 else
-  source_id > build/tests-passed-source
+  printf '%s\n' "$ID" > build/tests-passed-source
   printf 'All tests passed.\n'
 fi
 trap 'fail "Something went wrong (see above)."' ERR
