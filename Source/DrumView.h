@@ -158,6 +158,36 @@ private:
     int lastCell = -1, lastShown = -2;
 };
 
+/** The touch layout's bar picker (SliceBox), the same on the Bass and Drums pages, whose step rows then show
+    one bar of 16 steps at a time: ◀ [Bar 2 of 4] ▶ (tap the bar for a list of them) and Follow, which keeps
+    the bar that's playing on show. One bar past the pattern's end is offered too: its steps are greyed, and
+    turning one on lengthens the pattern to reach it. */
+class BarPager : public juce::Component
+{
+public:
+    BarPager();
+    /** The bar on show (from 0), the pattern's bars, and whether its steps are 16ths (else the label gives steps). */
+    void set (int bar, int patternBars, bool sixteenths);
+    /** The bars offered: the pattern's, plus one past its end (16 at most). */
+    int numBars() const noexcept { return bars; }
+    int getBar() const noexcept { return shown; }
+    bool follows() const noexcept { return follow.getToggleState(); }
+    /** A bar picked (◀, ▶ or the list). */
+    std::function<void (int bar)> onBar;
+    /** Follow on, the sequencer playing step `playing` of a pattern `length` steps long: the bar to show
+        (-1: stay). */
+    int followBar (int playing, int length) const noexcept;
+    void resized() override;
+
+    juce::TextButton prev { juce::String::fromUTF8 ("\xe2\x97\x80") }, label, next { juce::String::fromUTF8 ("\xe2\x96\xb6") },
+                     follow { "Follow" };
+
+private:
+    void pick (int bar);
+    int shown = 0, bars = 1;
+    bool sixteenths = true;
+};
+
 /** The Bass page's step row: the bass part of the pattern on screen, a row of 16 per page shown.
     A second way to write bass lines besides recording a take: click a step to add a note (it takes
     the pitch of the note before it), drag a note up or down or scroll on it to change its pitch, or
@@ -172,6 +202,12 @@ public:
     void tick();
     void refresh();
     std::function<void (const juce::String&, bool)> onStatus;
+    /** The touch layout (SliceBox): one bar at a time, picked with the BarPager, as on the Drums page. */
+    void setOneBar (bool on);
+    bool isOneBar() const noexcept { return oneBar; }
+    BarPager& getBarPager() noexcept { return barPager; }
+    StepCells& getCells() noexcept { return cells; }
+    void showBar (int bar);
 
 private:
     static int bassLaneOf (seq::Pattern&, bool create);
@@ -182,6 +218,8 @@ private:
     juce::TextButton clear { "Clear" };
     DataField length;   // no label: the row is tight, the value says "32 steps"
     StepCells cells;
+    BarPager barPager;
+    bool oneBar = false;
     void mouseDown (const juce::MouseEvent&) override { cells.clearSelection(); repaint (hintArea); }
     juce::Rectangle<int> titleArea, hintArea;
     int shownLength = -1, lastVersion = -1, lastCurrent = -1;
@@ -220,13 +258,15 @@ public:
     int channelButtonState (const juce::String& which) const;
     /** Step mode: pads 1-16 program the selected voice's steps (see proc.drumStepMode). */
     void setStepMode (bool on);
-    /** How many bars the step rows show at once, stacked: 8 at half height (the plugin), or 4
-        (the touch layout, so each step stays big enough for a finger). The page buttons pick which. */
+    /** How many bars the step rows show at once, stacked: 8 at half height (the plugin), or 1 (the touch
+        layout, so each step is big enough for a finger, picked with a BarPager as on the Bass page). 4 is
+        offered too. The page buttons pick which. */
     void setBarsPerView (int bars);
     int getBarsPerView() const noexcept { return barsPerView; }
-    /** The bars on show: view 0 is bars 1-8 (1-4 in the touch layout), view 1 the next ... */
+    /** The bars on show: view 0 is bars 1-8 (bar 1 in the touch layout), view 1 the next ... */
     int getStepView() const noexcept { return stepView; }
     void showStepView (int view);
+    BarPager& getBarPager() noexcept { return barPager; }
     bool isStepMode() const noexcept { return proc.drumStepMode.load(); }
 
     /** Shown in the header by the editor. */
@@ -270,7 +310,8 @@ private:
     ParamChoice fltType;
     GrooveControls groove;
     SegmentedControl editMode { { "Steps", "Accent", "Prob", "Flam", "Repeat", "Rand", "Cutoff" } };
-    std::array<juce::TextButton, 4> pages;   // the views: 1-8, 9-16 (touch: 1-4, 5-8, 9-12, 13-16)
+    std::array<juce::TextButton, 4> pages;   // the views: 1-8, 9-16 (one bar a view: the BarPager instead)
+    BarPager barPager;
     int barsPerView = 8, stepView = 0;
     int shownLength = -1;   // the pattern length the step view was last fitted to
     void refreshStepView();

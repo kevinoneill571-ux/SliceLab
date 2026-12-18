@@ -848,6 +848,13 @@ void BassView::layoutKnobs (juce::Rectangle<int> area, std::initializer_list<juc
     }
 }
 
+void BassView::setOneBarSteps (bool on)
+{
+    if (steps->isOneBar() == on) return;
+    steps->setOneBar (on);
+    resized();
+}
+
 void BassView::resized()
 {
     sections.clear();
@@ -875,7 +882,7 @@ void BassView::resized()
     }
 
     // the step row, under both views and the LFO column
-    steps->setBounds (r.removeFromBottom (juce::jlimit (96, 132, r.getHeight() * 17 / 100)));
+    steps->setBounds (r.removeFromBottom (steps->isOneBar() ? 132 : juce::jlimit (96, 132, r.getHeight() * 17 / 100)));
     r.removeFromBottom (gap);
 
     // the LFO column (LFO 1 above LFO 2), beside both views

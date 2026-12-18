@@ -431,7 +431,9 @@ void SliceLabEditor::setTouchLayout (bool on)
 {
     if (std::exchange (touchLayout, on) == on) return;
     pads.setBankBar (on ? &bankBar : nullptr);
-    drumView.setBarsPerView (on ? 4 : 8);   // fewer, taller step rows for fingers
+    // one bar of big steps for fingers, picked the same way on the Drums and Bass pages
+    drumView.setBarsPerView (on ? 1 : 8);
+    bassView.setOneBarSteps (on);
     transport.moveOverdubTo (on ? this : nullptr);   // Overdub joins Rec, Stop and Play in the toolbar
     // larger text too, so it reads on the small screen
     theme::largeText = on;

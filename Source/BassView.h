@@ -242,6 +242,8 @@ public:
     BassPresetBar presetBar;
     std::function<void (const juce::String&, bool)> onStatus;
     BassSteps& getSteps() noexcept { return *steps; }
+    /** The touch layout (SliceBox): the step row shows one bar at a time, as on the Drums page, and is taller. */
+    void setOneBarSteps (bool on);
 
 private:
     struct Section { juce::Rectangle<int> area; juce::String title; };

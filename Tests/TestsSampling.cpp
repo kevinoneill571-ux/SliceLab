@@ -845,14 +845,35 @@ void testSampling()
                     cells->toggleStep (128 + 16 * 4);   // bar 13
                     CHECK (pat.length == 256 && snareStep (128 + 2), "a step in bar 13 makes it 16 bars");
                 }
-                // SliceBox's touch layout: 4 bars at a time, so each step stays big enough to touch
+                // SliceBox's touch layout: one bar of big steps at a time, picked with the bar pager (as on the Bass page)
                 if (ed != nullptr)
                 {
                     ed->setTouchLayout (true);
                     drumSnap ("-drums-touch");
-                    CHECK (drums->getBarsPerView() == 4 && cells != nullptr && cells->pages.size() == 4
-                           && viewButton ("Bars 13-16") != nullptr, "the touch layout shows 4 bars at a time, in 4 views");
+                    auto& pager = drums->getBarPager();
+                    CHECK (drums->getBarsPerView() == 1 && cells != nullptr && cells->pages.size() == 1 && pager.isVisible()
+                           && viewButton ("Bars 1-4") == nullptr && viewButton ("Bars 1-8") == nullptr,
+                           "the touch layout shows one bar at a time, with the bar pager in place of the page buttons");
+                    CHECK (cells != nullptr && cells->getHeight() >= 70, "its steps are tall enough for a finger");
+                    drums->showStepView (0);
+                    pager.next.onClick();
+                    CHECK (drums->getStepView() == 1 && cells != nullptr && cells->stepOf (0) == 16 && pager.getBar() == 1
+                           && pager.label.getButtonText() == "Bar 2 of 16", "▶ shows the next bar");
+                    pager.prev.onClick();
+                    CHECK (drums->getStepView() == 0, "◀ the one before");
+                    pager.follow.setToggleState (true, juce::dontSendNotification);
+                    CHECK (pager.followBar (16 * 5 + 3, 256) == 5 && pager.followBar (3, 256) == -1,
+                           "Follow shows the bar playing");
+                    pager.follow.setToggleState (false, juce::dontSendNotification);
+                    CHECK (pager.followBar (16 * 5 + 3, 256) == -1, "without Follow the bar stays");
+                    p.padBank = 2;
+                    drums->setStepMode (true);
+                    drums->tick();
+                    CHECK (drums->getStepView() == 2, "Step mode on pad bank C shows bar 3, the bank's steps");
+                    drums->setStepMode (false);
+                    p.padBank = 0;
                     ed->setTouchLayout (false);
+                    CHECK (! pager.isVisible() && viewButton ("Bars 1-8") != nullptr, "the plugin keeps its page buttons");
                     CHECK (drums->getBarsPerView() == 8, "and back to 8 in the plugin");
                 }
             }

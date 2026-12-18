@@ -1121,8 +1121,73 @@ void StepCells::tick()
 }
 
 //==============================================================================
+BarPager::BarPager()
+{
+    prev.setTooltip ("The bar before");
+    next.setTooltip ("The next bar. One past the pattern's end shows greyed steps: turn one on to make the pattern longer.");
+    label.setTooltip ("The bar on show. Tap for a list of the bars.");
+    follow.setTooltip ("Follow: while the pattern plays, the bar playing stays on show");
+    follow.setClickingTogglesState (true);
+    follow.setColour (juce::TextButton::buttonOnColourId, theme::pale);
+    follow.setColour (juce::TextButton::textColourOnId, theme::paleText);
+    prev.onClick = [this] { pick (shown - 1); };
+    next.onClick = [this] { pick (shown + 1); };
+    label.onClick = [this]
+    {
+        juce::PopupMenu menu;
+        for (int b = 0; b < bars; ++b)
+            menu.addItem (b + 1, "Bar " + juce::String (b + 1) + (b == bars - 1 && b > 0 ? " (new)" : ""), true, b == shown);
+        juce::Component::SafePointer<BarPager> safe (this);
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (label), [safe] (int r)
+        {
+            if (safe != nullptr && r > 0) safe->pick (r - 1);
+        });
+    };
+    for (auto* b : { &prev, &label, &next, &follow }) addAndMakeVisible (b);
+}
+
+void BarPager::set (int bar, int patternBars, bool sixteenthSteps)
+{
+    bars = juce::jlimit (1, seq::kMaxSteps / 16, patternBars + 1);
+    shown = juce::jlimit (0, seq::kMaxSteps / 16 - 1, bar);
+    bars = juce::jmax (bars, shown + 1);
+    sixteenths = sixteenthSteps;
+    const bool past = shown >= patternBars;
+    label.setButtonText (sixteenths ? "Bar " + juce::String (shown + 1) + " of " + juce::String (past ? shown + 1 : patternBars)
+                                    : "Steps " + juce::String (shown * 16 + 1) + "-" + juce::String (shown * 16 + 16));
+    prev.setEnabled (shown > 0);
+    next.setEnabled (shown < bars - 1);
+}
+
+void BarPager::pick (int bar)
+{
+    bar = juce::jlimit (0, bars - 1, bar);
+    if (bar != shown && onBar) onBar (bar);
+}
+
+int BarPager::followBar (int playing, int length) const noexcept
+{
+    if (! follows() || playing < 0) return -1;
+    const int bar = (playing % juce::jlimit (1, seq::kMaxSteps, length)) / 16;
+    return bar != shown ? bar : -1;
+}
+
+void BarPager::resized()
+{
+    auto r = getLocalBounds();
+    follow.setBounds (r.removeFromRight (juce::jmin (84, r.getWidth() / 4)));
+    r.removeFromRight (8);
+    const int arrow = juce::jmin (48, r.getWidth() / 4);
+    prev.setBounds (r.removeFromLeft (arrow));
+    next.setBounds (r.removeFromRight (arrow));
+    label.setBounds (r.reduced (4, 0));
+}
+
+//==============================================================================
 BassSteps::BassSteps (SliceLabProcessor& p) : proc (p), cells (p)
 {
+    barPager.onBar = [this] (int bar) { showBar (bar); };
+    addChildComponent (barPager);
     editMode.setTooltip ("What clicking a note does: add or remove it (Notes), make it last 1, 2, 4, 8 or 16 steps "
                          "(Length), or make it play by chance (Prob)");
     editMode.onChange = [this] (int) { cells.repaint(); };
@@ -1235,18 +1300,50 @@ void BassSteps::refresh()
         lastCurrent = sq.current.load();
         cells.clearSelection();
     }
-    if (pat.length != shownLength)
+    const int numPages = (juce::jmax (1, pat.length) + 15) / 16;
+    if (oneBar)
     {
-        const int numPages = (juce::jmax (1, pat.length) + 15) / 16;
-        cells.pages.clear();
-        for (int i = 0; i < (numPages > 4 ? 1 : numPages); ++i) cells.pages.push_back (i);
+        // one bar: the one on show, or one past the end (a shorter pattern: back to bar 1)
+        int bar = cells.pages.empty() ? 0 : cells.pages.front();
+        if (bar > numPages || (pat.length != shownLength && bar >= numPages)) bar = 0;
         shownLength = pat.length;
+        cells.pages = { bar };
+        barPager.set (bar, numPages, pat.stepSize == seq::sixteenth);
     }
-    clampPages (cells.pages, pat.length);
-    refreshPages (pages, cells.pages, pat.length, pat.stepSize, true);
+    else
+    {
+        if (pat.length != shownLength)
+        {
+            cells.pages.clear();
+            for (int i = 0; i < (numPages > 4 ? 1 : numPages); ++i) cells.pages.push_back (i);
+            shownLength = pat.length;
+        }
+        clampPages (cells.pages, pat.length);
+        refreshPages (pages, cells.pages, pat.length, pat.stepSize, true);
+    }
     if (! length.isDragging()) length.setValue (pat.length);
     cells.repaint();
     repaint();
+}
+
+void BassSteps::setOneBar (bool on)
+{
+    if (std::exchange (oneBar, on) == on) return;
+    cells.extendsPattern = on;   // as on the Drums page: a greyed step past the end lengthens the pattern
+    cells.pages = { 0 };
+    shownLength = -1;
+    for (auto& b : pages) b.setVisible (! on);
+    barPager.setVisible (on);
+    resized();
+    refresh();
+}
+
+void BassSteps::showBar (int bar)
+{
+    if (! oneBar) return;
+    cells.clearSelection();
+    cells.pages = { juce::jlimit (0, seq::kMaxSteps / 16 - 1, bar) };
+    refresh();
 }
 
 void BassSteps::tick()
@@ -1256,6 +1353,9 @@ void BassSteps::tick()
         lastVersion = v;
         refresh();
     }
+    if (oneBar)
+        if (const int bar = barPager.followBar (proc.getSequencer().getStep(), proc.getSequencer().pattern().length); bar >= 0)
+            showBar (bar);
     // a key played while a note is selected sets its pitch (not while a take records: the key records)
     int note = -1;
     const uint32_t keys = proc.getBassKeyPresses (note);
@@ -1276,8 +1376,12 @@ void BassSteps::resized()
     top.removeFromRight (10);
     length.setBounds (top.removeFromRight (110));
     top.removeFromRight (10);
-    layoutPages (pages, top.removeFromRight (juce::jmin (240, top.getWidth() / 3)));
-    refreshPages (pages, cells.pages, proc.getSequencer().pattern().length, proc.getSequencer().pattern().stepSize, true);
+    if (oneBar) barPager.setBounds (top.removeFromRight (juce::jmin (320, top.getWidth() / 3)));
+    else
+    {
+        layoutPages (pages, top.removeFromRight (juce::jmin (240, top.getWidth() / 3)));
+        refreshPages (pages, cells.pages, proc.getSequencer().pattern().length, proc.getSequencer().pattern().stepSize, true);
+    }
     top.removeFromRight (10);
     editMode.setBounds (top.removeFromRight (juce::jmin (240, top.getWidth() / 2)));
     hintArea = top;
@@ -1418,6 +1522,8 @@ DrumView::DrumView (SliceLabProcessor& p)
         pages[(size_t) i].onClick = [this, i] { showStepView (i); };
         addAndMakeVisible (pages[(size_t) i]);
     }
+    barPager.onBar = [this] (int bar) { showStepView (bar); };
+    addChildComponent (barPager);
     cells.showNumbers = true;
     cells.drumEditing = true;
     cells.extendsPattern = true;
@@ -1543,7 +1649,7 @@ void DrumView::refresh()
     if (pat.length != shownLength)
     {
         // a new, shorter pattern: back to a view that shows some of it
-        if (stepView * barsPerView * 16 >= pat.length) stepView = 0;
+        if (stepView * barsPerView * 16 >= pat.length) stepView = 0;   // (one bar: a step past the end lengthened it)
         shownLength = pat.length;
     }
     refreshStepView();
@@ -1560,6 +1666,9 @@ void DrumView::tick()
         lastVersion = v;
         refresh();
     }
+    if (barsPerView == 1)
+        if (const int bar = barPager.followBar (proc.getSequencer().getStep(), proc.getSequencer().pattern().length); bar >= 0)
+            showStepView (bar);
     if (proc.isDrumHybrid() != shownHybrid) showMachine (proc.isDrumHybrid());
     // Cutoff knob moved: with Rec on (and playing) it records into the pattern; playing without Rec
     // it takes over from the automation (Auto off)
@@ -1609,8 +1718,10 @@ void DrumView::tick()
 
 void DrumView::setBarsPerView (int bars)
 {
-    bars = bars <= 4 ? 4 : 8;
+    bars = bars <= 1 ? 1 : bars <= 4 ? 4 : 8;
     if (bars == barsPerView) return;
+    for (auto& b : pages) b.setVisible (bars != 1);
+    barPager.setVisible (bars == 1);
     stepView = stepView * barsPerView / bars;   // the same first bar stays on show (as near as it can)
     barsPerView = bars;
     resized();
@@ -1637,6 +1748,11 @@ void DrumView::refreshStepView()
     }
     const int len = juce::jlimit (1, seq::kMaxSteps, pat.length);
     const int bars = (len + 15) / 16;
+    if (barsPerView == 1)
+    {
+        barPager.set (stepView, bars, pat.stepSize == seq::sixteenth);
+        return;
+    }
     for (int i = 0; i < 4; ++i)
     {
         auto& b = pages[(size_t) i];
@@ -1772,7 +1888,8 @@ void DrumView::resized()
         top.removeFromRight (10);
         padSteps.setBounds (top.removeFromRight (96));
         top.removeFromRight (10);
-        layoutPages (pages, top.removeFromRight (juce::jmin (260, top.getWidth() / 2)));
+        if (barsPerView == 1) barPager.setBounds (top.removeFromRight (juce::jmin (320, top.getWidth() / 2)));
+        else layoutPages (pages, top.removeFromRight (juce::jmin (260, top.getWidth() / 2)));
         refreshStepView();
         top.removeFromRight (10);
         editMode.setBounds (top.removeFromRight (juce::jmin (480, top.getWidth())));

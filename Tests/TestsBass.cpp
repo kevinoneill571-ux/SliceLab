@@ -343,6 +343,56 @@ void testBass()
             }
         }
 
+        // SliceBox's touch layout: the Bass page's step row shows one bar at a time, picked with the bar pager
+        // as on the Drums page; one bar past the end is offered, and a note there lengthens the pattern
+        {
+            SliceLabProcessor p;
+            fresh (p);
+            p.viewMode = SliceLabProcessor::kBassPage;
+            std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+            ed->setSize (1343, 839);
+            auto* sle = dynamic_cast<SliceLabEditor*> (ed.get());
+            BassView* bv = nullptr;
+            for (auto* c : ed->getChildren()) if ((bv = dynamic_cast<BassView*> (c)) != nullptr) break;
+            CHECK (sle != nullptr && bv != nullptr, "touch layout: the Bass page");
+            if (sle != nullptr && bv != nullptr)
+            {
+                auto& strip = bv->getSteps();
+                CHECK (! strip.isOneBar() && ! strip.getBarPager().isVisible(), "the plugin keeps its 1-16 / 17-32 ... buttons");
+                const int plainHeight = strip.getHeight();
+                sle->setTouchLayout (true);
+                auto& cells = strip.getCells();
+                auto& pager = strip.getBarPager();
+                const auto& s = p.getSequencer();
+                const int len = s.pattern().length, bars = (len + 15) / 16;
+                CHECK (strip.isOneBar() && pager.isVisible() && cells.pages == std::vector<int> { 0 }
+                       && pager.numBars() == juce::jmin (16, bars + 1) && strip.getHeight() >= plainHeight,
+                       "the touch layout shows bar 1 of " + std::to_string (bars) + ", with one more to add");
+                CHECK (cells.getHeight() >= 70, "its steps are tall enough for a finger (" + std::to_string (cells.getHeight()) + ")");
+                for (int i = 0; i < bars; ++i) pager.next.onClick();
+                CHECK (cells.pages == std::vector<int> { bars } && pager.getBar() == bars && ! pager.next.isEnabled(),
+                       "▶ steps to the bar past the end, and no further");
+                cells.toggleStep (bars * 16 + 2);
+                const auto* lane = [&s]() -> const seq::Lane*
+                {
+                    for (const auto& l : s.pattern().lanes) if (l.kind == seq::LaneKind::bass) return &l;
+                    return nullptr;
+                }();
+                CHECK (s.pattern().length > bars * 16 && lane != nullptr && lane->steps[(size_t) (bars * 16 + 2)].on
+                       && cells.pages == std::vector<int> { bars },
+                       "a note in the bar past the end lengthens the pattern to reach it, as on the Drums page");
+                pager.prev.onClick();
+                CHECK (cells.pages == std::vector<int> { bars - 1 }, "◀ the bar before");
+                pager.follow.setToggleState (true, juce::dontSendNotification);
+                const int other = pager.getBar() == 0 ? 1 : 0;
+                CHECK (pager.followBar (other * 16 + 2, s.pattern().length) == other
+                       && pager.followBar (pager.getBar() * 16 + 2, s.pattern().length) == -1, "Follow shows the bar playing");
+                pager.follow.setToggleState (false, juce::dontSendNotification);
+                sle->setTouchLayout (false);
+                CHECK (! strip.isOneBar() && ! pager.isVisible() && strip.getHeight() == plainHeight, "and back for the plugin");
+            }
+        }
+
         // the Bass page's step row: draw notes, select one, a key sets its pitch, recorded notes go on the grid
         {
             SliceLabProcessor p;
