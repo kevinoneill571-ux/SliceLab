@@ -42,6 +42,33 @@ namespace
         }
     };
 
+    /** 2.2b: every callback a Rig makes on the thread that owns it is followed by a look at the
+        processor's snapshot, checked against the look before it and against what the test can see
+        for itself (Rig::checkSnapshot). The faults are added up here, by kind, and checked once at
+        the end of the area (snapshotsThroughout). */
+    struct SnapshotWatch
+    {
+        int64_t looked = 0, ranSeen = 0, missedSeen = 0, takeCallbacks = 0;
+        std::map<juce::String, int> faults;
+        void fault (const char* kind) { ++faults[kind]; }
+        juce::String listed() const
+        {
+            juce::StringArray all;
+            for (const auto& [kind, n] : faults) all.add (kind + " x" + juce::String (n));
+            return all.joinIntoString ("; ");
+        }
+    };
+    inline SnapshotWatch snapshotWatch;
+    /** Every field of the sequencer part the same (field by field: the struct's padding is not compared). */
+    bool sameSequencer (const slicelab::SequencerSeen& a, const slicelab::SequencerSeen& b)
+    {
+        return juce::exactlyEqual (a.blockStartBeat, b.blockStartBeat) && juce::exactlyEqual (a.bpm, b.bpm)
+            && a.missedSamplesBefore == b.missedSamplesBefore && a.missedBefore == b.missedBefore && a.projectGeneration == b.projectGeneration
+            && a.step == b.step && a.takeState == b.takeState && a.takePattern == b.takePattern && a.takeSourceKind == b.takeSourceKind
+            && a.takeSourceUid == b.takeSourceUid && a.running == b.running && a.hostDriven == b.hostDriven && a.hostPlaying == b.hostPlaying
+            && a.playsSong == b.playsSong && a.recordFlag == b.recordFlag && a.drumOverdub == b.drumOverdub;
+    }
+
     /** How SliceLab was loaded, for the processors made while this is alive (a plug-in follows a
         host's play head; the standalone app and SliceBox never do). */
     struct LoadedAs
@@ -74,6 +101,10 @@ namespace
         int64_t firstDrums = -1;      // the sample the drums were first heard at since resetHeard()
         float missedPeak = 0.0f;      // the loudest output of a callback that missed the lock
         std::function<float (int64_t)> input;   // the audio coming in (the sidechain), by sample; none = silence
+        // 2.2b: the snapshot after the last callback made on the owning thread (see checkSnapshot)
+        const std::thread::id owner = std::this_thread::get_id();
+        slicelab::TransportSnapshot seen;
+        std::atomic<bool> seenIsOld { false };   // callbacks ran on another thread since (the paced runs)
 
         explicit Rig (bool standalone = false) : loadedAs (standalone), sq (p.getSequencerUnlocked())
         {
@@ -103,6 +134,8 @@ namespace
             const int before = host.asked.load();
             p.processBlock (view, m);
             const bool ran = p.isStandaloneApp() || host.asked.load() != before;
+            if (std::this_thread::get_id() == owner) checkSnapshot (ran, size);
+            else seenIsOld.store (true, std::memory_order_relaxed);
             if (! ran) missedPeak = juce::jmax (missedPeak, io.getMagnitude (0, size));
             if (ran)
             {
@@ -122,6 +155,85 @@ namespace
             samples += size;
             if (host.playing) host.ppq += size / kRate * host.bpm / 60.0;   // Live's time passes either way
             return ran;
+        }
+        /** 2.2b: the snapshot after a callback, against the one before it and against what is seen
+            from here. Only what holds today is checked (the review's criterion 5). The message thread
+            and the audio thread are the same thread here, so every comparison is exact. `ran` is
+            the fake host's own answer (was it asked for the position?), independent of the counters;
+            the standalone rig has no such detector, so there the snapshot's own word is taken. */
+        void checkSnapshot (bool ranByHost, int size)
+        {
+            auto& w = snapshotWatch;
+            const auto was = seen;
+            const bool compare = ! seenIsOld.exchange (false, std::memory_order_relaxed);
+            seen = p.transportSnapshot();
+            const auto& a = seen.audio;
+            const auto& c = a.counters;
+            const auto& b = was.audio.counters;
+            ++w.looked;
+            ++(a.ran ? w.ranSeen : w.missedSeen);
+            if (! seen.published || ! seen.fresh) w.fault ("a callback's state was not published, or not new");
+            if (! p.isStandaloneApp() && a.ran != ranByHost) w.fault ("'ran' disagrees with the host's own count of position requests");
+            if (c.callbacks != c.ran + c.dataLockMisses) w.fault ("callbacks != ran + missed");
+            if (a.blockSamples != size) w.fault ("the callback's length");
+            if (a.sequencerAge() != c.missRun) w.fault ("the sequencer part's age is not the run of misses");
+            if (c.longestMissRun < c.missRun) w.fault ("the longest run is shorter than the current one");
+            if (c.deferredReleasesKept != c.deferredReleasesApplied + c.deferredReleasesDiscarded + c.deferredReleasesWaiting)
+                w.fault ("releases kept != applied + discarded + waiting");
+            if (c.deferredPanicsKept < c.deferredPanicsApplied + c.deferredPanicsDiscarded
+                || c.deferredPanicsKept > c.deferredPanicsApplied + c.deferredPanicsDiscarded + 1) w.fault ("panics kept, applied and discarded disagree");
+            if (c.queueDrops != p.getDroppedRecordedInput()) w.fault ("queue drops are not the processor's own count");
+            if (a.captureState != (int) p.getRecState() || a.captureLength != p.getRecLength()) w.fault ("the capture's state or length");
+            if (a.captureLockMissed && ! a.captureTried) w.fault ("a capture lock missed without a capture");
+            if (c.captureLockMissesActive > c.captureLockMisses) w.fault ("active capture misses exceed all capture misses");
+            if (compare)
+            {
+                if (c.callbacks != b.callbacks + 1) w.fault ("the callback number did not go up by one");
+                if (c.captureLockMisses != b.captureLockMisses + (a.captureLockMissed ? 1u : 0u)) w.fault ("capture-lock misses and the callback's own flag disagree");
+                if (c.longestMissRun < b.longestMissRun || c.lostNoteOns < b.lostNoteOns || c.queueDrops < b.queueDrops
+                    || c.deferredReleasesKept < b.deferredReleasesKept || c.deferredReleasesApplied < b.deferredReleasesApplied
+                    || c.deferredReleasesDiscarded < b.deferredReleasesDiscarded || c.deferredPanicsApplied < b.deferredPanicsApplied
+                    || c.captureLockMissesActive < b.captureLockMissesActive) w.fault ("a count went down");
+                if (a.ran)
+                {
+                    if (c.ran != b.ran + 1 || c.dataLockMisses != b.dataLockMisses || c.missedSamples != b.missedSamples) w.fault ("a callback that ran: the counts");
+                    if (a.sequencer.missedBefore != b.missRun || a.sequencer.missedSamplesBefore != b.missRunSamples) w.fault ("a callback that ran: the run of misses before it");
+                    if (c.lostNoteOns != b.lostNoteOns || c.deferredReleasesKept != b.deferredReleasesKept) w.fault ("a callback that ran lost or kept MIDI");
+                }
+                else
+                {
+                    if (c.ran != b.ran || c.dataLockMisses != b.dataLockMisses + 1 || c.missedSamples != b.missedSamples + (uint64_t) size
+                        || c.missRun != b.missRun + 1 || c.missRunSamples != b.missRunSamples + (uint64_t) size) w.fault ("a missed callback: the counts");
+                    if (a.sequencerAsOf != was.audio.sequencerAsOf || ! sameSequencer (a.sequencer, was.audio.sequencer))
+                        w.fault ("a missed callback changed the sequencer part");
+                    if (c.deferredReleasesApplied != b.deferredReleasesApplied || c.deferredPanicsApplied != b.deferredPanicsApplied) w.fault ("a missed callback applied a release");
+                }
+            }
+            if (a.ran)
+            {
+                const auto& q = a.sequencer;
+                if (c.missRun != 0 || c.missRunSamples != 0 || a.sequencerAsOf != c.callbacks) w.fault ("a callback that ran: its own state");
+                if (q.running != sq.isRunning() || q.hostDriven != sq.isHostDriven() || q.takeState != (int) sq.getTakeState()
+                    || q.takePattern != sq.takePattern() || q.drumOverdub != sq.isDrumOverdub() || q.step != sq.getStep()
+                    || ! juce::exactlyEqual (q.blockStartBeat, sq.beatAt (0)) || q.recordFlag != sq.recording.load())
+                    w.fault ("the sequencer part is not what the sequencer says");
+                // 2C, as far as it holds today (2A-R2, R9): once a callback has run, nothing counts in or
+                // records with the transport stopped, and a take in progress has the one destination.
+                const bool inTake = q.takeState == (int) seq::TakeState::countIn || q.takeState == (int) seq::TakeState::recording;
+                if (inTake)
+                {
+                    ++w.takeCallbacks;
+                    if (! q.running) w.fault ("2C: counting in or recording with the transport stopped");
+                    const auto& o = was.audio.sequencer;
+                    const bool wasInTake = o.takeState == (int) seq::TakeState::countIn || o.takeState == (int) seq::TakeState::recording;
+                    // (Takes carry no id yet: finding A. A take that went from counting in to recording, or
+                    // stayed in its state, between two callbacks that ran is taken to be the same take.)
+                    const bool sameTake = wasInTake && (o.takeState == q.takeState || o.takeState == (int) seq::TakeState::countIn);
+                    if (compare && was.audio.ran && sameTake
+                        && (q.takePattern != o.takePattern || q.takeSourceKind != o.takeSourceKind || q.takeSourceUid != o.takeSourceUid))
+                        w.fault ("2C: a take's destination changed during the take");
+                }
+            }
         }
         void run (int n) { while (n-- > 0) block(); }
         bool on (int channel, int key, int velocity = 100)
@@ -711,6 +823,8 @@ namespace
             const double beatAtStart = r.sq.beatAt (0);
             for (int i = 0; i < 600; ++i) r.on (1, r.p.getRootNote() + (i % 4));
             CHECK (r.p.getDroppedRecordedInput() == 600 - 511, "Tracks: 600 hits into a queue of 511: 89 are dropped, and counted");
+            CHECK (r.seen.audio.counters.queueDrops == 89 && r.seen.audio.counters.dataLockMisses == 0 && r.seen.audio.counters.lostNoteOns == 0,
+                   "the snapshot says the same (2.2b): 89 queue drops, with no missed callback and no lost note-on: a full queue is not a missed lock");
             CHECK (r.sq.getTakeState() == seq::TakeState::recording && r.sq.isRunning()
                    && near (r.sq.beatAt (0), beatAtStart + 600 * kBeatsPerBlock, 1.0e-6),
                    "the take keeps recording and the transport keeps time while the queue is full");
@@ -758,6 +872,8 @@ namespace
             r.run (200);
             for (int i = 0; i < 300; ++i) r.on (1, r.p.getRootNote() + (i % 8));
             CHECK (r.p.getDroppedRecordedInput() == 300 - 255, "Drums: 300 hits into a queue of 255: 45 are dropped, and counted");
+            CHECK (r.seen.audio.counters.queueDrops == 45 && r.seen.audio.counters.dataLockMisses == 0 && r.seen.audio.counters.lostNoteOns == 0,
+                   "and in the snapshot (2.2b): 45 queue drops, no missed callback, no lost note-on");
             CHECK (r.p.isDrumRecording() && r.sq.isRunning(), "the pass keeps recording and the transport keeps running");
             r.tick();
             CHECK (r.stepsOn (r.sq.drumWork, seq::LaneKind::drum) > 0, "and what the queue held is in the pattern");
@@ -828,9 +944,10 @@ namespace
                 const int lost = n > 1 ? 2 : 1;
                 CHECK (notes.size() == 1 && noteOf (notes, 40) != nullptr,
                        "today: the " + juce::String (lost) + " note-on" + (lost > 1 ? "s" : "") + " in the missed callbacks " + (lost > 1 ? "are" : "is") + " lost: not heard, not recorded, not replayed later");
-                // (2.1 review, R3: 2.2b adds its own count of note-ons lost in missed callbacks; this
-                // count stays for full queues only, so this check keeps holding when that one is flipped)
-                CHECK (r.p.getDroppedRecordedInput() == 0, "today: nothing counts them (the dropped-input count is for full queues only)");
+                // (2.1 review, R3; flipped in 2.2b: they are counted now, by their own count. The
+                // dropped-input count stays for full queues only.)
+                CHECK (r.seen.audio.counters.lostNoteOns == (uint64_t) lost, "they are counted (2.2b): " + juce::String (lost) + " lost note-on" + (lost > 1 ? "s" : "") + " in the snapshot");
+                CHECK (r.p.getDroppedRecordedInput() == 0 && r.seen.audio.counters.queueDrops == 0, "and not as queue drops: the dropped-input count is for full queues only");
                 // on in callback k, off in k + 21 by SliceLab's clock; n more callbacks of real time passed in between
                 CHECK (noteOf (notes, 40) != nullptr && near (noteOf (notes, 40)->hold, 21 * kBeatsPerBlock, 1.0e-6),
                        "today: the held note is recorded " + juce::String (n) + " callback" + (n > 1 ? "s" : "") + " shorter than it was held: the clock didn't count the run");
@@ -1102,6 +1219,348 @@ namespace
     }
 
     //==============================================================================
+    // 2.2b: what each callback publishes about itself (Source/TransportState.h), on the real
+    // processor. Observation only: every older check in this file still passes unchanged, and
+    // Rig::checkSnapshot looks at the snapshot after every callback of every test here.
+    juce::MidiBuffer notesAt (std::initializer_list<std::pair<juce::MidiMessage, int>> messages)
+    {
+        juce::MidiBuffer m;
+        for (const auto& [message, at] : messages) m.addEvent (message, at);
+        return m;
+    }
+
+    void audioStateAndCounters()
+    {
+        std::cout << "\nTransport: the audio thread's published state and counters (2.2b)\n";
+        using slicelab::AudioState;
+        // Before any callback, and with the audio stalled.
+        {
+            Rig r;
+            auto s = r.p.transportSnapshot();
+            const auto& c = s.audio.counters;
+            CHECK (! s.published && ! s.fresh && s.audio.callback() == 0 && s.audio.sequencerAsOf == 0 && ! s.audio.ran
+                   && c.ran == 0 && c.dataLockMisses == 0 && c.lostNoteOns == 0 && c.queueDrops == 0 && c.longestMissRun == 0
+                   && s.audio.sequencer.takeState == 0 && ! s.audio.sequencer.running && s.audio.captureState == 0,
+                   "snapshot: before any callback it is the initial state: not published, not new, every count 0, stopped, idle");
+            for (int i = 0; i < 30; ++i) r.tick();
+            s = r.p.transportSnapshot();
+            CHECK (! s.published && s.ticksUnchanged == 30 && s.audioSeemsStopped(), "snapshot: with no audio yet, the timer's ticks are counted (30), and it says the audio seems stopped");
+            r.block();
+            r.tick();
+            s = r.p.transportSnapshot();
+            CHECK (s.published && s.audio.callback() == 1 && s.audio.ran && s.ticksUnchanged == 0 && ! s.audioSeemsStopped(),
+                   "snapshot: the first callback publishes callback 1, and the tick after it starts the count again");
+            bool same = true;
+            for (int i = 0; i < 1000; ++i)
+            {
+                const auto again = r.p.transportSnapshot();
+                same = same && ! again.fresh && again.audio.callback() == 1 && again.audio.ran && again.audio.sequencerAsOf == 1;
+            }
+            CHECK (same, "snapshot: 1,000 reads with no callback between: the same state every time, never called new (a stalled audio thread)");
+            for (int i = 0; i < 24; ++i) r.tick();
+            const bool notYet = ! r.p.transportSnapshot().audioSeemsStopped();
+            r.tick();
+            s = r.p.transportSnapshot();
+            CHECK (notYet && s.audioSeemsStopped() && s.ticksUnchanged == 25 && s.audio.callback() == 1,
+                   "snapshot: after 25 ticks (half a second) with no callback it says the audio seems stopped: a hint for the screen, with the last state still there");
+            r.block();   // (the Rig looks at the snapshot after every callback: r.seen)
+            const bool freshAgain = r.seen.fresh && r.seen.audio.callback() == 2 && ! r.p.transportSnapshot().fresh;
+            r.tick();
+            CHECK (freshAgain && ! r.p.transportSnapshot().audioSeemsStopped(), "snapshot: callbacks resume: the next state is new, and the hint goes at the next tick");
+        }
+        // Ordinary callbacks of different lengths, playing.
+        {
+            Rig r;
+            r.showPage (SliceLabProcessor::kDrumPage);
+            r.kickOnStepOne();
+            r.sq.setInternalPlay (true);   // the toolbar's Play on the Drums page
+            const int sizes[] = { 512, 64, 256, 128, 384, 1, 512, 480 };
+            bool lengths = true, beats = true, numbered = true;
+            double expected = 0.0;
+            uint64_t samples = 0;
+            for (int i = 0; i < 400; ++i)
+            {
+                const int size = sizes[i % 8];
+                r.block ({}, size);
+                const auto& a = r.seen.audio;
+                lengths = lengths && a.blockSamples == size && a.ran;
+                numbered = numbered && a.callback() == (uint64_t) i + 1 && a.sequencerAsOf == a.callback() && a.counters.ran == a.callback();
+                beats = beats && a.sequencer.running && near (a.sequencer.blockStartBeat, expected, 1.0e-6) && near (a.sequencer.bpm, 120.0);
+                expected += size / kRate * 2.0;
+                samples += (uint64_t) size;
+            }
+            CHECK (lengths && numbered, "ordinary callbacks of 1 to 512 samples: each publishes its own number and length, and that it ran");
+            CHECK (beats, "and where it started: the beats published add up to the samples played (" + juce::String ((juce::int64) samples) + " samples, 120 BPM)");
+            const auto& c = r.seen.audio.counters;
+            CHECK (c.dataLockMisses == 0 && c.missedSamples == 0 && c.lostNoteOns == 0 && c.longestMissRun == 0 && c.queueDrops == 0
+                   && c.captureLockMisses == 0 && c.deferredReleasesKept == 0,
+                   "with nothing going wrong, every count of something going wrong stays 0");
+        }
+        // Forced runs of 1, 2 and 50 missed callbacks, of different lengths, with MIDI in them.
+        for (const int n : { 1, 2, 50 })
+        {
+            Rig r;
+            beginBassTake (r);
+            r.on (16, 40);
+            r.run (10);
+            const auto before = r.seen;
+            bool frozen = true, counted = true;
+            const int missed = r.missedBlocks (n, [&] (int i)
+            {
+                // (the look after the callback before this one is in r.seen by now)
+                if (i > 0)
+                {
+                    const auto& a = r.seen.audio;
+                    frozen = frozen && ! a.ran && a.sequencerAsOf == before.audio.callback() && a.sequencerAge() == (uint64_t) i
+                             && sameSequencer (a.sequencer, before.audio.sequencer);
+                    counted = counted && a.counters.missRun == (uint32_t) i && a.counters.missRunSamples == (uint64_t) i * kBlock;
+                }
+                juce::MidiBuffer m;
+                if (i == 0) m = notesAt ({ { bassOn (45), 0 }, { bassOn (47), 3 }, { juce::MidiMessage::noteOn (16, 40, (juce::uint8) 0), 5 },
+                                           { juce::MidiMessage::pitchWheel (16, 9000), 6 } });
+                if (i == n - 1) m.addEvent (bassOn (50), 0);
+                return m;
+            });
+            // (missedBlocks runs every callback at kBlock; the mixed lengths are the next case)
+            const uint64_t missedSamples = (uint64_t) n * kBlock;
+            const auto after = r.seen;
+            const auto& c = after.audio.counters;
+            const auto& b = before.audio.counters;
+            const juce::String runs (juce::String (n) + (n == 1 ? " missed callback" : " missed callbacks in a row"));
+            CHECK (missed == n && ! after.audio.ran && c.dataLockMisses == b.dataLockMisses + (uint64_t) n && c.missRun == (uint32_t) n && c.longestMissRun == (uint32_t) n
+                   && c.missedSamples == b.missedSamples + missedSamples && c.missRunSamples == missedSamples && c.ran == b.ran,
+                   runs + ": each is published as missed, and counted: misses, the run, its samples (" + juce::String ((juce::int64) missedSamples) + ")");
+            CHECK (frozen && counted && after.audio.sequencerAge() == (uint64_t) n && after.audio.sequencer.takeState == (int) seq::TakeState::recording,
+                   "all through the run the sequencer part is the last callback that ran, field for field, with its age going up by one a callback");
+            CHECK (c.lostNoteOns == b.lostNoteOns + 3,
+                   "the 3 note-ons in the run are counted as lost (a note-on with velocity 0 is a release, and a pitch wheel is not a note-on)");
+            CHECK (c.deferredReleasesKept == b.deferredReleasesKept + 1 && c.deferredReleasesWaiting == 1 && c.deferredReleasesApplied == b.deferredReleasesApplied,
+                   "the release in the run is kept, waiting, not yet applied");
+            CHECK (c.queueDrops == 0 && r.p.getDroppedRecordedInput() == 0, "and none of it is a queue drop: a full queue and a missed lock are counted apart");
+            r.block();
+            const auto resumed = r.seen;
+            const auto& d = resumed.audio.counters;
+            CHECK (resumed.audio.ran && d.missRun == 0 && d.missRunSamples == 0 && d.longestMissRun == (uint32_t) n && resumed.audio.sequencerAge() == 0
+                   && resumed.audio.sequencer.missedBefore == (uint32_t) n && resumed.audio.sequencer.missedSamplesBefore == missedSamples,
+                   "the callback that runs next says so: the run is over, the longest run is remembered, and it names the gap before it (" + juce::String (n) + " callbacks, its samples)");
+            CHECK (d.deferredReleasesApplied == b.deferredReleasesApplied + 1 && d.deferredReleasesWaiting == 0 && r.p.getBassNote() < 0,
+                   "and it applied the waiting release, once: counted, and heard (the note stopped)");
+            CHECK (near (resumed.audio.sequencer.blockStartBeat, before.audio.sequencer.blockStartBeat + kBeatsPerBlock, 1.0e-9),
+                   "today: its starting beat is one callback after the last that ran: SliceLab's own clock did not count the run (the published beat shows it)");
+            r.run (20);
+            CHECK (r.seen.audio.counters.deferredReleasesApplied == d.deferredReleasesApplied && r.seen.audio.counters.lostNoteOns == d.lostNoteOns
+                   && r.seen.audio.counters.longestMissRun == (uint32_t) n, "20 callbacks later nothing more was applied or lost");
+        }
+        // Missed callbacks of mixed lengths (the lock held from the message thread around each).
+        {
+            Rig r;
+            r.showPage (SliceLabProcessor::kDrumPage);
+            r.sq.setInternalPlay (true);
+            r.run (5);
+            const int sizes[] = { 128, 512, 64, 256, 1, 480 };
+            uint64_t total = 0;
+            int didMiss = 0;
+            r.p.editSequencer ([&] (seq::Sequencer&)
+            {
+                for (const int size : sizes) { if (! r.block ({}, size)) ++didMiss; total += (uint64_t) size; }
+            }, false);
+            const auto& c = r.seen.audio.counters;
+            CHECK (didMiss == 6 && c.missedSamples == total && c.missRunSamples == total && c.missRun == 6 && r.seen.audio.blockSamples == 480,
+                   "missed callbacks of 128, 512, 64, 256, 1 and 480 samples: the missed samples are their own lengths added up (" + juce::String ((juce::int64) total)
+                   + "), not a count of callbacks times a block (the review's R6 needs exactly this)");
+            r.block ({}, 256);
+            r.missedBlocks (2);
+            r.block();
+            CHECK (r.seen.audio.counters.longestMissRun == 6 && r.seen.audio.counters.dataLockMisses == 8 && r.seen.audio.sequencer.missedBefore == 2
+                   && r.seen.audio.sequencer.missedSamplesBefore == 2 * (uint64_t) kBlock && r.seen.audio.counters.missedSamples == total + 2 * (uint64_t) kBlock,
+                   "a shorter run later: the longest run stays 6, the total goes on, and the callback after it names its own gap (2)");
+        }
+        // The lifetime of the counts: a new project, prepareToPlay, Undo and a save change none of them,
+        // and none of them is in a saved project.
+        {
+            Rig r;
+            beginBassTake (r);
+            r.on (16, 40);
+            r.tick();
+            r.missedBlocks (3, [] (int i) { return i == 0 ? midiOf ({ bassOn (45) }) : juce::MidiBuffer(); });
+            r.block();
+            const auto before = r.seen.audio.counters;
+            const auto saved = r.save();
+            const auto savedOff = r.saveOffThread();
+            r.p.undo();
+            r.p.prepareToPlay (kRate, kBlock);
+            r.p.setStemTap (true, kBlock);
+            Rig other;
+            const auto empty = other.save();
+            r.p.setStateInformation (empty.getData(), (int) empty.getSize());
+            r.block();
+            const auto& c = r.seen.audio.counters;
+            CHECK (before.dataLockMisses == 3 && before.lostNoteOns == 1 && c.dataLockMisses == 3 && c.lostNoteOns == 1 && c.longestMissRun == 3
+                   && c.callbacks == before.callbacks + 1 && c.missedSamples == before.missedSamples,
+                   "the counts last as long as the processor: saves (on and off the message thread), Undo, prepareToPlay and a new project reset none of them");
+            CHECK (r.seen.audio.sequencer.projectGeneration != 0 && r.seen.audio.sequencer.takeState == (int) seq::TakeState::idle,
+                   "the new project is seen as one (its generation moved on), with no take");
+            Rig reopened;
+            reopened.p.setStateInformation (saved.getData(), (int) saved.getSize());
+            const auto fresh = reopened.p.transportSnapshot();
+            CHECK (! fresh.published && fresh.audio.counters.dataLockMisses == 0 && fresh.audio.counters.lostNoteOns == 0,
+                   "a project saved after misses and opened in another processor brings no counts with it: the snapshot is not part of a project");
+            juce::ignoreUnused (savedOff);
+        }
+        // R2 (the 2.1 review): releases applied are counted, so a stale one is seen even when a
+        // note-on straight after it hides it from the ear. First inside one project (it must be
+        // applied), then across a project change (it must not be).
+        {
+            Rig r;
+            beginBassTake (r);
+            r.on (16, 40);
+            r.run (10);
+            r.missedBlocks (2, [] (int i) { return i == 0 ? midiOf ({ bassOff (40) }) : juce::MidiBuffer(); });
+            const auto kept = r.seen.audio.counters;
+            r.on (16, 40);   // the same key again, in the first callback that runs
+            const auto& c = r.seen.audio.counters;
+            CHECK (kept.deferredReleasesKept == 1 && kept.deferredReleasesWaiting == 1 && c.deferredReleasesApplied == 1 && c.deferredReleasesDiscarded == 0
+                   && c.deferredReleasesWaiting == 0 && r.p.getBassNote() == 40,
+                   "R2, inside one project: a release kept from a missed callback is applied by the first callback that runs (1 applied, 0 discarded), though the same key played in that callback hides it from the ear");
+        }
+        for (const bool panic : { false, true })
+        {
+            Rig other;
+            const auto empty = other.save();
+            Rig r;
+            beginBassTake (r);
+            r.on (16, 40);
+            r.tick();
+            r.run (10);
+            r.missedBlocks (2, [panic] (int i) { return i != 0 ? juce::MidiBuffer() : midiOf ({ panic ? juce::MidiMessage::allNotesOff (16) : bassOff (40) }); });
+            const auto kept = r.seen.audio.counters;
+            r.p.setStateInformation (empty.getData(), (int) empty.getSize());
+            r.showPage (SliceLabProcessor::kBassPage);
+            r.missedBlocks (2);
+            r.on (16, 40);   // the same key, played in the new project, in the first callback that runs
+            const auto& c = r.seen.audio.counters;
+            const juce::String what (panic ? "All Notes Off" : "release");
+            if (panic)
+                CHECK (kept.deferredPanicsKept == 1 && c.deferredPanicsApplied == 0 && c.deferredPanicsDiscarded == 1 && r.p.getBassNote() == 40,
+                       "R2, a project loaded while an All Notes Off waits: it is never applied to the new project (0 applied, 1 discarded), and the note played there sounds");
+            else
+                CHECK (kept.deferredReleasesKept == 1 && kept.deferredReleasesWaiting == 1 && c.deferredReleasesApplied == 0 && c.deferredReleasesDiscarded == 1
+                       && c.deferredReleasesWaiting == 0 && r.p.getBassNote() == 40,
+                       "R2, a project loaded while a release waits: no stale release is applied to the new project (0 applied, 1 discarded), and the note played there sounds. "
+                       "(Without the reset on a project change this is 1 applied: the check the first version could not make.)");
+            r.run (20);
+            CHECK (r.seen.audio.counters.deferredReleasesApplied == 0 && r.seen.audio.counters.deferredPanicsApplied == 0 && r.p.getBassNote() == 40,
+                   "R2 (" + what + "): and 20 callbacks later still none has been applied; the note sounds until its own release");
+        }
+        // The sampler: the audio input is captured in missed callbacks too; resampling is not.
+        {
+            Rig r;
+            r.useSidechain();
+            r.input = [] (int64_t sample) { return (float) ((sample % 30000) + 1) / 40000.0f; };
+            r.p.sampler.source = SliceLabProcessor::RecSource::sidechain;
+            r.p.sampler.maxSeconds = 5;
+            r.run (4);
+            r.p.startRecording();
+            r.run (10);
+            const int before = r.seen.audio.captureLength;
+            bool advanced = true;
+            int last = before;
+            r.missedBlocks (3, [&] (int i)
+            {
+                if (i > 0) { advanced = advanced && ! r.seen.audio.ran && r.seen.audio.captureTried && r.seen.audio.captureLength == last + kBlock; last = r.seen.audio.captureLength; }
+                return juce::MidiBuffer();
+            });
+            const auto& a = r.seen.audio;
+            CHECK (before == 10 * kBlock && advanced && ! a.ran && a.captureLength == 13 * kBlock && a.captureState == (int) SliceLabProcessor::RecState::recording
+                   && a.sequencerAge() == 3 && a.counters.captureLockMisses == 0,
+                   "sampling the audio input through 3 missed callbacks: each missed callback publishes the capture as it is now (its length goes up every time) beside a sequencer part 1, 2, 3 callbacks old");
+            r.p.stopRecording();
+            r.missedBlocks (1);
+            CHECK (r.seen.audio.captureState == (int) SliceLabProcessor::RecState::done && ! r.seen.audio.ran,
+                   "and its end: Stop for the sampler is obeyed, and published, by a callback that missed the data lock");
+        }
+        {
+            Rig r;
+            r.showPage (SliceLabProcessor::kBassPage);
+            r.p.sampler.source = SliceLabProcessor::RecSource::resample;
+            r.p.sampler.maxSeconds = 5;
+            r.on (16, 40);
+            r.run (20);
+            r.p.startRecording();
+            r.run (10);
+            const int before = r.seen.audio.captureLength;
+            r.missedBlocks (3);
+            const auto during = r.seen.audio;
+            r.run (10);
+            CHECK (before == 10 * kBlock && during.captureLength == before && ! during.captureTried && r.seen.audio.captureLength == 20 * kBlock
+                   && r.seen.audio.captureTried && r.seen.audio.counters.missedSamples == 3 * (uint64_t) kBlock,
+                   "today: resampling through 3 missed callbacks: they offer the sampler nothing (the capture's length stands still), and the 1,536 samples missing are the missed samples counted");
+        }
+        // A pattern take and sampling side by side, both in one snapshot.
+        {
+            Rig r;
+            r.useSidechain();
+            r.input = [] (int64_t) { return 0.25f; };
+            r.p.sampler.source = SliceLabProcessor::RecSource::sidechain;
+            r.p.sampler.maxSeconds = 5;
+            beginBassTake (r);
+            const auto takeOnly = r.seen.audio;
+            r.p.startRecording();
+            r.run (5);
+            const auto both = r.seen.audio;
+            r.p.stopRecording();
+            r.run (2);
+            const auto takeAfter = r.seen.audio;
+            r.p.setToolbarPlayback (0, false);
+            r.run (2);
+            const auto& stopped = r.seen.audio;
+            CHECK (takeOnly.sequencer.takeState == (int) seq::TakeState::recording && takeOnly.captureState == 0
+                   && both.sequencer.takeState == (int) seq::TakeState::recording && both.captureState == (int) SliceLabProcessor::RecState::recording
+                   && takeAfter.sequencer.takeState == (int) seq::TakeState::recording && takeAfter.captureState == (int) SliceLabProcessor::RecState::done
+                   && both.sequencer.takePattern == takeOnly.sequencer.takePattern && takeAfter.sequencer.takePattern == takeOnly.sequencer.takePattern,
+                   "2C: sampling starts and ends during a Bass take without touching it: one snapshot shows both, and the take's destination is the same before, during and after");
+            CHECK (stopped.sequencer.takeState == (int) seq::TakeState::idle && ! stopped.sequencer.running && stopped.captureState == (int) SliceLabProcessor::RecState::done,
+                   "2C: and Stop for the pattern take leaves the sampled take waiting as it was: the two are independent");
+        }
+        // What it costs (a measurement, not a check): the state's size, and one publication and read
+        // with nobody else on the mailbox, on this machine.
+        {
+            slicelab::LatestValue<AudioState> box;
+            AudioState state, out;
+            const int rounds = 2000000;
+            const auto start = std::chrono::steady_clock::now();
+            uint64_t sum = 0;
+            for (int i = 0; i < rounds; ++i)
+            {
+                state.counters.callbacks = (uint64_t) i + 1;
+                box.publish (state);
+                box.read (out);
+                sum += out.counters.callbacks;
+            }
+            const double ns = std::chrono::duration<double, std::nano> (std::chrono::steady_clock::now() - start).count() / rounds;
+            CHECK (sum == (uint64_t) rounds * ((uint64_t) rounds + 1) / 2 && sizeof (AudioState) <= 256,
+                   "the state is " + juce::String ((int) sizeof (AudioState)) + " bytes (the limit written in the header is 256), a plain memory copy");
+            note ("AudioState: " + juce::String ((int) sizeof (AudioState)) + " bytes; one publication and one read, uncontended, same thread: about "
+                  + juce::String (ns, 1) + " ns a pair on this machine (no bound for two cores contending, and none for the Pi)");
+        }
+    }
+
+    /** The checks every callback of every Rig made (Rig::checkSnapshot), added up. Last in the area. */
+    void snapshotsThroughout()
+    {
+        std::cout << "\nTransport: the snapshot after every callback of the tests above (2.2b)\n";
+        const auto& w = snapshotWatch;
+        CHECK (w.faults.empty() && w.looked > 20000 && w.missedSeen > 1000 && w.takeCallbacks > 1000,
+               "every callback made by these tests on their own thread (" + juce::String (w.looked) + ": " + juce::String (w.ranSeen) + " ran, "
+               + juce::String (w.missedSeen) + " missed the data lock) published a coherent state: numbered in order, 'ran' agreeing with the host's own count, "
+               "counts adding up, a missed callback leaving the sequencer part untouched, a callback that ran matching the sequencer"
+               + (w.faults.empty() ? juce::String() : " (FAULTS: " + w.listed() + ")"));
+        CHECK (w.faults.count ("2C: counting in or recording with the transport stopped") == 0
+               && w.faults.count ("2C: a take's destination changed during the take") == 0 && w.takeCallbacks > 0,
+               "2C, as far as it holds today, over " + juce::String (w.takeCallbacks) + " callbacks inside a take: none counted in or recorded with the transport stopped, and no take's destination moved");
+    }
+
+    //==============================================================================
     // Sampling and the two try-locks. The audio input is captured before the data lock is tried,
     // so only its own lock (the capture lock) can leave a gap in it; resampling SliceLab's own
     // output happens after the data lock, so a missed callback is missing from the take.
@@ -1228,6 +1687,9 @@ namespace
             }
             CHECK (inOrder, "today: a callback that misses the capture lock is cut out of the take whole (a splice), and nothing else is disturbed");
             CHECK (r.missed == 0, "and the data lock was never missed by it: the two locks are apart");
+            CHECK (r.seen.audio.counters.captureLockMissesActive == (uint64_t) captureMisses && r.seen.audio.counters.captureLockMisses == (uint64_t) captureMisses
+                   && r.seen.audio.counters.dataLockMisses == 0,
+                   "the processor's own count of capture-lock misses (2.2b) is exactly the number of callbacks the take left out (" + juce::String (captureMisses) + "), with no data-lock miss");
             note ("capture lock, the message thread asking " + juce::String (asks.load()) + " times during " + juce::String (total)
                   + " callbacks (run flat out, a worst case): " + juce::String (captureMisses) + " missed, the longest run " + juce::String (longest));
         }
@@ -1811,6 +2273,10 @@ namespace
         int savesOn = 0, savesOff = 0;
         bool stillRecording = false;
         std::array<int, 4> playedPerPad {}, recordedPerPad {};   // pads told apart, so a duplicate can't hide an omission
+        // 2.2b: the snapshot, read on this (the message) thread while the audio thread publishes
+        int looks = 0, newLooks = 0, incoherent = 0, backwards = 0;
+        uint64_t mostSkipped = 0;                          // callbacks between two looks, at most
+        slicelab::AudioCounters counted;                   // the processor's own counts over the run (end minus start)
     };
     Soak soak (double seconds, bool saves, bool vary)
     {
@@ -1832,6 +2298,29 @@ namespace
         r.block();
         const int root = r.p.getRootNote();
         const int callbacksBefore = r.callbacks, missedBefore = r.missed;
+        const auto countedBefore = r.seen.audio.counters;
+        uint64_t lastLooked = r.seen.audio.callback();
+        // One look from the message thread while the audio thread runs: whole (its counts agree with
+        // each other, whichever callback it is), and never older than the look before.
+        auto look = [&]
+        {
+            const auto s = r.p.transportSnapshot();
+            const auto& a = s.audio;
+            const auto& c = a.counters;
+            ++k.looks;
+            k.newLooks += s.fresh ? 1 : 0;
+            if (a.callback() < lastLooked || s.fresh != (a.callback() != lastLooked)) ++k.backwards;
+            k.mostSkipped = juce::jmax (k.mostSkipped, a.callback() - lastLooked);
+            lastLooked = a.callback();
+            const bool whole = s.published && c.callbacks == c.ran + c.dataLockMisses && a.sequencerAge() == c.missRun && a.ran == (c.missRun == 0)
+                               && (a.ran ? c.missRunSamples == 0 : c.missRunSamples >= c.missRun) && c.longestMissRun >= c.missRun
+                               && c.missedSamples >= c.dataLockMisses && c.missedSamples <= c.dataLockMisses * (uint64_t) kBlock
+                               && c.deferredReleasesKept == c.deferredReleasesApplied + c.deferredReleasesDiscarded + c.deferredReleasesWaiting
+                               && c.captureLockMissesActive <= c.captureLockMisses && a.blockSamples >= 1 && a.blockSamples <= kBlock
+                               && a.sequencer.takeState == (int) seq::TakeState::recording && a.sequencer.running
+                               && a.captureLength >= 0 && (! a.captureLockMissed || a.captureTried);
+            if (! whole) ++k.incoherent;
+        };
 
         std::atomic<bool> go { true };
         std::thread audio ([&]
@@ -1917,12 +2406,23 @@ namespace
             if (now >= nextTick) { r.tick(); nextTick = now + std::chrono::milliseconds (20); }
             if (now >= nextEditor) { r.editorTick(); nextEditor = now + std::chrono::milliseconds (33); }
             if (saves && now >= nextSave) { r.save(); ++k.savesOn; nextSave = now + std::chrono::seconds (1); }
+            look();
             std::this_thread::sleep_for (std::chrono::milliseconds (1));
         }
         go = false;
         audio.join();
         saver.join();
         r.tick();
+        look();
+        {
+            const auto end = r.p.transportSnapshot().audio.counters;
+            k.counted = end;
+            k.counted.callbacks -= countedBefore.callbacks;
+            k.counted.dataLockMisses -= countedBefore.dataLockMisses;
+            k.counted.lostNoteOns -= countedBefore.lostNoteOns;
+            k.counted.captureLockMissesActive -= countedBefore.captureLockMissesActive;
+            k.counted.queueDrops -= countedBefore.queueDrops;
+        }
         k.savesOff = savesOff.load();
         k.callbacks = r.callbacks - callbacksBefore;
         k.missed = r.missed - missedBefore;
@@ -1953,6 +2453,16 @@ namespace
                    name + ": and pad by pad: each pad's hits in the pattern are exactly its hits played, so a duplicate of one pad can't hide a lost hit of another");
             CHECK (k.lost == 0 || k.missed > 0,
                    name + ": (harness consistency, true by construction: a hit counts as lost only when its callback missed the lock)");
+            // 2.2b: the processor's own counts against the harness's, and the snapshot read from this thread meanwhile
+            CHECK (k.counted.callbacks == (uint64_t) k.callbacks && k.counted.dataLockMisses == (uint64_t) k.missed && k.counted.lostNoteOns == (uint64_t) k.lost
+                   && k.counted.longestMissRun >= (uint32_t) k.longest && (int64_t) k.counted.queueDrops == k.dropped,
+                   name + ": the processor's own counts (2.2b) are the harness's: callbacks, data-lock misses, note-ons lost in them, and queue drops, each by its own count");
+            CHECK (k.counted.captureLockMissesActive == (uint64_t) k.captureMissed,
+                   name + ": and its count of capture-lock misses is the number of callbacks the sampled take left out");
+            CHECK (k.looks > 100 && k.newLooks > 10 && k.incoherent == 0 && k.backwards == 0,
+                   name + ": the snapshot read from the message thread while the audio thread publishes: " + juce::String (k.looks) + " looks, " + juce::String (k.newLooks)
+                   + " of them new, every one whole (its counts agree with each other) and none older than the one before");
+            note (name + ": between two looks the audio thread published at most " + juce::String ((juce::int64) k.mostSkipped) + " callbacks: a look can skip states (it shows the latest, not each)");
             note (name + ", " + juce::String (seconds, 1) + " s: " + juce::String (k.callbacks) + " callbacks, " + juce::String (k.missed)
                   + " missed the data lock (longest run " + juce::String (k.longest) + "); pad hits: " + juce::String (k.played + k.lost) + " played, "
                   + juce::String (k.lost) + " lost in missed callbacks (" + juce::String (k.flamsLost) + " of them among the " + juce::String (k.flams)
@@ -1979,16 +2489,22 @@ namespace
     //    callback that read the replacing publication has published, because only a callback that
     //    started earlier (at most one, in flight) could still accept it.
     //  - R5: the bound on the ended history is stated and measured (see proposedRules).
-    //  - R8: ids are 64-bit, never 0, never reused while the table or the published state still
-    //    holds them; the table is bounded; outcomes leave it when final.
+    //  - R8: ids are 64-bit and never 0; the table is bounded; outcomes leave it when final.
+    //    (Revised after the 2.2a review, finding C: "never reused while held" could not be kept,
+    //    because a callback in flight can hold an id nothing on the message thread still knows
+    //    of. Ids are now never reused in a processor's lifetime, and running out is defined.)
     //  - R8: a reference history, written by the callbacks as they act, checks every part's phase
     //    at every look, not only acceptance against supersession.
     //  - R6: a missed callback adds its own samples to the gap (not the current block's length per
     //    missed callback); no tempo, or a loop that changed, gives "unclassified" or "seek" instead
     //    of a guess.
+    //    (Revised after the 2.2a review, finding B: "no wrap" was accepted before any count of
+    //    wraps was tried, and counts were searched only up to 64. Every count from zero up that
+    //    fits is now found at once, as a range of whole numbers; exactly one is a result, more
+    //    than one is unclassified.)
     namespace model
     {
-        using Id = uint64_t;   // 0 = none. Never reused while held anywhere (see Transport::next).
+        using Id = uint64_t;   // 0 = none. Never reused in a transport's lifetime (see Transport::next).
         enum class Phase { requested, accepted, effective, finished, cancelled, superseded, unknown };
         enum class Take { idle, waiting, recording };
         enum PartName { runPart, recordPart, clickPart, samplingPart, numParts };
@@ -2106,6 +2622,7 @@ namespace
             Desired desired;
             Id last = 0;
             Id forcedNext = 0;   // tests only: the next id, unchecked (to show why an id must never be reused)
+            uint64_t refused = 0;   // commands refused because the ids have run out (see next)
             struct Op
             {
                 Id id = 0;
@@ -2116,7 +2633,7 @@ namespace
                 std::array<bool, numParts> lost {};             // it left the published history unseen (the bound broken)
             };
             static constexpr size_t kMaxOps = 64;
-            std::vector<Op> ops;                                // bounded by kMaxOps: see retire()
+            std::vector<Op> ops;                                // bounded by kMaxOps (one more while a command is put in, before the next look trims it: see retire()). Production reserves that one, or trims before it puts in: no allocation.
             std::vector<std::tuple<Id, int, Phase>> told;       // final outcomes handed back as operations leave the table (the caller's)
             Audio seenState;                                    // the published state at the last look
             uint64_t overflow = 0, evicted = 0;
@@ -2125,25 +2642,23 @@ namespace
             explicit Transport (Id firstId = 0) : last (firstId) {}
             const Op* find (Id id) const { for (const auto& o : ops) if (o.id == id) return &o; return nullptr; }
             Op* find (Id id) { for (auto& o : ops) if (o.id == id) return &o; return nullptr; }
-            /** Held anywhere: in the table, in the request, or in what the audio thread last published. */
-            bool held (Id id) const
-            {
-                if (find (id) != nullptr) return true;
-                for (int k = 0; k < numParts; ++k)
-                {
-                    const auto& p = seenState.part[(size_t) k];
-                    if (desired.id[(size_t) k] == id || p.read == id || p.accepted == id || p.effective == id) return true;
-                    for (const auto& e : p.ended) if (e.id == id) return true;
-                }
-                return false;
-            }
-            /** The next id: never 0 and never one held anywhere, so a wrap of the 64-bit counter (2^64
-                commands: not reachable) still could not confuse two operations. Fewer than 100 tries: the table (65), the request (4) and the published state (28). */
+            /** The next id. Ids only go up, so none is ever given twice in this transport's lifetime
+                (the processor's): 2^64 of them, more than can be used. (The first rule, "never one still
+                held", was not enough: finding C of the 2.2a review. An operation can be dropped from the
+                table as unknown while a callback in flight still holds its id; nothing on the message
+                thread holds it then, so it could be given again, and that callback's late answer would be
+                read as the new operation's.)
+                Running out is defined, though it cannot happen: the last id is kept for one final Stop.
+                With only it left, every other command is refused (0, counted in `refused`) and changes
+                nothing; Stop still stops everything, once; after that nothing can start again until the
+                processor is made anew. */
+            static constexpr Id kLastId = ~(Id) 0;
+            bool canStart() { if (forcedNext != 0 || last < kLastId - 1) return true; ++refused; return false; }
+            bool canStop()  { if (forcedNext != 0 || last < kLastId) return true; ++refused; return false; }
             Id next()
             {
                 if (forcedNext != 0) return std::exchange (forcedNext, (Id) 0);
-                do ++last; while (last == 0 || held (last));
-                return last;
+                return ++last;   // (canStart or canStop was asked first: never past kLastId, never 0)
             }
 
             /** Reads the published audio state and notes it against every operation still in the table.
@@ -2262,11 +2777,12 @@ namespace
                 return id;
             }
             // Each command looks first (lookFirst), or uses a look its caller made just before.
-            Id play (const Audio& a, bool lookFirst = true)  { if (lookFirst) look (a); if (desired.playing) return 0; desired.playing = true; return publish (runPart, { runPart }); }
+            Id play (const Audio& a, bool lookFirst = true)  { if (lookFirst) look (a); if (desired.playing || ! canStart()) return 0; desired.playing = true; return publish (runPart, { runPart }); }
             Id stop (const Audio& a, bool lookFirst = true)
             {
                 // Stop is one operation on every part it ends (D16: playback, a pattern recording, sampling)
                 if (lookFirst) look (a);
+                if (! canStop()) return 0;
                 const bool hadTake = desired.record, hadSampling = desired.sampling;
                 desired.playing = desired.record = desired.sampling = false;
                 if (hadTake && hadSampling) return publish (runPart, { runPart, recordPart, samplingPart });
@@ -2277,6 +2793,7 @@ namespace
             Id rec (const Audio& a, bool lookFirst = true)
             {
                 if (lookFirst) look (a);
+                if (! canStart()) return 0;
                 if (desired.record)
                 {
                     // Rec again: decided from the state it can see. Recording: it finishes the take and playback
@@ -2293,8 +2810,8 @@ namespace
                 desired.playing = true;
                 return publish (recordPart, { runPart, recordPart });
             }
-            Id toggleClick (const Audio& a, bool lookFirst = true) { if (lookFirst) look (a); desired.click = ! desired.click; return publish (clickPart, { clickPart }); }
-            Id sample (const Audio& a, bool on, bool lookFirst = true) { if (lookFirst) look (a); desired.sampling = on; return publish (samplingPart, { samplingPart }); }
+            Id toggleClick (const Audio& a, bool lookFirst = true) { if (lookFirst) look (a); if (! canStart()) return 0; desired.click = ! desired.click; return publish (clickPart, { clickPart }); }
+            Id sample (const Audio& a, bool on, bool lookFirst = true) { if (lookFirst) look (a); if (! canStart()) return 0; desired.sampling = on; return publish (samplingPart, { samplingPart }); }
         };
 
         //==========================================================================
@@ -2324,7 +2841,27 @@ namespace
             Clock takeClock = Clock::none;
             int takesEnded = 0;
         };
-        struct BlockClock { Clock clock = Clock::none; double start = 0.0; Change change = Change::none; int wraps = 0; };
+        struct BlockClock { Clock clock = Clock::none; double start = 0.0; Change change = Change::none; int64_t wraps = 0; };
+
+        /** Every count of loop wraps, from none up, that would put Live at `ppq` now: the counts k with
+            lo - k*length - tol <= ppq <= hi - k*length + tol, where lo..hi is where it would be with no
+            wrap. `length` 0: no loop that can be trusted, so only "none" can fit. A wrap must also have
+            been reachable: the k-th needs the far end of the range to have got to the loop's end k times.
+            Whole numbers found by division, never by trying counts one by one (the 2.2a review's finding B:
+            the first version tried "none" first and stopped at 64). `last` < `first`: nothing fits. */
+        struct WrapCounts { double first = 0.0, last = -1.0; };
+        inline WrapCounts wrapCountsThatFit (double lo, double hi, double ppq, double length, double loopEnd, double tol)
+        {
+            WrapCounts w;
+            if (! (std::isfinite (lo) && std::isfinite (hi) && std::isfinite (ppq))) return w;
+            const bool none = ppq >= lo - tol && ppq <= hi + tol;
+            if (! (length > 0.0)) { if (none) w.last = 0.0; return w; }
+            w.first = std::max (0.0, std::ceil ((lo - ppq - tol) / length));
+            w.last = std::min (std::floor ((hi - ppq + tol) / length), std::floor ((hi - loopEnd + tol) / length) + 1.0);
+            if (none) w.last = std::max (w.last, 0.0);
+            return w;
+        }
+        constexpr double kShortestLoop = 1.0e-3;   // beats: a shorter loop (or one that is not a number) is not trusted
 
         /** A callback that missed the data lock adds its own length (counted on the miss path, no lock needed).
             Internal does not move for it; Host is compared with it at the next callback that runs. */
@@ -2351,22 +2888,18 @@ namespace
                     const double hi = s.lastEnd + seconds * std::max (s.lastBpm, h.bpm) / 60.0;
                     constexpr double tol = 1.0e-6;
                     const double length = h.loopEnd - h.loopStart;
-                    const bool sameLoop = h.looping && s.lastLooping && length > 0.0 && same (h.loopStart, s.lastLoopStart) && same (h.loopEnd, s.lastLoopEnd);
-                    if (h.ppq >= lo - tol && h.ppq <= hi + tol) b.change = s.missedSamples > 0 ? Change::gap : Change::none;
-                    else
-                    {
-                        b.change = Change::seek;   // also when Live's loop changed or went: a wrap can't then be told from a seek
-                        if (sameLoop && h.ppq >= h.loopStart - tol && h.ppq < h.loopEnd + tol)
-                        {
-                            int matches = 0;
-                            for (int k = 1; k <= 64 && hi - (k - 1) * length >= h.loopEnd - tol; ++k)   // k wraps in one gap; bounded
-                                if (h.ppq >= lo - k * length - tol && h.ppq <= hi - k * length + tol) { ++matches; if (matches == 1) b.wraps = k; }
-                            // one count of wraps fits: a wrap. More than one (a tempo change in a long gap over a short
-                            // loop): how far the take got is unknown, so it is not guessed
-                            if (matches == 1) b.change = Change::wrap;
-                            else if (matches > 1) { b.change = Change::unclassified; b.wraps = 0; }
-                        }
-                    }
+                    const bool sameLoop = h.looping && s.lastLooping && std::isfinite (h.loopStart) && std::isfinite (h.loopEnd) && length >= kShortestLoop
+                                          && same (h.loopStart, s.lastLoopStart) && same (h.loopEnd, s.lastLoopEnd);
+                    // Wraps are looked for only with the same, valid loop at both ends and Live inside it now.
+                    const bool inLoop = sameLoop && h.ppq >= h.loopStart - tol && h.ppq < h.loopEnd + tol;
+                    const auto fit = wrapCountsThatFit (lo, hi, h.ppq, inLoop ? length : 0.0, h.loopEnd, tol);
+                    // Exactly one count fits: that is what happened. None: a seek (also when Live's loop changed
+                    // or went: a wrap can't then be told from a seek). More than one (a tempo change in a gap
+                    // over a short loop, "none" included): how far the take got is unknown, and is not guessed.
+                    if (fit.last < fit.first) b.change = Change::seek;
+                    else if (fit.last > fit.first || fit.first > 1.0e15) b.change = Change::unclassified;
+                    else if (fit.first > 0.0) { b.change = Change::wrap; b.wraps = (int64_t) fit.first; }
+                    else b.change = s.missedSamples > 0 ? Change::gap : Change::none;
                 }
             }
             else
@@ -2382,7 +2915,7 @@ namespace
                     s.take = Take::idle;   // ends, kept (or cancelled if it was waiting)
                     ++s.takesEnded;
                 }
-                else if (b.change == Change::wrap) s.takeShift += b.wraps * (h.loopEnd - h.loopStart);
+                else if (b.change == Change::wrap) s.takeShift += (double) b.wraps * (h.loopEnd - h.loopStart);
             }
             if (b.clock == Clock::host && s.clock != Clock::host) s.ownPlay = false;   // Live took over: its Stop will stop SliceLab
             s.clock = b.clock;
@@ -2592,43 +3125,97 @@ namespace
             CHECK (t.phase (next, recordPart) == Phase::accepted && a.take == Take::waiting, "model: Rec after it arms a new take");
         }
 
-        // R8: ids. 64-bit, never 0; an id still held is never handed out again.
+        // R8, and finding C of the 2.2a review: ids. 64-bit, never 0, never given twice in a transport's lifetime.
         {
-            Transport t (~(Id) 0 - 2);   // just below the wrap
-            Audio a;
-            std::vector<Id> ids;
-            for (int i = 0; i < 6; ++i) ids.push_back (t.toggleClick (a));
-            bool none0 = true, distinct = true;
-            for (size_t i = 0; i < ids.size(); ++i) { none0 = none0 && ids[i] != 0; for (size_t j = 0; j < i; ++j) distinct = distinct && ids[i] != ids[j]; }
-            CHECK (none0 && distinct, "model (R8): 64-bit ids wrapping past zero: never 0, and never one still held");
-            // the counterexample: an id reused for a cancellation while the take it cancels still holds it
+            // the counterexample that makes any reuse fatal: an id reused for a cancellation while the take it cancels still holds it
             Transport u;
             Audio b;
             const Id rec = u.rec (b);
             callback (b, u.desired, block);
             u.look (b);
-            u.forcedNext = rec;                              // reuse the accepted Rec's id, as a wrapped counter could
+            u.forcedNext = rec;                              // reuse the accepted Rec's id, as a counter set back could
             u.stop (b);
             for (int i = 0; i < 300; ++i) callback (b, u.desired, block);
             CHECK (b.take != Take::idle,
                    "model (R8), counterexample: a Stop given the id of the Rec it stops is never read as new, so the take carries on (the reason ids are never reused)");
-            Transport v;
+            Transport v ((Id) 1 << 40);
             Audio c;
             const Id rec2 = v.rec (c);
             callback (c, v.desired, block);
             v.look (c);
-            v.last = rec2 - 1;                               // the counter about to produce that id again
             const Id stop2 = v.stop (c);
             callback (c, v.desired, block);
             v.look (c);
-            CHECK (stop2 != rec2 && c.take == Take::idle && v.phase (rec2, recordPart) == Phase::cancelled,
-                   "model (R8): the same counter in the real rule skips an id still held: Stop gets a new id, and the take is cancelled");
+            CHECK (stop2 > rec2 && rec2 > ((Id) 1 << 40) && c.take == Take::idle && v.phase (rec2, recordPart) == Phase::cancelled,
+                   "model (R8): ids only go up (here past 2^40: nothing is cut to 32 bits): Stop gets a new id, and the take is cancelled");
+        }
+        // Finding C: a callback in flight holds an id that the table has dropped. The first Click toggle is read by
+        // a callback that then stalls; 65 more toggles push it out of the table as unknown; nothing on the message
+        // thread holds its id any more. First with the id given again (what "never reused while held" allowed once
+        // the counter came round), then by the rule as it now is.
+        for (const bool reuse : { true, false })
+        {
+            Transport t;
+            Audio published, working;
+            const Id first = t.toggleClick (published);
+            working = published;
+            const Desired readAtStart = t.desired;           // the callback starts, holding `first`, and stalls
+            Id newest = first;
+            for (int i = 0; i < 65; ++i) newest = t.toggleClick (published);
+            bool toldUnknown = false;
+            for (const auto& [id, part, ph] : t.told) toldUnknown = toldUnknown || (id == first && part == clickPart && ph == Phase::unknown);
+            const bool dropped = t.find (first) == nullptr && t.evicted > 0 && toldUnknown;
+            if (reuse) t.forcedNext = first;                 // the old rule, with the counter come round: `first` is held nowhere, so it is free
+            const Id again = t.toggleClick (published);
+            const uint64_t asked = t.desired.seq;            // the publication that carries `again`
+            callback (working, readAtStart, block);          // the stalled callback finishes: it accepted `first`
+            published = working;
+            t.look (published);
+            const bool noCallbackReadIt = published.readSeq < asked;
+            if (reuse)
+                CHECK (dropped && again == first && noCallbackReadIt && t.phase (again, clickPart) == Phase::effective,
+                       "model (finding C), counterexample: an operation dropped from the table as unknown while a callback in flight holds its id; the id given again; "
+                       "that callback's late answer makes the new operation 'effective' though no callback has read it");
+            else
+            {
+                CHECK (dropped && again != first && again > newest && noCallbackReadIt && t.phase (again, clickPart) == Phase::requested,
+                       "model (finding C): by the rule as it is now the id is never given again: the late answer names an id no operation has, and the new one stays requested");
+                callback (published, t.desired, block);
+                t.look (published);
+                CHECK (published.readSeq == asked && t.phase (again, clickPart) == Phase::effective && t.mostOps <= Transport::kMaxOps + 1,
+                       "model (finding C): it takes effect only when a callback has read it; the table never held more than its 64 and the one being put in");
+            }
+        }
+        // Running out of ids (it cannot happen: 2^64 commands), defined all the same.
+        {
+            Transport t (Transport::kLastId - 4);
+            Audio a;
+            const Id play = t.play (a);
+            const Id rec = t.rec (a);
+            const Id click = t.toggleClick (a);
+            callback (a, t.desired, block);
+            const auto before = t.desired;
+            const Id refusedClick = t.toggleClick (a);
+            const Id refusedSampling = t.sample (a, true);
+            const Id refusedRec = t.rec (a);
+            CHECK (play == Transport::kLastId - 3 && rec == play + 1 && click == rec + 1 && refusedClick == 0 && refusedSampling == 0 && refusedRec == 0 && t.refused == 3
+                   && t.desired.seq == before.seq && t.desired.click == before.click && t.desired.record && ! t.desired.sampling && t.desired.id == before.id,
+                   "model (finding C): with one id left, every command but Stop is refused, counted, and changes nothing in the request");
+            const Id stop = t.stop (a);
+            callback (a, t.desired, block);
+            t.look (a);
+            CHECK (stop == Transport::kLastId && ! a.playing && a.take == Take::idle && t.phase (stop, runPart) == Phase::effective,
+                   "model (finding C): the last id is kept for Stop, which still stops everything");
+            const Id playAfter = t.play (a), stopAfter = t.stop (a);
+            callback (a, t.desired, block);
+            CHECK (playAfter == 0 && stopAfter == 0 && t.refused == 5 && ! a.playing && ! t.desired.playing && t.last == Transport::kLastId,
+                   "model (finding C): after it nothing can start, no id is 0 and none comes round again: stopped until the processor is made anew");
         }
 
         // Any order of commands, callbacks (reading the request at their start, publishing at their end,
         // with commands landing in between, also between a command's look and its publication) and looks.
         // A reference history written by the callbacks checks every part of every operation at every
-        // look, not only at the end. Operation ids start just below their 64-bit wrap.
+        // look, not only at the end. Operation ids start above 32 bits.
         struct RandomResult { int phantom = 0, stale = 0, wrong = 0, compared = 0, operations = 0, superseded = 0, partly = 0, finishedByItself = 0;
                               uint64_t overflow = 0, mostPushes = 0, evicted = 0; size_t mostOps = 0; };
         auto randomRuns = [] (bool looks, uint32_t seed)
@@ -2637,7 +3224,7 @@ namespace
             juce::Random random ((juce::int64) seed);
             for (int run = 0; run < 400; ++run)
             {
-                Transport t (~(Id) 0 - 40);
+                Transport t ((Id) 1 << 40);
                 Audio published, working;
                 Desired readAtStart;
                 History workingHistory, publishedHistory;
@@ -2738,7 +3325,7 @@ namespace
             CHECK (r.wrong == 0 && r.compared > 50000 && r.operations > 20000 && r.superseded > 1000 && r.partly > 100,
                    "model (R8): every part of every operation, at every look, matches the reference history written by the callbacks: "
                    + juce::String (r.compared) + " comparisons over " + juce::String (r.operations) + " operations (" + juce::String (r.superseded)
-                   + " superseded, " + juce::String (r.partly) + " partly), ids wrapping past zero");
+                   + " superseded, " + juce::String (r.partly) + " partly), ids above 32 bits");
             CHECK (r.overflow == 0 && r.mostPushes <= 4,
                    "model (R5): the ended history of 4 a part was never outrun: at most " + juce::String ((juce::int64) r.mostPushes)
                    + " operations left a part between two looks (the bound is 4: see the plan)");
@@ -2888,6 +3475,115 @@ namespace
             CHECK (b.change == Change::unclassified && u.take == Take::idle,
                    "model (R6): a long gap with a tempo change over a one-beat loop: several counts of wraps fit, so how far the take got is not guessed: unclassified, the take ends, kept");
         }
+        // Finding B of the 2.2a review: both cases reproduced against the first rule (which called the first a
+        // gap and the second 64 wraps, and let the take carry on). A recording take on Live's clock, a loop
+        // from beat 0 to 1 at both ends, the last callback ending at beat 0 at 60 BPM, Live now at beat 0.25.
+        struct Ambiguous { int64_t missedSamples; double bpmNow; int64_t fewest; const char* what; };
+        for (const auto& x : { Ambiguous { 12000, 300.0, 0, "12,000 samples missed, now 300 BPM: no wrap (60 BPM throughout) and one wrap (300 BPM throughout) both fit" },
+                               Ambiguous { 3084000, 60.0 * 65.25 / 64.25, 64, "3,084,000 samples missed, tempo up by 1 part in 64: 64 wraps and 65 both fit" } })
+        {
+            Clocked u;
+            u.clock = Clock::host;
+            u.lastEnd = 0.0; u.lastBpm = 60.0;
+            u.lastLooping = true; u.lastLoopStart = 0.0; u.lastLoopEnd = 1.0;
+            u.take = Take::recording; u.takeClock = Clock::host;
+            u.missedSamples = x.missedSamples;
+            Host live;
+            live.playing = true; live.looping = true; live.loopStart = 0.0; live.loopEnd = 1.0;
+            live.ppq = 0.25; live.bpm = x.bpmNow;
+            const double seconds = (double) x.missedSamples / kModelRate;
+            const double lo = seconds * 60.0 / 60.0, hi = seconds * x.bpmNow / 60.0;
+            // counted here one by one, apart from the model's own arithmetic: the counts k with lo - k <= 0.25 <= hi - k
+            int fitting = 0; int64_t fewest = -1;
+            for (int64_t k = 0; k <= 200; ++k)
+                if (0.25 >= lo - (double) k - 1.0e-6 && 0.25 <= hi - (double) k + 1.0e-6) { ++fitting; if (fewest < 0) fewest = k; }
+            const auto b = choose (u, live, kSize);
+            CHECK (fitting == 2 && fewest == x.fewest, juce::String ("model (finding B): ") + x.what + " (counted one by one: " + juce::String (fitting) + " counts fit, from " + juce::String (fewest) + ")");
+            CHECK (b.change == Change::unclassified && b.wraps == 0, "model (finding B): so it is unclassified: no count of wraps is reported");
+            CHECK (u.take == Take::idle && u.takesEnded == 1, "model (finding B): the take ends, kept, instead of carrying on at a guessed position");
+            CHECK (near (u.takeShift, 0.0), "model (finding B): and its time was not moved by any guessed number of loops");
+        }
+        {
+            // the same two gaps at one tempo throughout: exactly one count fits, and it is told, however many
+            for (const int64_t wrapsExpected : { (int64_t) 0, (int64_t) 64, (int64_t) 65, (int64_t) 1000000 })
+            {
+                Clocked u;
+                u.clock = Clock::host;
+                u.lastEnd = 0.0; u.lastBpm = 60.0;
+                u.lastLooping = true; u.lastLoopStart = 0.0; u.lastLoopEnd = 1.0;
+                u.take = Take::recording; u.takeClock = Clock::host;
+                u.missedSamples = (int64_t) ((0.25 + (double) wrapsExpected) * kModelRate);   // 60 BPM: a beat a second
+                Host live;
+                live.playing = true; live.looping = true; live.loopStart = 0.0; live.loopEnd = 1.0;
+                live.ppq = 0.25; live.bpm = 60.0;
+                const auto b = choose (u, live, kSize);
+                const bool right = wrapsExpected == 0 ? b.change == Change::gap && b.wraps == 0 : b.change == Change::wrap && b.wraps == wrapsExpected;
+                CHECK (right && u.take == Take::recording && near (u.takeShift, (double) wrapsExpected, 1.0e-6),
+                       "model (finding B): one tempo throughout, " + juce::String (wrapsExpected) + " wrap" + (wrapsExpected == 1 ? "" : "s")
+                       + " of a one-beat loop in the gap: exactly one count fits, it is told without trying counts one by one, and the take carries on with its beats added");
+            }
+        }
+        {
+            // the range of counts against counting them one by one, over random gaps, tempos, loops and positions
+            juce::Random random (20261218);
+            int disagree = 0, none = 0, one = 0, several = 0;
+            for (int i = 0; i < 200000; ++i)
+            {
+                const double length = 0.25 * (1 + random.nextInt (32));
+                const double loopStart = 0.25 * random.nextInt (64), loopEnd = loopStart + length;
+                const double lastEnd = loopStart + random.nextDouble() * length * 1.1;
+                const double lo = lastEnd + random.nextDouble() * (random.nextBool() ? 2.0 : 80.0);
+                const double hi = lo + (random.nextInt (3) == 0 ? 0.0 : random.nextDouble() * (random.nextBool() ? 0.5 : 6.0));
+                double ppq = loopStart + random.nextDouble() * length;
+                if (random.nextInt (3) != 0)
+                {
+                    // most of the time put Live where some count of wraps would put it, so every outcome is common
+                    const double at = lo + random.nextDouble() * (hi - lo);
+                    ppq = at - std::floor ((at - loopStart) / length) * length;
+                    if (random.nextInt (4) == 0) ppq = at;   // or where no wrap would
+                }
+                const bool inLoop = ppq >= loopStart - 1.0e-6 && ppq < loopEnd + 1.0e-6;
+                const auto fit = wrapCountsThatFit (lo, hi, ppq, inLoop ? length : 0.0, loopEnd, 1.0e-6);
+                int counted = 0; int64_t first = -1;
+                for (int64_t k = 0; k <= 400; ++k)
+                {
+                    const bool fits = ppq >= lo - (double) k * length - 1.0e-6 && ppq <= hi - (double) k * length + 1.0e-6;
+                    const bool reachable = k == 0 || (inLoop && hi - (double) (k - 1) * length >= loopEnd - 1.0e-6);
+                    if (fits && reachable) { ++counted; if (first < 0) first = k; }
+                }
+                const int ranged = fit.last < fit.first ? 0 : (int) (fit.last - fit.first) + 1;
+                // (a position within a millionth of a beat of a limit can fall either side in the two ways of working it out)
+                bool onAnEdge = false;
+                for (int64_t k = 0; k <= 400 && ! onAnEdge; ++k)
+                    for (const double limit : { lo - (double) k * length - 1.0e-6, hi - (double) k * length + 1.0e-6, loopEnd - 1.0e-6 + (double) (k - 1) * length - hi + ppq })
+                        onAnEdge = std::abs (ppq - limit) < 1.0e-9;
+                if (onAnEdge) continue;
+                if (ranged != counted || (counted > 0 && (int64_t) fit.first != first)) ++disagree;
+                ++(counted == 0 ? none : counted == 1 ? one : several);
+            }
+            CHECK (disagree == 0 && none > 1000 && one > 1000 && several > 1000,
+                   "model (finding B): the counts of wraps that fit, found at once as a range, are the counts found by trying each from 0 to 400, in 200,000 random cases ("
+                   + juce::String (none) + " with none: a seek; " + juce::String (one) + " with one; " + juce::String (several) + " with several: unclassified)");
+        }
+        {
+            // a loop that is not a usable loop: no length, a NaN, or shorter than a thousandth of a beat
+            int trusted = 0;
+            for (const double end : { 0.0, std::numeric_limits<double>::quiet_NaN(), 0.0005, std::numeric_limits<double>::infinity() })
+            {
+                Clocked u;
+                u.clock = Clock::host;
+                u.lastEnd = 0.0; u.lastBpm = 60.0;
+                u.lastLooping = true; u.lastLoopStart = 0.0; u.lastLoopEnd = end;
+                u.take = Take::recording; u.takeClock = Clock::host;
+                u.missedSamples = 48000;
+                Host live;
+                live.playing = true; live.looping = true; live.loopStart = 0.0; live.loopEnd = end;
+                live.ppq = 0.0; live.bpm = 60.0;   // where a wrap of a tiny loop could have put it; a beat on from the last end if nothing wrapped
+                const auto b = choose (u, live, kSize);
+                trusted += (b.change == Change::wrap || u.take != Take::idle) ? 1 : 0;
+            }
+            CHECK (trusted == 0, "model (finding B): loop points that are no usable loop (no length, not a number, endless, under a thousandth of a beat) prove no wrap: a jump there is a seek, and the take ends, kept");
+        }
         {
             // no tempo
             Clocked u;
@@ -2925,7 +3621,7 @@ namespace
         // positions and missing tempo. The generator knows which moves were continuous.
         {
             juce::Random random (571);
-            int jumps = 0, clockChanges = 0, twoClocks = 0, falseEnds = 0, takes = 0, continuousEnds = 0, wraps = 0, gaps = 0;
+            int jumps = 0, clockChanges = 0, twoClocks = 0, falseEnds = 0, takes = 0, continuousEnds = 0, wraps = 0, gaps = 0, ambiguous = 0;
             const int sizes[] = { 64, 128, 256, 512, 1024 };
             for (int runIndex = 0; runIndex < 300; ++runIndex)
             {
@@ -2977,6 +3673,18 @@ namespace
                     if (! validTempo (x.bpm) || ! lastTempo) allowedEnd = true;   // no tempo at either end
                     if (wrappedSince && (x.looping != lastLooping || ! same (x.loopEnd, lastLoopEnd))) allowedEnd = true;   // a wrap of a loop that has changed since
                     if (wrappedSince && tempoChangedInGap) allowedEnd = true;   // wraps during a tempo change: their count may not be provable
+                    // (finding B) a range of tempos across a gap inside a loop: "no wrap" and "one wrap" can both fit
+                    // though Live only played on. Counted here one by one, apart from the model's arithmetic.
+                    if (c.clock == Clock::host && x.playing && x.hasPosition && x.looping && lastLooping && same (x.loopEnd, lastLoopEnd)
+                        && validTempo (x.bpm) && validTempo (c.lastBpm) && c.missedSamples > 0)
+                    {
+                        const double seconds = (double) c.missedSamples / kModelRate, length = x.loopEnd - x.loopStart;
+                        const double lo = c.lastEnd + seconds * std::min (c.lastBpm, x.bpm) / 60.0, hi = c.lastEnd + seconds * std::max (c.lastBpm, x.bpm) / 60.0;
+                        int fitting = 0;
+                        for (int k = 0; k <= 2000; ++k)
+                            if (x.ppq >= lo - k * length - 1.0e-6 && x.ppq <= hi - k * length + 1.0e-6 && (k == 0 || hi - (k - 1) * length >= x.loopEnd - 1.0e-6)) ++fitting;
+                        if (fitting > 1) { allowedEnd = true; ++ambiguous; }
+                    }
                     const bool had = c.take != Take::idle;
                     const Clock wasClock = c.clock;
                     const int size = sizes[random.nextInt (5)];
@@ -3015,7 +3723,8 @@ namespace
                    "model (R6): 300 random runs with mixed callback sizes, gaps with tempo changes, multiple wraps, loop changes, seeks, lost positions and tempos: no take's time ever jumps, and none changes clock");
             CHECK (falseEnds == 0 && takes > 500 && gaps > 1000 && wraps > 100,
                    "model (R6): and no take ends while Live only played on (" + juce::String (takes) + " takes, " + juce::String (gaps) + " gaps, "
-                   + juce::String (wraps) + " wraps told; " + juce::String (continuousEnds) + " takes ended, each after a seek, a stop, a lost position or tempo, or a changed loop)");
+                   + juce::String (wraps) + " wraps told; " + juce::String (continuousEnds) + " takes ended, each after a seek, a stop, a lost position or tempo, a changed loop, or one of the "
+                   + juce::String (ambiguous) + " gaps where more than one count of wraps fitted)");
             CHECK (twoClocks == 0, "model: and every callback runs on Live's clock exactly when Live plays with a position");
         }
     }
@@ -3033,6 +3742,8 @@ void testTransport()
     hostStartAndStop();
     localSilenceAndRejoin();
     stopBeforeRecording();
+    audioStateAndCounters();
     proposedRules();
     naturalMisses();
+    snapshotsThroughout();
 }

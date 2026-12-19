@@ -4,7 +4,7 @@
 //   MailboxTsan selftest   runs them on a deliberately broken copy (relaxed exchanges), which
 //                          TSan must report: proof that the tool sees this kind of race here.
 // Apple's TSan does not report races in struct copies (memcpy), so the payload that matters for
-// race detection here is the one-word one; the 200-byte one checks tearing and order.
+// race detection here is the one-word one; the 192-byte one checks tearing and order.
 #include "MailboxStress.h"
 #include <cstdio>
 #include <cstring>
@@ -52,11 +52,11 @@ int main (int argc, char** argv)
 {
     const bool selftest = argc > 1 && std::strcmp (argv[1], "selftest") == 0;
     using namespace mailboxstress;
-    // the 200-byte payload checks tearing and order; the one-word payload is what ThreadSanitizer
+    // the 192-byte payload checks tearing and order; the one-word payload is what ThreadSanitizer
     // can see on this platform (see Word in MailboxStress.h)
     const int failed = selftest ? all<Relaxed<Word>, Word>()
                                 : all<slicelab::LatestValue<Payload>, Payload>() + all<slicelab::LatestValue<Word>, Word>();
-    std::printf ("%s: %d of %d runs failed their checks\n", selftest ? "relaxed copy (self-test, one word)" : "LatestValue (200 bytes and one word)",
+    std::printf ("%s: %d of %d runs failed their checks\n", selftest ? "relaxed copy (self-test, one word)" : "LatestValue (192 bytes and one word)",
                  failed, selftest ? 18 : 36);
     return failed == 0 ? 0 : 1;
 }

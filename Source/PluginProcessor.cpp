@@ -135,6 +135,9 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
 {
     juce::ScopedNoDenormals noDenormals;
     const int numSamples = buffer.getNumSamples();
+    auto& counted = audioPub.counters;   // 2.2b: this callback's account of itself (publishAudioState)
+    ++counted.callbacks;
+    captureTriedNow = captureMissedNow = false;
 
     // Sampler: record the audio coming in (sidechain first, else the main input) before it's cleared
     const int rs = recState.load (std::memory_order_relaxed);
@@ -174,6 +177,9 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     const auto generation = inputGeneration.load();
     if (generation != deferredGeneration)
     {
+        counted.deferredReleasesDiscarded += counted.deferredReleasesWaiting;
+        counted.deferredReleasesWaiting = 0;
+        if (deferredPanic) ++counted.deferredPanicsDiscarded;
         deferredOffs = {};
         hasDeferredOffs = deferredPanic = false;
         deferredGeneration = generation;
@@ -182,19 +188,38 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     if (! lock.isLocked())
     {
         // Keep releases only. Do not allocate, wait or replay late note-ons.
+        // (2.2b: and count what happened. Nothing the data lock protects is read here.)
+        ++counted.dataLockMisses;
+        counted.missedSamples += (uint64_t) numSamples;
+        counted.missRunSamples += (uint64_t) numSamples;
+        if (counted.missRun < std::numeric_limits<uint32_t>::max()) ++counted.missRun;
+        counted.longestMissRun = juce::jmax (counted.longestMissRun, counted.missRun);
         for (const auto event : midi)
         {
             if (event.numBytes != 3) continue;
             const auto m = event.getMessage();
             if (m.isNoteOff() && juce::isPositiveAndBelow (m.getNoteNumber(), 128))
             {
-                deferredOffs[(size_t) (m.getChannel() - 1)][(size_t) m.getNoteNumber()] = true;
+                auto& waiting = deferredOffs[(size_t) (m.getChannel() - 1)][(size_t) m.getNoteNumber()];
+                if (! waiting) { ++counted.deferredReleasesKept; ++counted.deferredReleasesWaiting; }
+                waiting = true;
                 hasDeferredOffs = true;
             }
-            else if (m.isAllNotesOff() || m.isAllSoundOff()) deferredPanic = true;
+            else if (m.isAllNotesOff() || m.isAllSoundOff())
+            {
+                if (! deferredPanic) ++counted.deferredPanicsKept;
+                deferredPanic = true;
+            }
+            else if (m.isNoteOn()) ++counted.lostNoteOns;
         }
+        publishAudioState (false, numSamples, false, 0.0, generation);
         return;
     }
+    ++counted.ran;
+    audioPub.sequencer.missedBefore = counted.missRun;
+    audioPub.sequencer.missedSamplesBefore = counted.missRunSamples;
+    counted.missRun = 0;
+    counted.missRunSamples = 0;
 
     if (releaseToolbarNotes.exchange (false))
     {
@@ -358,10 +383,18 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         for (size_t ch = 0; ch < deferredOffs.size(); ++ch)
             for (size_t key = 0; key < deferredOffs[ch].size(); ++key)
                 if (std::exchange (deferredOffs[ch][key], false))
+                {
                     handleMidi (juce::MidiMessage::noteOff ((int) ch + 1, (int) key));
+                    ++counted.deferredReleasesApplied;
+                }
         hasDeferredOffs = false;
+        counted.deferredReleasesWaiting = 0;
     }
-    if (std::exchange (deferredPanic, false)) handleMidi (juce::MidiMessage::allNotesOff (1));
+    if (std::exchange (deferredPanic, false))
+    {
+        handleMidi (juce::MidiMessage::allNotesOff (1));
+        ++counted.deferredPanicsApplied;
+    }
     eraseChannel = 0;
     eraseNote = -1;
     handleUiEvents();
@@ -497,6 +530,63 @@ void SliceLabProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         voicePlayheads[i].store (voices[i].active ? (int) (voices[i].pos / voices[i].posScale) : -1, std::memory_order_relaxed);
         voiceSources[i].store (voices[i].program >= 0 ? -2 : voices[i].source, std::memory_order_relaxed);
     }
+    publishAudioState (true, numSamples, hostPlaying, playBpm, generation);
+}
+
+// Audio thread, once on each way out of processBlock (2.2b). With `ran` false the data lock is
+// not held: only this thread's own counters and the sampler's atomics are read, and the
+// sequencer part stays as the last callback that ran left it. No lock, no allocation, no wait:
+// a few loads, and one copy and one atomic exchange in the mailbox.
+void SliceLabProcessor::publishAudioState (bool ran, int numSamples, bool hostPlaying, double bpm, unsigned generation) noexcept
+{
+    auto& a = audioPub;
+    a.ran = ran;
+    a.blockSamples = numSamples;
+    if (ran)
+    {
+        a.sequencerAsOf = a.counters.callbacks;
+        auto& s = a.sequencer;
+        s.blockStartBeat = sequencer.beatAt (0);
+        s.bpm = bpm;
+        s.projectGeneration = (uint32_t) generation;
+        s.step = sequencer.getStep();
+        s.takeState = (int32_t) sequencer.getTakeState();
+        s.takePattern = sequencer.takePattern();
+        const auto source = sequencer.getRecordingSource();
+        s.takeSourceKind = source ? (int32_t) source->kind : -1;
+        s.takeSourceUid = source ? source->trackUid : 0;
+        s.running = sequencer.isRunning();
+        s.hostDriven = sequencer.isHostDriven();
+        s.hostPlaying = hostPlaying;
+        s.playsSong = sequencer.playsSong();
+        s.recordFlag = sequencer.recording.load (std::memory_order_relaxed);
+        s.drumOverdub = sequencer.isDrumOverdub();
+    }
+    a.captureState = recState.load (std::memory_order_relaxed);
+    a.captureLength = recLength.load (std::memory_order_relaxed);
+    a.captureTried = captureTriedNow;
+    a.captureLockMissed = captureMissedNow;
+    a.counters.queueDrops = droppedRecordedInput.load (std::memory_order_relaxed);
+    audioStateBox.publish (a);
+}
+
+// Message thread: the mailbox's one reader. True if a newer state arrived.
+bool SliceLabProcessor::refreshAudioSeen() noexcept
+{
+    return audioStateBox.read (audioSeen);
+}
+
+slicelab::TransportSnapshot SliceLabProcessor::transportSnapshot() noexcept
+{
+    slicelab::TransportSnapshot snapshot;
+    refreshAudioSeen();
+    snapshot.audio = audioSeen;
+    // new to the caller: newer than the last snapshot handed out (the timer's own reads don't use it up)
+    snapshot.fresh = audioSeen.callback() != audioSeenAtSnapshot;
+    audioSeenAtSnapshot = audioSeen.callback();
+    snapshot.published = audioSeen.callback() != 0;
+    snapshot.ticksUnchanged = audioTicksUnchanged;
+    return snapshot;
 }
 
 void SliceLabProcessor::handleMidi (const juce::MidiMessage& m)
@@ -2016,8 +2106,17 @@ void SliceLabProcessor::recordBlock (const float* l, const float* r, int n)
     for (int i = 0; i < n; ++i) peak = juce::jmax (peak, std::abs (l[i]), std::abs (r[i]));
     if (peak > inputPeak.load (std::memory_order_relaxed)) inputPeak.store (peak, std::memory_order_relaxed);
 
+    captureTriedNow = true;
     const juce::SpinLock::ScopedTryLockType lock (recBufferLock);
-    if (! lock.isLocked()) return;
+    if (! lock.isLocked())
+    {
+        // 2.2b: counted, and told apart from a miss that cost nothing (the sampler idle or done)
+        captureMissedNow = true;
+        ++audioPub.counters.captureLockMisses;
+        if (const int now = recState.load (std::memory_order_relaxed); now == (int) RecState::armed || now == (int) RecState::recording)
+            ++audioPub.counters.captureLockMissesActive;
+        return;
+    }
     int st = recState.load (std::memory_order_acquire);
     int from = 0;
     if (st == (int) RecState::armed)

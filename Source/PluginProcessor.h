@@ -9,11 +9,14 @@
 #include "BassSynth.h"
 #include "DrumSynth.h"
 #include "Sequencer.h"
+#include "LatestValue.h"
+#include "TransportState.h"
 #include <array>
 #include <mutex>
 #include <atomic>
 #include <deque>
 #include <functional>
+#include <limits>
 #include <memory>
 
 namespace stems { class LiveRecording; struct Result; }
@@ -155,6 +158,13 @@ public:
     /** Recorded events the audio thread had to drop because a queue was full (the message thread
         didn't take them in for a long while). Counts up from 0. */
     uint32_t getDroppedRecordedInput() const noexcept { return droppedRecordedInput.load (std::memory_order_relaxed); }
+    /** What the audio thread last said about itself, for display (Phase 2.2b; see TransportState.h).
+        MESSAGE THREAD ONLY: it is the one reader of the audio thread's mailbox (the processor's
+        timer, on the same thread, reads it too). Before any callback has published it returns the
+        initial state (`published` false, every count 0). While the audio is stalled it returns the
+        last state again, `fresh` false, with `ticksUnchanged` counting the timer's ticks. It can be
+        a callback or more old and can skip states: never decide from it what is in the project. */
+    slicelab::TransportSnapshot transportSnapshot() noexcept;
 
     void chop (const slicelab::ChopSettings& settings);
 
@@ -548,7 +558,7 @@ public:
     /** The pads (bit 0 = pad 1) pressed in Step mode since the last call; the Drums page reads them. */
     uint32_t takeDrumStepPads() noexcept { return drumStepPads.exchange (0); }
     /** The Seq page's Step mode (a host's Seq page, SliceLabHostOptions::seqPageWithPatterns): there,
-        pads 1-16 program the selected lane's steps in the pad bank on show instead of playing. */
+        pads 1-16 program the steps of the selected lane, in the pad bank on show, instead of playing. */
     std::atomic<bool> seqStepMode { false };
     /** The pads (bit 0 = pad 1) pressed in the Seq page's Step mode since the last call. */
     uint32_t takeSeqStepPads() noexcept { return seqStepPads.exchange (0); }
@@ -980,6 +990,19 @@ private:
     bool hasDeferredOffs = false, deferredPanic = false;
     std::atomic<unsigned> inputGeneration { 0 };
     unsigned deferredGeneration = 0;
+
+    // Phase 2.2b: what each callback says about itself (TransportState.h). Observation only.
+    // Audio thread: its one copy of the state, changed in place and published whole at each of
+    // processBlock's two ways out. Nothing else touches audioPub or the two flags.
+    slicelab::AudioState audioPub;
+    bool captureTriedNow = false, captureMissedNow = false;   // this callback's capture (recordBlock)
+    void publishAudioState (bool ran, int numSamples, bool hostPlaying, double bpm, unsigned generation) noexcept;
+    slicelab::LatestValue<slicelab::AudioState> audioStateBox;   // audio thread writes, message thread reads
+    // Message thread: the reader's own copy, and the timer's count of ticks with no new callback.
+    slicelab::AudioState audioSeen;
+    uint64_t audioSeenAtTick = 0, audioSeenAtSnapshot = 0;
+    uint32_t audioTicksUnchanged = 0;
+    bool refreshAudioSeen() noexcept;
     int midiOffset = 0;                                    // sample of the MIDI event being handled
     std::atomic<float>* clickLevelParam = nullptr;         // the click's level in dB (0 dB: as it always was)
     int clickLeft = 0;                                     // Rec's metronome click (audio thread)

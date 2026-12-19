@@ -18,8 +18,10 @@
 
 namespace mailboxstress
 {
-    /** A payload about the size of the Request or AudioState 2.2b and 2.3a will carry: 200 bytes,
-        four cache lines. */
+    /** A payload about the size of the Request and AudioState: 192 bytes, three cache lines (the
+        first version of this comment said 200 and four; the size is now checked below).
+        AudioState itself is 216 bytes, four cache lines (TransportState.h): the transport tests'
+        paced runs read that one from a second thread. */
     struct Payload
     {
         uint64_t seq = 0;
@@ -52,6 +54,7 @@ namespace mailboxstress
             return true;
         }
     };
+    static_assert (sizeof (Payload) == 192, "the size the reports quote");
     inline Payload make (uint64_t seq) { return Payload::make (seq); }
     inline bool whole (const Payload& p) { return Payload::whole (p); }
 

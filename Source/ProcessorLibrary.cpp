@@ -583,6 +583,10 @@ SliceLabProcessor::ProgramInfo SliceLabProcessor::getProgramInfo (int index) con
 
 void SliceLabProcessor::timerCallback()
 {
+    // 2.2b: how long since a callback last published, in ticks (a display hint: see TransportSnapshot)
+    refreshAudioSeen();
+    if (audioSeen.callback() != audioSeenAtTick) { audioSeenAtTick = audioSeen.callback(); audioTicksUnchanged = 0; }
+    else if (audioTicksUnchanged < std::numeric_limits<uint32_t>::max()) ++audioTicksUnchanged;
     std::unique_lock<std::recursive_mutex> stateLock (recordingQueues, std::try_to_lock);
     if (! stateLock.owns_lock()) return;
     addLearnedRootToHistory();

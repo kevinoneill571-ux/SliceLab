@@ -40,6 +40,12 @@
 - `TestsMailbox` checks `Source/LatestValue.h`, the one-writer, one-reader mailbox (Phase 2.2a):
   `SliceLabTests mailbox`; `SLICELAB_MAILBOX_SOAK=<seconds>` lengthens its two-thread runs.
   `Tools/mailbox-tsan.sh` runs the same checks under ThreadSanitizer (no JUCE, a few seconds).
+- `Source/TransportState.h` (Phase 2.2b) is what each audio callback publishes about itself
+  (`AudioState`: counters, the sequencer as the last callback that ran left it, the sampler's
+  capture) and the `TransportSnapshot` the message thread hands out (`transportSnapshot()`, message
+  thread only). It is for display: never read it to decide what is in the project, and add no lock,
+  allocation or wait where it is published (`publishAudioState`, at both ways out of `processBlock`).
+  The transport tests look at it after every callback they make (`Rig::checkSnapshot`).
 - `SLICELAB_SNAPSHOT=/path/prefix Tools/run-tests.sh` also writes the editor snapshots (PNG) and test
   sounds (WAV) some tests make, for a visual or listening check.
 

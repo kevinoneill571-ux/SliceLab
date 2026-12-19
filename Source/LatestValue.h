@@ -1,8 +1,9 @@
 // LatestValue<T>: a mailbox that hands the latest value of a small plain struct from one thread
 // to one other thread, without either of them waiting (Phase 2, step 2.2a).
 //
-// It is standalone on purpose: no JUCE, no other SliceLab header. Nothing uses it yet; 2.2b and
-// 2.3a will use one each way between the message thread and the audio thread.
+// It is standalone on purpose: no JUCE, no other SliceLab header. Since 2.2b the processor has
+// one, from the audio thread to the message thread (AudioState: Source/TransportState.h); 2.3a
+// adds one the other way.
 //
 // ---------------------------------------------------------------------------------------------
 // What it promises
@@ -58,8 +59,16 @@
 //
 // Bounded work, real-time use
 //  - The atomic is a 32-bit unsigned integer, which must be lock-free (static_assert below; true
-//    on arm64 and x86-64, the Mac and the Pi). T must be trivially copyable, so a copy is a plain
-//    memory copy: no constructor, no allocation, no string.
+//    on arm64 and x86-64, built on the Mac; the Pi is expected to pass and has not been built).
+//    Lock-free means no lock is taken; it is not a bound on how long an exchange takes.
+//    T must be trivially copyable, so a copy is a plain memory copy: no copy constructor, no
+//    allocation, no string. A trivially copyable type can still have a default constructor that
+//    does work, so that is asked for separately: it must not be able to throw (static_assert),
+//    and the mailbox itself only runs it when the mailbox is made. On a real-time thread use
+//    read (out) into storage that already exists; the read() that returns a value makes a T
+//    first (its default constructor runs), which is for tests and the message thread.
+//  - The copy's cost grows with T. The mailbox sets no size limit: a payload states its own
+//    (AudioState: 256 bytes, static_assert in TransportState.h).
 //  - Neither side ever waits for the other. A stalled reader leaves the writer overwriting the
 //    slot; a stalled writer leaves the reader returning its last value.
 //
@@ -79,7 +88,8 @@ template <typename T>
 class LatestValue
 {
     static_assert (std::is_trivially_copyable_v<T>, "LatestValue holds plain values: a copy must be a memory copy");
-    static_assert (std::is_default_constructible_v<T>, "LatestValue needs an initial value");
+    static_assert (std::is_nothrow_default_constructible_v<T>, "LatestValue needs an initial value, made without throwing");
+    static_assert (std::is_trivially_destructible_v<T>, "LatestValue holds plain values");
     static_assert (std::atomic<uint32_t>::is_always_lock_free, "LatestValue needs a lock-free 32-bit atomic on this target");
 
 public:
@@ -110,10 +120,13 @@ public:
         out = buffers[front].value;
         return fresh;
     }
+    /** As read (out), returning the value. It makes a T first (T's default constructor runs):
+        not for a real-time thread unless that constructor is known to be trivial work. */
     T read() noexcept { T out; read (out); return out; }
 
-    /** For tests: the three owners' buffer indices (writer, slot, reader) and whether the slot is
-        fresh. Only meaningful when neither side is running. */
+    /** For tests only: the three owners' buffer indices (writer, slot, reader) and whether the
+        slot is fresh. Call it ONLY with both the writer and the reader at rest: it reads their
+        own indices with plain loads, which is a data race while either side is running. */
     struct Owners { uint32_t writer, slot, reader; bool fresh; };
     Owners ownersForTest() const noexcept
     {

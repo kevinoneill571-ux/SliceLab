@@ -1,5 +1,5 @@
 // LatestValue<T>, the one-writer, one-reader mailbox of Phase 2.2a (Source/LatestValue.h, where
-// the correctness argument is). Nothing in the product uses it yet. These tests check it alone:
+// the correctness argument is). These tests check it alone (the processor's use of it, since 2.2b, is checked in the transport tests):
 // single-threaded sequences (all of them up to a length), the review's Rec -> Stop -> reads
 // regression, and two real threads at different rates, each direction on its own.
 // SLICELAB_MAILBOX_SOAK=<seconds> lengthens the two-thread runs (default: about 1 s in all).
@@ -47,6 +47,32 @@ namespace
         CHECK (same == 100 && permutation (box), "mailbox: 100 reads with no publication: the same value, never fresh, the buffers still one each");
         CHECK (std::atomic<uint32_t>::is_always_lock_free && std::atomic<uint32_t>{}.is_lock_free(),
                "mailbox: its 32-bit atomic is lock-free on this target (a static_assert also stops the build where it is not)");
+    }
+
+    /** A plain value whose default constructor does something (it counts itself): trivially
+        copyable all the same. The 2.2a review's point: the mailbox must not run it on a read into
+        storage that already exists. */
+    struct CountsItself
+    {
+        static inline int made = 0;
+        uint64_t v = 0;
+        CountsItself() noexcept { ++made; }
+    };
+    static_assert (std::is_trivially_copyable_v<CountsItself> && ! std::is_trivially_default_constructible_v<CountsItself>);
+
+    void constructionOnReads()
+    {
+        LatestValue<CountsItself> box;
+        const int atStart = CountsItself::made;   // the three buffers, and the initial value they are given
+        CountsItself in, out;
+        CountsItself::made = 0;
+        uint64_t sum = 0;
+        for (uint64_t i = 1; i <= 1000; ++i) { in.v = i; box.publish (in); box.read (out); box.read (out); sum += out.v; }
+        CHECK (atStart == 4 && CountsItself::made == 0 && sum == 500500,
+               "mailbox: 1,000 publications and 2,000 reads into storage that already exists run no constructor of the payload (making the mailbox ran it 4 times: 3 buffers and the initial value)");
+        const auto got = box.read();
+        CHECK (CountsItself::made == 1 && got.v == 1000,
+               "mailbox: the read() that returns a value makes one first (its default constructor runs, once): so a real-time reader uses read (out), as the processor does");
     }
 
     void recThenStop()
@@ -171,6 +197,7 @@ void testMailbox()
 {
     std::cout << "\nThe one-writer, one-reader mailbox (LatestValue, Phase 2.2a)\n";
     initialState();
+    constructionOnReads();
     recThenStop();
     everySequence();
     twoThreads();
