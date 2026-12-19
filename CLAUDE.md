@@ -35,7 +35,11 @@
   The test binary also runs named areas alone (`SliceLabTests transport`), for a quick look.
 - `TestsTransport` characterizes Play, Stop and Rec (Phase 2). A check whose text starts `today:`
   pins a known defect: flip or remove it in the change that fixes the defect, never before.
-  `SLICELAB_TRANSPORT_SOAK=<seconds>` lengthens its paced recording measurement (default 2 s a run).
+  `SLICELAB_TRANSPORT_SOAK=<seconds>` lengthens its paced recording measurement (default 2 s a run);
+  `SLICELAB_TRANSPORT_SOAK_VARY=1` varies its hits and callback sizes (profiling only).
+- `TestsMailbox` checks `Source/LatestValue.h`, the one-writer, one-reader mailbox (Phase 2.2a):
+  `SliceLabTests mailbox`; `SLICELAB_MAILBOX_SOAK=<seconds>` lengthens its two-thread runs.
+  `Tools/mailbox-tsan.sh` runs the same checks under ThreadSanitizer (no JUCE, a few seconds).
 - `SLICELAB_SNAPSHOT=/path/prefix Tools/run-tests.sh` also writes the editor snapshots (PNG) and test
   sounds (WAV) some tests make, for a visual or listening check.
 

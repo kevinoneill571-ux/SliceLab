@@ -143,3 +143,4 @@ void testHybridDrums();
 void testCalibrationKit();
 void testEditorParts();
 void testTransport();
+void testMailbox();

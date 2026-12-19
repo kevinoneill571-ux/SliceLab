@@ -20,6 +20,7 @@ int main (int argc, char** argv)
         { "calibration", testCalibrationKit },
         { "editor", testEditorParts },
         { "transport", testTransport },
+        { "mailbox", testMailbox },
     };
     int ran = 0;
     for (const auto& [name, run] : groups)
